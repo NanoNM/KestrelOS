@@ -14,6 +14,7 @@
   <img alt="no_std" src="https://img.shields.io/badge/no__std-yes-blue">
   <img alt="Targets" src="https://img.shields.io/badge/targets-thumbv7em%20%7C%20riscv32imac-informational">
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-STM32F407%20%7C%20STM32H743%20%7C%20QEMU-informational">
+  <img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-red">
 </p>
 
 ---
@@ -30,6 +31,8 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 > - 真实芯片：**STM32F407**（Cortex-M4F，HSI 16 MHz）**release 自测 25/25**、演示/应用固件跑通、实时性已实测；
 >   **STM32H743**（Cortex-M7，HSI 64 MHz）演示/应用固件跑通（release 自测 22/25、debug 自测停滞，见 `docs/known-issues.md` KI-031）。
 > - 硬实时是目标而非已证明结论：已测部分见 [实时性实测](#实时性实测f407-release)，未测部分见 `docs/realtime.md` §3。
+
+> **作者与贡献**：本项目绝大部分代码、测试与文档由 AI 编程代理 **dsh4.1f** 编写；人类作者负责提出需求、决定方向、审阅并验收每一次改动。
 
 ## 状态矩阵
 
@@ -232,3 +235,14 @@ hw.sh                    实机入口（构建 + 烧录 + 复位 + RTT 日志 + 
 3. **切换只在异常/陷阱边界发生**；临界区内请求切换会被延迟到最外层恢复中断之后。
 4. **数据不静默丢失**：队列满返回 `Full` 不覆盖；节拍事件满时丢弃并计数；日志满丢弃计数。
 5. **每次只增加一类能力，结论必须有可复现输出**；未验证的不写成已支持。
+
+## 许可
+
+本项目采用 **GNU Affero General Public License v3.0（SPDX：`AGPL-3.0-only`）** —— 这是常见开源协议中**约束最强**的一类（强 copyleft + 网络条款）：
+
+- 你可以自由使用、修改、再分发，但**分发衍生作品必须以相同协议开源**，并保留版权与许可声明；
+- **网络服务条款**：即使你只是把修改后的版本部署成网络服务供他人使用，也必须向使用者提供完整对应源码；
+- 不允许附加额外限制；软件按"原样"提供，**不附带任何担保**。
+
+许可证全文见 [`LICENSE`](LICENSE)（仓库根目录；`Cargo.toml` 中 `license = "AGPL-3.0-only"`）。
+如需用于闭源/商业产品，请联系作者另行获取授权。
