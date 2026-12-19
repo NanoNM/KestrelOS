@@ -349,6 +349,32 @@ pub fn on_tick() -> bool {
     need
 }
 
+/// 运行时修改任务 `index` 的**基础**优先级（`vTaskPrioritySet` 的对应物）。
+///
+/// 语义：
+/// - 下标越界或槽位尚未注册 → 返回 `false`；否则返回 `true`；
+/// - 在临界区内写基础优先级，并立即 `recompute_effective_priorities()`：若该任务正因
+///   优先级继承被提升，提升量按新的基础优先级重新计算（不会把旧提升带过去）；
+/// - 修改后若存在"应当抢占当前运行任务"的就绪任务（包括刚被降/升优先级的当前任务），
+///   立刻 `request_switch()`：当前任务若把自身优先级降到低于某个就绪任务，返回前就会被抢占。
+/// - 时间片不变（仍为创建时确定的 `base_slice`）。
+pub fn set_priority(index: usize, priority: u8) -> bool {
+    port::critical(|| {
+        if index >= COUNT.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some(t) = TASKS.get(index) else {
+            return false;
+        };
+        t.set_priority(priority);
+        recompute_effective_priorities();
+        if should_preempt() {
+            port::request_switch();
+        }
+        true
+    })
+}
+
 /// 当前是否存在"应当立刻抢占当前任务"的就绪任务。
 pub fn should_preempt() -> bool {
     let cur = CURRENT.load(Ordering::Acquire);

@@ -6,7 +6,20 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
-### 第九轮（最新，2026-12-19）—— 实机脚本 `hw.sh`
+### 第十轮（最新，2026-12-19）—— 内核补全 K1/K2（自测 ARM 27 / RISC-V 25）
+
+- 用户目标："把 OS 内核完善到 100%"。新建 **`docs/kernel-completion-plan.md`**：K1–K12 内核机制清单 + "100%"判据
+  （全部 QEMU 双 ISA 回归 + 负向 + F407 实机自测）。K1/K2 本轮完成 ✅，其余 ⬜。
+- **K1** `tasks::delay_until(deadline)`、`tasks::delay_periodic(last, period) -> next`（`vTaskDelayUntil` 语义）。
+- **K2** `Task.priority: AtomicU8` + `Task::set_priority`；`sched::set_priority(index, prio)`（临界区内改基础优先级→
+  重算有效优先级→`should_preempt()` 则 `request_switch()`）；`tasks::set_self_priority(prio)`。
+- 新断言：`api.set_self_priority_preempts`（复用 `app_param` 任务 + `PRIO_GO` 信号量：orch 降到 1 被优先级 2 的助手抢占）、
+  `api.delay_periodic_no_drift`（4 tick×5 轮，total=20 expected=20）。**ARM 27 条 / RISC-V 25 条**。
+- 实测：ARM debug/release 27/27、英文通过；RISC-V debug/release 25/25；warning 0。**F407 实机自测未复测**
+  （`probe-rs` 报 `Target device did not respond`，板子/探针当时无响应）；H743 未测。
+- 下一项从 K3（切换时栈哨兵检查 → fail_fast + `--neg stack-overflow`）或 K4/K5 开始；文档数字已全库同步为 27/25。
+
+### 第九轮（2026-12-19）—— 实机脚本 `hw.sh`
 
 - 新增根目录 **`hw.sh`**（可执行）：`./hw.sh [--chip f407|h743] [--app|--selftest|--realtime|--demo] [--release|--debug] [--timeout N] [--log FILE] [--verify] [--no-build] [--build-only] [--speed kHz]`。
   流程：`cargo +stable build --no-default-features --features platform-stm32<chip>[,mode]` → `probe-rs reset` → `download`（失败自动复位重试一次）→ 可选 `verify` → `reset` → `attach` 抓 RTT（selftest 等结论行最多 15 s、realtime 等完成行、demo/app 默认 3 s）→ 打印日志并判定（selftest 通过 = 日志有"全部通过/all checks passed"且无"[失败]"；实机无退出码，脚本返回 0/1）。

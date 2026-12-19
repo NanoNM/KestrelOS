@@ -151,6 +151,47 @@ pub fn delay_ms(ms: u32) {
     sched::delay(ms_to_ticks(ms));
 }
 
+/// 睡到**绝对节拍时刻** `deadline`（`vTaskDelayUntil` 的底层原语；回绕安全）。
+///
+/// 已经到期则立即返回。与相对延时 [`delay_ticks`] 不同：周期任务用它（或更省心的
+/// [`delay_periodic`]）不会因为"处理耗时 + 相对延时"而累积周期漂移。
+#[inline]
+pub fn delay_until(deadline: u32) {
+    sched::delay_until(deadline);
+}
+
+/// 周期延时（`vTaskDelayUntil` 的完整语义）：下一次唤醒时刻 = `last_wake + period_ticks`，
+/// 睡到那个绝对时刻，并返回新的 `last_wake` 供下一轮继续传回。
+///
+/// 用法：
+/// ```ignore
+/// let mut last = ticks();
+/// loop {
+///     last = delay_periodic(last, ms_to_ticks(10)); // 固定 10 ms 周期，不随执行时间漂移
+///     // … 处理 …
+/// }
+/// ```
+/// `period_ticks` 为 0 时按 1 处理（避免原地空转）。若某轮已经落后（deadline 已过），
+/// `delay_until` 会立即返回，下一轮仍按原计划推进（不追赶、不累积）。
+#[inline]
+pub fn delay_periodic(last_wake: u32, period_ticks: u32) -> u32 {
+    let next = last_wake.wrapping_add(period_ticks.max(1));
+    sched::delay_until(next);
+    next
+}
+
+/// 运行时修改**当前任务**的基础优先级（`vTaskPrioritySet(NULL, p)` 的对应物）。
+///
+/// 数值越大优先级越高（0..=255）。返回 `false` 表示调度器未启动或没有当前任务。
+/// 若降低后已有更高优先级的就绪任务，本调用返回前就会发生抢占切换；
+/// 若因互斥锁继承而被临时提升，提升量会按新基础优先级重算。
+pub fn set_self_priority(priority: u8) -> bool {
+    if !sched::is_started() {
+        return false;
+    }
+    sched::set_priority(sched::current_index(), priority)
+}
+
 /// 让出 CPU（`taskYIELD` 的对应物）：同优先级有其它就绪任务时轮转到下一个。
 #[inline]
 pub fn task_yield() {

@@ -174,9 +174,10 @@ pub struct Task {
     id: TaskId,
     /// 任务名，仅用于调试输出。
     name: &'static str,
-    /// **基础**优先级：数值越大优先级越高。由创建者静态指定，永不改变。
+    /// **基础**优先级：数值越大优先级越高。创建时由创建者指定；之后可由调度器在
+    /// 临界区内通过 [`Task::set_priority`] 在运行时修改（`vTaskPrioritySet` 语义）。
     /// 调度器实际比较的是 [`Task::effective_priority`]（可能因优先级继承而临时更高）。
-    priority: u8,
+    priority: AtomicU8,
     /// 每个调度周期重新装填的时间片长度（tick）。
     base_slice: u32,
     /// 任务栈的最低地址（含），单位字节。
@@ -254,7 +255,7 @@ impl Task {
         Self {
             id,
             name,
-            priority,
+            priority: AtomicU8::new(priority),
             base_slice: DEFAULT_TIME_SLICE,
             stack_lower,
             stack_upper,
@@ -292,10 +293,19 @@ impl Task {
         self.name
     }
 
-    /// **基础**优先级（越大越高，创建后不变）。用于显示与继承重算的基准。
+    /// **基础**优先级（越大越高）。用于显示与继承重算的基准。
+    ///
+    /// 默认在创建时确定；运行时可用 [`Task::set_priority`] 修改（只应由调度器调用）。
     #[inline]
     pub fn priority(&self) -> u8 {
-        self.priority
+        self.priority.load(Ordering::Relaxed)
+    }
+
+    /// 修改基础优先级。**只应由调度器在临界区内调用**（见 `sched::set_priority`：
+    /// 它同时负责重算有效优先级、必要时请求一次重调度）；修改后必须重算有效优先级。
+    #[inline]
+    pub fn set_priority(&self, value: u8) {
+        self.priority.store(value, Ordering::Relaxed);
     }
 
     /// **有效**优先级：调度器实际比较的值（基础优先级经优先级继承提升后的结果）。

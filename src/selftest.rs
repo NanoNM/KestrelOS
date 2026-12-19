@@ -263,10 +263,21 @@ static CHAIN_M_PROGRESS: AtomicU32 = AtomicU32::new(0);
 /// `tasks::task_create` 用例：任务入口收到的参数（由 `app_param_entry` 写入）。
 static APP_PARAM_SEEN: AtomicU32 = AtomicU32::new(0);
 
-/// 通过 FreeRTOS 风格 API 创建的应用任务：把收到的 `param` 记下后永久停放。
+/// T26（运行时改优先级）用的信号量：`app_param` 任务平时阻塞在它上面。
+static PRIO_GO: Semaphore = Semaphore::new(0);
+/// `app_param` 在 T26 里被唤醒并运行后置 1。
+static PRIO_HELPER_RAN: AtomicU32 = AtomicU32::new(0);
+
+/// 通过 FreeRTOS 风格 API 创建的应用任务：把收到的 `param` 记下，然后阻塞等待
+/// T26 的唤醒信号（`PRIO_GO`）——它同时充当"低优先级就绪助手"。
 extern "C" fn app_param_entry(param: *mut u8) -> ! {
     APP_PARAM_SEEN.store(param as u32, Ordering::Release);
-    park()
+    loop {
+        // 平时阻塞在这里（不占 CPU）；T26 里被 give 唤醒后打标记再回去阻塞。
+        if PRIO_GO.take(Timeout::Forever).is_ok() {
+            PRIO_HELPER_RAN.store(1, Ordering::Release);
+        }
+    }
 }
 
 /// 永久停放：阻塞在一个永远不会到来的超时上，不再参与调度。
@@ -1431,6 +1442,73 @@ extern "C" fn orch_entry() -> ! {
         tally.check(
             "api.task_create_with_param",
             created && seen == 0x5A && too_big,
+        );
+    }
+
+    // ---------------- T26: 运行时修改优先级（`tasks::set_self_priority` / `sched::set_priority`）----------------
+    // 双 ISA 架构无关。复用 T25 创建的 `app_param` 任务（优先级 2，平时阻塞在 PRIO_GO 上）：
+    //   1) give(PRIO_GO) 唤醒它 → 它变为就绪但不抢占 orch（2 < 7）；
+    //   2) orch 把自身基础优先级从 7 降到 1 → 应立即被优先级 2 的它抢占（request_switch）；
+    //   3) 它置位 PRIO_HELPER_RAN 后回到阻塞 → orch 恢复执行，并把自己的优先级恢复为 7。
+    // 若没有发生抢占，orch 读到的标志必为 0 → 断言失败（变异可判别）。
+    {
+        PRIO_HELPER_RAN.store(0, Ordering::Release);
+        let armed = crate::kernel::sync::Semaphore::count(&PRIO_GO) == 0;
+        let _ = PRIO_GO.give(); // 唤醒 app_param：优先级 2，低于 orch → 不抢占
+        let lowered = crate::tasks::set_self_priority(1);
+        let preempted = PRIO_HELPER_RAN.load(Ordering::Acquire) == 1;
+        let restored = crate::tasks::set_self_priority(PRIO_ORCH);
+        // 恢复后确认当前优先级回到基础值（有效优先级 == 基础优先级 == PRIO_ORCH）。
+        let prio_ok = sched::task_at(sched::current_index())
+            .map(|t| t.priority() == PRIO_ORCH && t.effective_priority() == PRIO_ORCH)
+            .unwrap_or(false);
+        crate::kprintln!(
+            "  [diag] set_priority armed={} lowered={} preempted={} restored={} prio_ok={}",
+            armed,
+            lowered,
+            preempted,
+            restored,
+            prio_ok
+        );
+        tally.check(
+            "api.set_self_priority_preempts",
+            armed && lowered && preempted && restored && prio_ok,
+        );
+    }
+
+    // ---------------- T27: 周期延时 `tasks::delay_periodic`（`vTaskDelayUntil` 对应物）----------------
+    // 双 ISA 架构无关。固定周期 4 tick × 5 轮：每轮唤醒时刻必须落在期望 deadline 的 ±1 tick 内，
+    // 且 5 轮总耗时 ≤ 5×4+1 tick（无累积漂移；若用相对 delay，处理时间会被逐轮累加）。
+    {
+        let period = 4u32;
+        let rounds = 5u32;
+        let t0 = time::ticks();
+        let mut last = t0;
+        let mut within = true;
+        let mut slack = 0u32;
+        for i in 1..=rounds {
+            last = crate::tasks::delay_periodic(last, period);
+            let now = time::ticks();
+            let expected = t0.wrapping_add(i * period);
+            let err = now.wrapping_sub(expected);
+            if err > 1 {
+                within = false;
+            }
+            slack = err;
+        }
+        let total = time::ticks().wrapping_sub(t0);
+        let no_drift = total >= rounds * period && total <= rounds * period + 1;
+        crate::kprintln!(
+            "  [diag] delay_periodic rounds={} period={} total={} expected={} last_err={}",
+            rounds,
+            period,
+            total,
+            rounds * period,
+            slack
+        );
+        tally.check(
+            "api.delay_periodic_no_drift",
+            within && no_drift && last == t0.wrapping_add(rounds * period),
         );
     }
 
