@@ -160,4 +160,5 @@ RTT 日志同时正常：`Kestrel 应用固件`、`示例任务创建结果: pro
 - UART 控制台：未做（当前只有 RTT）。实机负向测试（`--neg`）、`run.sh --chip stm32h743` 一键入口：未做。
 - debug 实机自测：未达到（KI-031：debug 每拍内核开销超周期 → 线程饿死；release 已 37/37）。
 - 实机负向测试（`--neg`）在 H743 上未跑。KI-034（无 UsageFault/HardFault 诊断处理器）未修。
+- **debug 自测待换板复测**：2026-12-20 晚 K13（`[profile.dev] opt-level=1` + `tickstat` 节拍负载计量 + 断言 `kernel.tick_load_measured`）已在 F407 上把 debug 自测从"停滞"变为 **38/38 通过**；H743 的 debug 构建已能编译（0 warning），但板子已换回 F407，**未在 H743 实机复测**。预期同因同解（H743 64 MHz 下 1 ms = 64000 周期预算）。
 - 中断延迟/切换延迟的实机测量：未做。

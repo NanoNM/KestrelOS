@@ -79,6 +79,9 @@ cortex-m-rt = { version = "0.7.5", optional = true }
 # 裸机固件没有 unwind 运行时；panic 一律直接停机（由 src/lib.rs 的 panic handler 打印后停机）。
 [profile.dev]
 panic = "abort"
+# KI-031：debug 构建也要优化内核热路径（opt-level=1）——未优化时节拍中断处理单次 2.2~3.2 万周期（> 16 MHz 下 1 ms = 16000 周期），
+# CPU 永远在节拍中断里、线程饿死（F407/H743 debug 实机自测停滞）。opt-level=1 保留 debug_assertions/debuginfo，只让代码变快。
+opt-level = 1
 
 [profile.release]
 panic = "abort"

@@ -208,3 +208,37 @@ PC / LR 符号化（`llvm-symbolizer`）全部在节拍处理调用图里：
 
 - **KI-033**（🟩 FIXED）：MPU 区域内存属性为 Strongly-ordered → M7 非对齐访问 UsageFault（详见 `docs/known-issues.md#ki-033`）。
 - **KI-034**（🟥 OPEN）：只使能 `MEMFAULTENA`，没有 UsageFault / BusFault / HardFault 诊断处理器；任何升级故障都只表现为 `HardFault_` 静默死循环（RTT 冻结、无 `FAIL-FAST`、无 CFSR/HFSR 输出）——与 KI-031 的饿死外观几乎一样。修复方向：加 `#[exception] fn UsageFault()/BusFault()/HardFault(&ExceptionFrame)` 打印 `FAIL-FAST:` + `CFSR/HFSR/BFAR/MMFAR` 后停机，并置 `USGFAULTENA|BUSFAULTENA`；补一条负向用例。本轮未做。
+
+---
+
+## 8. 修复记录：K13（2026-12-20 晚；F407 debug 自测恢复 38/38）
+
+> 对应登记：`docs/known-issues.md` KI-031（状态改为 **🟨 MITIGATED**：F407 已验证；H743 debug 待换板复测）。
+
+### 8.1 把根因变成机器可读的数字
+
+- 新内核模块 `src/kernel/tickstat.rs`（架构无关）：`record(used_cycles, budget_cycles)` 记每次节拍处理耗时；对外 `samples()`、`last_cycles()`、`max_cycles()`、`overruns()`、`budget_cycles()`、`overloaded()`、`reset()`。
+- `src/arch/armv7m/mod.rs`：`SysTick` 入口若 `cpu::cycles_if_available()` 为 `Some(t0)`（只有平台 `init()` 调过 `enable_cycle_counter()` 才为真；QEMU `mps2-an386` 不调 → 自动跳过），退出前 `record(cycles()-t0, tick_period_cycles())`。`tick_period_cycles()` = `SYST_RVR + 1`。
+- 新断言 `kernel.tick_load_measured`（ARM 专属，加在 T38）：有计数器时要求 `max_cycles() < budget_cycles()` 且 `overruns() == 0`；无计数器记"不适用并通过"。ARM 自测数 37 → **38**；RISC-V 仍 32。
+
+### 8.2 修前读数（F407 debug，`opt-level=0`，停滞中）
+
+烧录带计量代码的 debug 自测（`./hw.sh --debug --selftest --no-build`），停止后用 SWD 读（debug ELF 符号：`MAX_CYCLES=0x2001f920`、`LAST_CYCLES=…924`、`BUDGET_CYCLES=…928`、`SAMPLES=…92c`、`OVERRUNS=…930`）：
+
+```
+2001f920: 00007db9 00005773 00003e80 00002f44 00002e5d
+           MAX      LAST     BUDGET   SAMPLES  OVERRUNS
+         = 32185    22387    16000    12100    11869
+```
+
+→ 单次节拍处理最长 **32185 周期 > 16000 周期预算**；12100 次节拍里 11869 次超周期（**98%**）。这在数值上证实了 §5 的判断（此前只能由 `TICK_COUNT` ≈572 拍/s 反推 ≈1.75 ms/拍）。`budget=16000` = HSI 16 MHz ÷ 1 kHz。
+
+### 8.3 修复与修后实测
+
+- `Cargo.toml`：`[profile.dev]` 增加 `opt-level = 1`（保留 `debug_assertions` 与 debuginfo；release profile 不变）。
+- **F407 debug 自测**：`./hw.sh --debug --selftest --speed 1000 --timeout 25` → **38/38 全部通过**，退出码 0（日志 `docs/evidence/f407-debug-selftest-k13-2026-12-20.log`）。diag：
+  `[diag] tick_load measured=true samples=169 last=1589 max=4358 budget=16000 overruns=0 ok=true` → `[通过] kernel.tick_load_measured`。
+- **F407 release 自测**：**38/38 通过**（`docs/evidence/f407-release-selftest-k13-2026-12-20.log`），diag `tick_load measured=true samples=144 last=1347 max=4426 budget=16000 overruns=0 ok=true`。
+- **回归（同一改动后实跑）**：QEMU ARM debug/release **38/38**、英文 `all checks passed`（QEMU 无 DWT：diag `tick_load measured=false samples=0 … ok=true`，记"不适用"）；RISC-V debug/release **32/32**；负向 ARM `mpu-guard/unpriv/recursive/unlock-not-owner/stack-overflow` 与 RISC-V `mpu-guard/stack-overflow` 全过；F407/H743 的 debug 与 release 自测固件构建 0 warning。
+- **未验证**：H743 的 debug 构建**未换板复测**（板子在 F407）；预期同因同解（64 MHz 下预算 64000 周期）。
+- **剩余**：节拍热路径仍是 O(N) 扫描（`sched::on_tick` 超时扫描 + 每拍 `highest_ready_priority`、`timer::on_tick` 8 槽扫描、`effective_priority`），后续可缓存"最高就绪优先级 / 最小截止时刻"进一步降载；`opt-level=1` 只是把余量做实，结构性风险由 `tickstat` + 断言来兜底观测。

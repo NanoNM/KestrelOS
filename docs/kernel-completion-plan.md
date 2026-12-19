@@ -245,6 +245,29 @@
   4. **故障隔离策略**：仍是"非特权任务 MemManage → 终止并释放用户态锁、调度器继续（KI-024）"与"特权故障 → 整机停机"两档，没有可配置降级策略（用户未要求，默认保持停机）。
 - 护栏仍只覆盖栈底以下**第一个 32 字节块**（MPU 最小区域 32 B 且基址需对齐）；越过它更远的写入可能落入其它区域——与 KI-016 的说明一致。
 
+### K13 — 节拍负载计量与 debug 构建可用性（KI-031）🟢 已落地（ARM 实机验证）
+
+- **背景**：KI-031 的实机停滞根因是"debug（未优化）构建里 SysTick 每拍的内核记账耗时超过 1 ms 节拍周期"。
+  取证时只能靠 SWD 读 `TICK_COUNT` 的增长速率反推（≈572 拍/s ⇒ ≈1.75 ms/拍），内核自己看不见这件事。
+- **已落地**：
+  1. 新内核模块 `src/kernel/tickstat.rs`（架构无关、纯整数原子记账）：`record(used_cycles, budget_cycles)`、`samples()`、
+     `last_cycles()`、`max_cycles()`、`overruns()`、`budget_cycles()`、`overloaded()`、`reset()`。
+  2. ARM 端口的节拍入口（`arch/armv7m/mod.rs::SysTick`）在**有周期计数器时**读一次 `DWT_CYCCNT`、处理结束时记差值，
+     预算取 `cpu::tick_period_cycles()`（= `SYST_RVR + 1`）；`cpu::cycles_if_available()` 由 `enable_cycle_counter()`
+     置的 `CYCCNT_READY` 决定。QEMU `mps2-an386` 没有 DWT 计数器 → 钩子不生效，`samples()=0`（自动退化，不需要 cfg 分支）。
+  3. `[profile.dev] opt-level = 1`（保留 `debug_assertions` 与 debuginfo）：把 debug 构建的内核热路径编译成"够快但可调试"的代码。
+  4. 新断言 `kernel.tick_load_measured`（ARM 专属）：有计数器时要求 `max_cycles() < budget_cycles()` 且 `overruns() == 0`；
+     没有计数器（QEMU）记"不适用并通过"，diag 写 `measured=false`。
+- **实测（F407，HSI 16 MHz，1 kHz 节拍 = 16000 周期预算）**：
+  - 修前（`opt-level=0`，停滞中）：`MAX=0x7DB9`（32185 周期）、`BUDGET=0x3E80`（16000）、`OVERRUNS=0x2E5D` / `SAMPLES=0x2F44`
+    → **98% 的节拍都超周期**，CPU 常驻节拍中断，线程饿死（自测停在 `自测套件`）。
+  - 修后（`opt-level=1`）：`./hw.sh --debug --selftest` → **38/38 通过**；diag
+    `tick_load measured=true samples=169 last=1589 max=4358 budget=16000 overruns=0 ok=true`。
+    release 同样 38/38：`samples=144 last=1347 max=4426 budget=16000 overruns=0`。
+- **边界**：H743 的 debug 构建**未换板复测**（预期同因同解）；`opt-level=1` 不消除"每拍工作超周期时静默退化"的可能，
+  只是把 CI/实机可见的余量做实；节拍热路径本身仍是 O(N) 扫描（`sched::on_tick` 的超时扫描 + `highest_ready_priority`），
+  进一步减负（缓存最高就绪优先级、最小截止时刻）留作后续优化。
+
 ## 2. 不在本清单（另见 roadmap）
 
 - HAL/驱动（SPI/DMA/UART/PWM/IWDG…）→ `docs/flight-controller-roadmap.md` M10/M11/M13
@@ -271,3 +294,4 @@
 | 2026-12-20 | 实机验证（非新 K 项） | F407 `./hw.sh --selftest --speed 1000`（release）**37/37 全过**：K1–K11 与 K12 的每任务栈底护栏全部在真实芯片（Cortex-M4F @ HSI 16 MHz）上通过，日志 `docs/evidence/f407-release-selftest-2026-12-20.log`。同板 debug 自测停滞复现并取证为"debug 每拍内核开销超 1 ms 周期 → SysTick 饿死线程"（`docs/ki-031-reproduction.md`；KI-031 仍 OPEN，不影响 release）。H743 未复测；K12 未做清单不变。 |
 | 2026-12-20 | 实机验证（非新 K 项）+ KI-033 | STM32H743 release 自测复测：修前停在 `HardFault_`（取证见 KI-033：MPU `set_region` 区域属性为 Strongly-ordered → M7 的 `core::fmt` 非对齐字读报 UNALIGNED UsageFault → 无处理器升级死循环）；`src/arch/armv7m/mpu.rs` RASR 加 `TEX=0b001`（Normal 不可缓存）后 **H743 release 37/37 全过**（含 K9 FPU、K10 tickless、K12 护栏）。QEMU ARM 37/37、RISC-V 32/32、负向 6 条全过；F407 release 固件构建 0 warning（实机未复测）。H743/F407 debug 自测仍停滞（KI-031，debug 每拍开销超周期）；KI-034（无 UsageFault/HardFault 诊断处理器）OPEN。 |
 | 2026-12-20 | 实机验证（F407 修后复测） | 板子换回 F407：含 KI-033 `TEX=0b001` 改动的 release 自测 **37/37 全过**（`docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；`m7.per_task_stack_guard` diag `rasr=0x10080009 cleared_for_orch=true`）。debug 自测仍停在 `自测套件`（KI-031）。 |
+| 2026-12-20 | K13（节拍负载计量 + debug 可用性） | 新 `src/kernel/tickstat.rs`（`record/samples/last_cycles/max_cycles/overruns/budget_cycles/reset`）；ARM `SysTick` 在 `DWT_CYCCNT` 可用时记每拍耗时，预算取 `SYST_RVR+1`；`cpu::cycles_if_available()/tick_period_cycles()`；`[profile.dev] opt-level=1`；新断言 `kernel.tick_load_measured`（ARM 专属，无计数器时记不适用）。**实测 F407 实机**：修前 debug 停滞时 `MAX=32185 > BUDGET=16000`、`OVERRUNS=11869/12100`（98% 超周期）→ `opt-level=1` 后 debug 自测 **38/38 通过**、`tick_load measured=true samples=169 last=1589 max=4358 budget=16000 overruns=0`；release 38/38（`max=4426`）。回归：QEMU ARM debug/release **38/38**、英文通过、RISC-V debug/release **32/32**、负向 7 项全过、F407/H743 debug+release 构建 0 warning。H743 debug 未换板复测。KI-031 由 🟥 降为 🟨 MITIGATED（F407 已验证）。 |

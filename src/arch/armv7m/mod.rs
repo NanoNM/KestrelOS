@@ -70,7 +70,7 @@
 //! 任务里执行浮点指令会直接进入 `UsageFault` —— 这与"FPU 上下文未实现"的
 //! 限制是一致的，而不是配置疏漏。
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cortex_m::peripheral::{SCB, SYST};
 use cortex_m_rt::exception;
@@ -282,6 +282,9 @@ pub fn request_reschedule() {
 /// 这里的函数名没被改。
 #[exception]
 fn SysTick() {
+    // K13：节拍负载计量（仅当平台启动了周期计数器；QEMU/RISC-V 自动跳过）。读一次 CYCCNT 很便宜，
+    // 记账在函数末尾；它不改任何调度语义，只是把"这一拍内核花了多少周期"留给诊断读取。
+    let tick_t0 = cpu::cycles_if_available();
     // 0. K10 tickless：这次中断若是"批量到期"（空闲期间节拍定时器被重编程为 n 拍后到期），
     //    先补记 n-1 拍；下面常规的 `time::on_tick()` 再 +1 → 合计 n 拍。普通单拍节拍这里什么也不做。
     if let Some(bulk) = crate::kernel::tickless::on_tick_isr()
@@ -304,6 +307,11 @@ fn SysTick() {
     // （没有更高优先级就绪者、也没有同优先级时间片到期时，不做无谓的异常进出）。
     if need || !crate::kernel::sched::is_started() {
         request_reschedule();
+    }
+    // K13：记下本次节拍处理的耗时；超过一拍预算（TICK_PERIOD_CYCLES）计一次超周期。
+    if let Some(t0) = tick_t0 {
+        let used = cpu::cycles().wrapping_sub(t0);
+        crate::kernel::tickstat::record(used, cpu::tick_period_cycles());
     }
 }
 
@@ -334,7 +342,7 @@ use switch::PendSV as _;
 /// [`irq_restore`] / [`super::request_reschedule`] 注册进 `kernel::port`。
 /// 内核自身永远不直接引用它们。
 pub mod cpu {
-    use super::{AtomicU32, Ordering};
+    use super::{AtomicBool, AtomicU32, Ordering};
     use cortex_m::peripheral::SCB;
 
     /// 处理器空闲：等下一个中断到来。
@@ -526,6 +534,7 @@ pub mod cpu {
             core::ptr::write_volatile(DEMCR, demcr | (1 << 24));
             core::ptr::write_volatile(DWT_CTRL, core::ptr::read_volatile(DWT_CTRL) | 1);
         }
+        CYCCNT_READY.store(true, Ordering::Release);
     }
 
     /// 读 `DWT_CYCCNT`：自计数器启动以来经过的 CPU 周期数（32 位、自然回绕）。
@@ -534,5 +543,27 @@ pub mod cpu {
     pub fn cycles() -> u32 {
         // SAFETY: 只读 PPB 调试寄存器，无副作用。
         unsafe { core::ptr::read_volatile(DWT_CYCCNT) }
+    }
+
+    /// 本核的周期计数器是否已由平台 `init()` 启动（[`enable_cycle_counter`]）。
+    ///
+    /// QEMU 的 mps2-an386 没有实现 DWT 计数器（读回恒 0），平台不会调用 `enable_cycle_counter`，
+    /// 这里就是 `false` → 节拍负载计量（K13）自动退化：不记样本、不判超周期。
+    static CYCCNT_READY: AtomicBool = AtomicBool::new(false);
+
+    /// 有周期计数器时返回当前周期数，否则 `None`。供节拍入口做可选的耗时计量。
+    #[inline]
+    pub fn cycles_if_available() -> Option<u32> {
+        if CYCCNT_READY.load(Ordering::Relaxed) {
+            Some(cycles())
+        } else {
+            None
+        }
+    }
+
+    /// 一拍对应的 CPU 周期数（`TICK_PERIOD_CYCLES`；0 = 节拍尚未初始化）。
+    #[inline]
+    pub fn tick_period_cycles() -> u32 {
+        TICK_PERIOD_CYCLES.load(Ordering::Acquire)
     }
 }

@@ -1902,6 +1902,44 @@ fn check_task_stack_guard(tally: &mut Tally) {
     tally.check("m7.per_task_stack_guard", ok);
 }
 
+/// T38 的实现：节拍负载计量（K13，**仅 ARM**）。
+///
+/// 判据：
+///
+/// 1. 若平台提供了周期计数器（真实芯片）：`tickstat::samples() > 0`，即节拍入口确实在记账；
+/// 2. **单次节拍处理最大耗时必须小于一拍预算**（`max_cycles() < budget_cycles()`）且
+///    `overruns() == 0` —— 这正是 KI-031 的机器化判据（修前实测单次 32185 周期 > 16000 预算，
+///    98% 的节拍都超周期 → CPU 常驻节拍中断、线程饿死）；
+/// 3. 没有周期计数器（QEMU mps2-an386 的 DWT 恒 0）时本断言自动记为"不适用"并通过，
+///    避免让"QEMU 没有计数器"这件事变成红灯。
+#[cfg(feature = "arch-armv7m")]
+fn check_tick_load(tally: &mut Tally) {
+    // 先跑几拍，确保至少有一次记账（节拍一直在跑，这里只是让样本数更稳）。
+    sched::delay(2);
+    let samples = crate::kernel::tickstat::samples();
+    let budget = crate::kernel::tickstat::budget_cycles();
+    let max = crate::kernel::tickstat::max_cycles();
+    let overruns = crate::kernel::tickstat::overruns();
+    let last = crate::kernel::tickstat::last_cycles();
+    let measured = samples > 0 && budget > 0;
+    let ok = if measured {
+        max < budget && overruns == 0
+    } else {
+        true
+    };
+    crate::kprintln!(
+        "  [diag] tick_load measured={} samples={} last={} max={} budget={} overruns={} ok={}",
+        measured,
+        samples,
+        last,
+        max,
+        budget,
+        overruns,
+        ok
+    );
+    tally.check("kernel.tick_load_measured", ok);
+}
+
 /// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。
 ///
 /// 每个用例结束时都确保辅助任务回到"已阻塞"的静止状态，下一个用例才能从确定
@@ -2694,6 +2732,10 @@ extern "C" fn orch_entry() -> ! {
     // ---------------- T37（仅 ARM）：每任务栈底护栏（K12 切片）----------------
     #[cfg(feature = "arch-armv7m")]
     check_task_stack_guard(&mut tally);
+
+    // ---------------- T38（仅 ARM）：节拍负载计量（K13）----------------
+    #[cfg(feature = "arch-armv7m")]
+    check_tick_load(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

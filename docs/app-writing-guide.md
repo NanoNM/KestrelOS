@@ -241,7 +241,7 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
    `Queue<CAP, WORDS>`（有界、异步、带超时与 ISR 安全）。
 7. **没有 C 头文件级别的二进制兼容**：这是 Rust 风格的等价门面，不是 FreeRTOS 移植层。
 8. **验证范围**：功能自测在 QEMU（mps2-an386 / virt）上全部通过；STM32H743 与 STM32F407 实机上演示固件与应用固件
-   已实测；**STM32F407 与 STM32H743 的 release 自测均 37/37（2026-12-20 实机复测）**，两块板子的实机 debug 自测停滞（KI-031）；时钟未用外部仪器校准（KI-008）。
+   已实测；**STM32F407 的 release 与 debug 自测均 38/38（2026-12-20 实机复测；K13 的 `opt-level=1` 解掉 debug 停滞）**、STM32H743 release 37/37（debug 待换板复测）；时钟未用外部仪器校准（KI-008）。
 
 ## 5. 任务表容量
 

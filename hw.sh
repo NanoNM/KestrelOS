@@ -7,7 +7,7 @@
 # 用法：
 #   ./hw.sh                        # 默认：F407 + release 演示固件，烧录复位后抓 3 s RTT 日志
 #   ./hw.sh --app                  # 构建并烧录用户应用固件（user/ 目录），抓 3 s RTT 日志
-#   ./hw.sh --selftest             # 构建并烧录 release 自测固件，等结论行并判定通过/失败（F407 应 37/37）
+#   ./hw.sh --selftest             # 构建并烧录 release 自测固件，等结论行并判定通过/失败（F407/H743 应 38/38）
 #   ./hw.sh --realtime             # 构建并烧录实时性探针（realtime feature），等探针跑完并打印 [RT] 行
 #   ./hw.sh --chip h743 --app      # 换 STM32H743（--chip f407|h743，默认 f407）
 #   ./hw.sh --debug --app          # 用 debug 构建（默认 release；debug 自测在实机上会停住，见 KI-031）
@@ -202,7 +202,7 @@ echo
 STATUS=0
 if [[ "$MODE" == "selftest" ]]; then
     if grep -aq "全部通过\|all checks passed" "$LOG" && ! grep -aq "存在失败项\|\[失败\]\|\[FAIL\]" "$LOG"; then
-        echo "OK: 实机自测通过（release 构建应显示 37/37；debug 构建在实机上有停滞问题，见 KI-031）"
+        echo "OK: 实机自测通过（ARM 应显示 38/38；debug 构建自 2026-12-20 K13/opt-level=1 起也可在实机跑完，见 known-issues KI-031）"
     else
         echo "!! 实机自测未通过或没有结论行（看上面日志；exit 1）" >&2
         STATUS=1

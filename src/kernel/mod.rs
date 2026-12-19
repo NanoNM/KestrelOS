@@ -33,6 +33,7 @@
 //! - [`sync`]：计数信号量与带优先级继承的非递归互斥锁（M7 同步原语）。
 //! - [`timer`]：软件定时器（K6）：节拍驱动的到点记账 + 守护任务派发回调。
 //! - [`tickless`]：tickless idle（K10）：空闲时把节拍定时器重编程到下一个截止时刻再响。
+//! - [`tickstat`]：节拍负载计量（K13，诊断）：每拍处理耗时 / 最大值 / 超周期次数，由端口按需喂数。
 //! - [`port`]：内核与架构端口之间唯一的函数指针契约（请求切换、临界区）。
 //!
 //! # 已验证范围
@@ -48,4 +49,5 @@ pub mod syscall;
 pub mod task;
 pub mod time;
 pub mod tickless;
+pub mod tickstat;
 pub mod timer;
