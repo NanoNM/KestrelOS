@@ -103,6 +103,8 @@ pub(crate) mod strs {
     pub(crate) const ASSERT_QUEUE_CAPACITY: &str = "queue capacity must be greater than zero";
     /// Mutex protocol assertion.
     pub(crate) const ASSERT_MUTEX_NOT_RECURSIVE: &str = "mutex is not recursive: the owning task must not lock it twice";
+    /// K3: task stack guard word was overwritten (stack overflow) → fail_fast.
+    pub(crate) const ASSERT_STACK_OVERFLOW: &str = "task stack overflow: stack guard word corrupted (detected on context switch, see docs/known-issues.md)";
     /// Mutex protocol assertion.
     pub(crate) const ASSERT_MUTEX_UNLOCK_NOT_OWNER: &str = "only the owning task may unlock this mutex";
 

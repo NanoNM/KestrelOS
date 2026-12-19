@@ -70,7 +70,7 @@ const STACK_PATTERN: u32 = 0xC0FF_EE00;
 ///
 /// 与填充图案**不同**：如果也用 `STACK_PATTERN`，那么"没被写过"和"被写成了
 /// 同样的值"就无法区分。哨兵单独用一个值，被覆盖即可判定越界。
-const GUARD_VALUE: u32 = 0xDEAD_BEEF;
+const GUARD_VALUE: u32 = crate::kernel::task::STACK_GUARD_WORD;
 
 /// 硬件自动入栈的字段个数：`R0 R1 R2 R3 R12 LR PC xPSR`。
 const HW_FRAME_WORDS: usize = 8;

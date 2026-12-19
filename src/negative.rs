@@ -53,11 +53,19 @@ pub enum NegCase {
     /// M7（仅 ARMv7-M）：把线程降到非特权级（`CONTROL.nPRIV=1`）后读内核 RAM，必须被 MemManage 拦截。
     #[cfg(feature = "neg-unpriv")]
     UnprivProbe,
+    /// K3：任务故意破坏自己的栈底哨兵后阻塞（触发切换）→ 换出时的运行时栈溢出检测必须 fail_fast。
+    #[cfg(feature = "neg-stack-overflow")]
+    StackOverflow,
 }
 
-#[cfg(feature = "neg-recursive")]
+#[cfg(all(
+    feature = "neg-recursive"
+))]
 pub const CASE: NegCase = NegCase::RecursiveLock;
-#[cfg(all(feature = "neg-unlock-not-owner", not(feature = "neg-recursive")))]
+#[cfg(all(
+    feature = "neg-unlock-not-owner",
+    not(feature = "neg-recursive")
+))]
 pub const CASE: NegCase = NegCase::UnlockNotOwner;
 #[cfg(all(
     feature = "neg-mpu-guard",
@@ -72,23 +80,36 @@ pub const CASE: NegCase = NegCase::MpuGuard;
     not(feature = "neg-mpu-guard")
 ))]
 pub const CASE: NegCase = NegCase::UnprivProbe;
-
 #[cfg(all(
+    feature = "neg-stack-overflow",
     not(feature = "neg-recursive"),
     not(feature = "neg-unlock-not-owner"),
     not(feature = "neg-mpu-guard"),
     not(feature = "neg-unpriv")
 ))]
+pub const CASE: NegCase = NegCase::StackOverflow;
+
+#[cfg(all(
+    not(feature = "neg-recursive"),
+    not(feature = "neg-unlock-not-owner"),
+    not(feature = "neg-mpu-guard"),
+    not(feature = "neg-unpriv"),
+    not(feature = "neg-stack-overflow")
+))]
 compile_error!(
-    "负向测试需要恰好一个用例 feature：neg-recursive / neg-unlock-not-owner / neg-mpu-guard / neg-unpriv（见 src/negative.rs）"
+    "负向测试需要恰好一个用例 feature：neg-recursive / neg-unlock-not-owner / neg-mpu-guard / neg-unpriv / neg-stack-overflow（见 src/negative.rs）"
 );
 #[cfg(any(
     all(feature = "neg-recursive", feature = "neg-unlock-not-owner"),
     all(feature = "neg-recursive", feature = "neg-mpu-guard"),
     all(feature = "neg-recursive", feature = "neg-unpriv"),
+    all(feature = "neg-recursive", feature = "neg-stack-overflow"),
     all(feature = "neg-unlock-not-owner", feature = "neg-mpu-guard"),
     all(feature = "neg-unlock-not-owner", feature = "neg-unpriv"),
+    all(feature = "neg-unlock-not-owner", feature = "neg-stack-overflow"),
     all(feature = "neg-mpu-guard", feature = "neg-unpriv"),
+    all(feature = "neg-mpu-guard", feature = "neg-stack-overflow"),
+    all(feature = "neg-unpriv", feature = "neg-stack-overflow")
 ))]
 compile_error!("负向测试一次只能选一个用例 feature（见 src/negative.rs）");
 
@@ -105,6 +126,8 @@ pub fn case_name(case: NegCase) -> &'static str {
         NegCase::MpuGuard => "mpu-guard",
         #[cfg(feature = "neg-unpriv")]
         NegCase::UnprivProbe => "unpriv-probe",
+        #[cfg(feature = "neg-stack-overflow")]
+        NegCase::StackOverflow => "stack-overflow",
     }
 }
 
@@ -117,6 +140,8 @@ pub fn expected_text(case: NegCase) -> &'static str {
         NegCase::MpuGuard => crate::text::MEMFAULT_DETECTED,
         #[cfg(feature = "neg-unpriv")]
         NegCase::UnprivProbe => crate::text::MEMFAULT_DETECTED,
+        #[cfg(feature = "neg-stack-overflow")]
+        NegCase::StackOverflow => crate::text::ASSERT_STACK_OVERFLOW,
     }
 }
 
@@ -139,6 +164,29 @@ unsafe impl Sync for GuardedStack {}
 #[cfg(all(feature = "neg-mpu-guard", feature = "arch-armv7m"))]
 static GUARDED_STACK: GuardedStack = GuardedStack(core::cell::UnsafeCell::new([0; 1024]));
 
+/// K3 测试任务：破坏自己的栈底哨兵，然后请求一次重调度（让调度器把它换出）。
+///
+/// 覆盖两条切换路径，保证双 ISA 都能测到：
+/// - Cortex-M：`yield_now()` 置就绪位并挂起 PendSV → `pendsv_switch` → `on_context_saved`；
+/// - RISC-V：`yield_now()` 走 `request_switch()`（`ecall`）→ `decide_switch` → `on_context_saved`。
+///
+/// 若还能从 `yield_now()` 返回（哨兵检查没生效），打印 `NEG_NOT_DETECTED` 并以非零码结束，
+/// `run.sh` 据此判失败。
+#[cfg(feature = "neg-stack-overflow")]
+extern "C" fn stack_overflow_task(_param: *mut u8) -> ! {
+    if let Some(t) = crate::kernel::sched::current_task() {
+        // 模拟真实溢出写到了栈的最低一个字（特权任务，MPU 不拦）。
+        // SAFETY: 地址来自本任务 TCB 的栈底界，是该任务自己的静态栈内存。
+        unsafe {
+            (t.stack_lower() as *mut u32).write_volatile(0x4141_4141);
+        }
+    }
+    crate::kernel::sched::yield_now(); // 请求重调度 → 本任务被换出 → 检查哨兵
+    // 走到这里说明切换时的哨兵检查没有触发 fail_fast。
+    crate::kprintln!("{}", crate::text::NEG_NOT_DETECTED);
+    crate::console::exit(3)
+}
+
 /// 负向测试固件入口：打印横幅 → 触发一次违约 → 期望停机。
 ///
 /// 正常情况下 `fail_fast` 永不返回；下面的 `detected_failure()` 只有在内核
@@ -151,6 +199,24 @@ pub fn start() -> ! {
     crate::kprintln!("{}", crate::text::NEG_EXPECT_HINT);
 
     match CASE {
+        #[cfg(feature = "neg-stack-overflow")]
+        NegCase::StackOverflow => {
+            // K3：创建测试任务（来自 tasks 静态栈池）并启动调度器。任务破坏自己的栈哨兵后阻塞 →
+            // 换出时 `on_context_saved` 检查失败 → fail_fast 停机（打印 ASSERT_STACK_OVERFLOW）。
+            let ok = crate::tasks::task_create(
+                stack_overflow_task,
+                "stack_overflow",
+                512,
+                core::ptr::null_mut(),
+                5,
+            );
+            crate::kprintln!("  [neg] stack_overflow task created={}", ok);
+            if ok {
+                crate::tasks::start_scheduler()
+            }
+            crate::kprintln!("{}", crate::text::NEG_NOT_DETECTED);
+            crate::console::exit(3)
+        }
         NegCase::RecursiveLock => {
             // 第一次加锁成功；第二次是违约（非递归锁）→ 必须 fail_fast 停机。
             let first = NEG_MUTEX.try_lock();

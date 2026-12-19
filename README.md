@@ -43,7 +43,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 | **STM32F407**（Cortex-M4F，512K Flash / 128K SRAM / 64K CCM） | `platform-stm32f407` | ✅ release 自测通过（25 条时 25/25；现 27 条待复测）；⚠️ debug 自测停滞（KI-031） | ✅ RTT 日志 | ✅ 第一批实测（见下表） |
 | **STM32H743**（Cortex-M7，1024K Flash / 512K AXI SRAM） | `platform-stm32h743` | ⚠️ release 22/25；debug 停滞（KI-031） | ✅ RTT 日志 | — |
 
-负向测试（违约必须 `FAIL-FAST` 停机）：`recursive`、`unlock-not-owner`、`mpu-guard`（ARM MPU / RISC-V PMP）、`unpriv`（仅 ARM）全部通过。
+负向测试（违约必须 `FAIL-FAST` 停机）：`recursive`、`unlock-not-owner`、`mpu-guard`（ARM MPU / RISC-V PMP）、`unpriv`（仅 ARM）、`stack-overflow`（K3：运行时栈溢出检测，双 ISA）全部通过。
 
 ## 快速开始
 
@@ -72,6 +72,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 ./run.sh --neg unlock-not-owner   # 非持有者解锁必须停机
 ./run.sh --neg mpu-guard          # 硬件护栏越权访问（ARM MPU / RISC-V PMP）
 ./run.sh --neg unpriv             # ARM 非特权线程模式硬件实证（CONTROL.nPRIV=1）
+./run.sh --neg stack-overflow      # K3：任务踩坏栈底哨兵 → 切换时检测到并 FAIL-FAST
 
 ./run.sh --realtime               # 实时性探针：QEMU 无周期计数器 → 打印说明后退出（不伪造数据）
 ./run.sh --help
@@ -102,6 +103,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 - **同步**：计数信号量 `Semaphore`；**带优先级继承**的非递归互斥锁 `Mutex`（有效优先级传播 / 定向移交 / 解除后恢复基础优先级 /
   链式继承 A→B→C）。
 - **失败即停**：调用方违约（递归加锁、非持有者解锁等）走始终生效的 `fail_fast`，打印 `FAIL-FAST:` 并停机。
+- **运行时栈溢出检测**（K3）：每次任务被换出时检查栈底哨兵，被踩坏即 `fail_fast`（`--neg stack-overflow` 双 ISA 验证）。
 - **静态内存**：任务、栈、TCB、队列全部编译期确定，无堆、无分配失败路径。
 
 ### 保护域（M7）

@@ -732,6 +732,12 @@ pub fn on_context_saved(saved: usize) -> usize {
             return saved;
         }
         if let Some(prev_task) = TASKS.get(prev) {
+            // K3 运行时栈溢出检测：被换出的任务栈底哨兵必须完好。任务在运行期间把栈
+            // 用到越过下界时，最低一个字会被覆盖 → 在这里（每次换出）发现并快速失败，
+            // 而不是让栈悄悄踩坏相邻的静态量。正常路径只多一次 volatile 读 + 比较。
+            if !prev_task.stack_guard_intact() {
+                crate::fail_fast(crate::text::ASSERT_STACK_OVERFLOW);
+            }
             prev_task.set_context(saved);
             match prev_task.state() {
                 Some(TaskState::Running) => {

@@ -166,6 +166,14 @@ impl WakeReason {
 /// 证明"时间片是 N 个 tick"而不是"每 tick 无条件切换"（M4 的行为）。
 pub const DEFAULT_TIME_SLICE: u32 = 2;
 
+/// 任务栈底哨兵字（栈溢出的运行时检测）：架构端口在 `TaskStack::prepare` 时把栈的
+/// **最低一个字**写成这个值，任务正常使用栈不会碰它；一旦它被改写，说明栈已经向下
+/// 溢出到了边界。`Task::stack_guard_intact` 与 `sched::on_context_saved` 在每次任务
+/// 被换出时检查它（K3），被破坏就 `fail_fast`。
+///
+/// 两种架构端口（Cortex-M / RISC-V）共用这一个值，保证内核层可以架构无关地检查。
+pub const STACK_GUARD_WORD: u32 = 0xDEAD_BEEF;
+
 /// 任务控制块。
 ///
 /// 所有可变字段都是原子量；多字段一致更新由调度器在临界区内完成。
@@ -380,6 +388,18 @@ impl Task {
     #[inline]
     pub fn stack_size(&self) -> usize {
         self.stack_upper - self.stack_lower
+    }
+
+    /// 栈底哨兵是否仍完好（K3 运行时栈溢出检测）。
+    ///
+    /// 读 `stack_lower` 处的一个字（架构端口 `TaskStack::prepare` 写入的
+    /// [`STACK_GUARD_WORD`]）并比较。用 volatile 读避免编译器把它当成"没变"而优化掉。
+    /// 只读一个字，可在上下文保存路径上调用。栈从未初始化（Dormant 且未 prepare 过）
+    /// 时该字为 0 ≠ 哨兵 → 返回 `false`，所以只应对**已经运行过**的任务调用。
+    #[inline]
+    pub fn stack_guard_intact(&self) -> bool {
+        // SAFETY: `stack_lower` 是本任务静态栈的最低字，由创建者保证有效且 4 字节对齐。
+        unsafe { (self.stack_lower as *const u32).read_volatile() == STACK_GUARD_WORD }
     }
 
     /// 当前状态。未知字节返回 `None`。

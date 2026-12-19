@@ -36,10 +36,16 @@
   orch（7）唤醒它后把自己降到 1 → 必须立即被抢占（助手置位 `PRIO_HELPER_RAN`）→ 恢复 7 并校验
   `priority()==effective_priority()==7`。diag：`armed=true lowered=true preempted=true restored=true prio_ok=true`。
 
-### K3 — 运行时栈溢出检测（切换时检查哨兵 → 快速失败）⬜
-- 在架构端口的上下文保存/恢复路径检查任务栈底哨兵（`guard_intact`），被破坏 → `fail_fast` 打印原因停机（而不是默默踩坏相邻内存）。
-- 负向测试 `./run.sh --neg stack-overflow`；自测断言正常路径无额外开销可测（或增加 diag）。
-- 注意：检查必须在切换的关键路径上足够便宜（只比较栈底 1–2 个字）。
+### K3 — 运行时栈溢出检测（切换时检查哨兵 → 快速失败）✅
+- `kernel::task::STACK_GUARD_WORD = 0xDEAD_BEEF` 成为内核层唯一常量，两个架构端口的 `TaskStack::prepare`
+  都引用它写入栈底哨兵；新增 `Task::stack_guard_intact()`（volatile 读 `stack_lower` 一个字并比较）。
+- `sched::on_context_saved` 在每次任务被换出（保存上下文）时检查该任务的哨兵：被破坏 →
+  `crate::fail_fast(text::ASSERT_STACK_OVERFLOW)`（中文/英文两套文案都已加），正常路径只多一次 volatile 读+比较。
+- 负向测试 `./run.sh --neg stack-overflow`（双 ISA）：测试任务把自身栈底哨兵改写为 `0x41414141` 后
+  `yield_now()` 触发切换 → 必须 `FAIL-FAST: 任务栈溢出：…` 停机。若检查失效，任务会打印 `NEG_NOT_DETECTED` 并以非零码退出。
+- 实测：`./run.sh --neg stack-overflow`（ARM debug）`OK: 负向测试通过`；`./run.sh --arch riscv --neg stack-overflow`
+  `OK: 负向测试通过`；其余四条负向用例与 27/27、25/25 自测全部不回归。限制：只能发现"写到栈底最低一个字"的溢出
+  （宽跳过的写入可能漏报；MPU 栈护栏是更严格的做法，见 K12）。
 
 ### K4 — 每任务可配置栈大小与栈池弹性 ⬜
 - 现状：应用任务来自 6 块固定 4 KiB 静态栈，`stack_words` 只校验。目标：`task_create` 真正按 `stack_words` 从
@@ -88,4 +94,5 @@
 | 日期 | 项 | 结果 / 证据 |
 | --- | --- | --- |
 | 2026-12-19 | 计划建立 | 定义 K1–K12 与"100%"判据。 |
+| 2026-12-19 | K3 | 栈底哨兵常量上收内核（`STACK_GUARD_WORD`）+ `Task::stack_guard_intact()` + `on_context_saved` 换出检查 → `fail_fast(ASSERT_STACK_OVERFLOW)`；新增负向用例 `--neg stack-overflow`（ARM debug 与 RISC-V QEMU 均 `OK: 负向测试通过`）；自测 27/27、25/25 与其余负向全部不回归。实机（F407）未复测（探针仍无响应）。 |
 | 2026-12-19 | K1 + K2 | 实现 `tasks::delay_until/delay_periodic`、`Task.priority` 原子化 + `Task::set_priority` + `sched::set_priority` + `tasks::set_self_priority`；新增断言 `api.set_self_priority_preempts`、`api.delay_periodic_no_drift`。QEMU：ARM debug **27/27**、release 27/27、英文 all checks passed；RISC-V debug **25/25**、release 25/25；warning 0。**F407 实机复测未完成**（`probe-rs` 报 `Target device did not respond`，板子/探针当时无响应）；H743 未测。 |

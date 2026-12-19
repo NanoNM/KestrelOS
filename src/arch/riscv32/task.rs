@@ -71,7 +71,7 @@ pub const TASK_STACK_WORDS: usize = 1024;
 const STACK_PATTERN: u32 = 0xC0FF_EE00;
 
 /// 栈底哨兵字的值。与填充图案不同：被覆盖即可判定越界。
-const GUARD_VALUE: u32 = 0xDEAD_BEEF;
+const GUARD_VALUE: u32 = crate::kernel::task::STACK_GUARD_WORD;
 
 /// 陷阱帧的字数：32 个寄存器槽 + `mepc` + `mstatus` + 2 个对齐填充字。
 ///

@@ -15,6 +15,7 @@
 #   ./run.sh --neg recursive   # 负向测试：违约必须 fail_fast 停机
 #                              #   用例：recursive | unlock-not-owner | mpu-guard（M7 硬件护栏：ARM MPU / RISC-V PMP）
 #                              #         | unpriv（仅 ARM：CONTROL.nPRIV=1 非特权线程访问 RAM 被 MPU 拒绝）
+#                              #         | stack-overflow（K3：任务破坏栈底哨兵后切换 → 运行时栈溢出检测必须 fail_fast）
 #
 # 自测的判定以 QEMU 进程退出码为准（ARM 用半主机 SYS_EXIT，RISC-V 用 syscon test-finisher）；
 # 日志同时打印，失败时可用 `grep '\[失败\]\|\[FAIL\]'` 定位。默认自测看门狗 30 秒，可被 --timeout 覆盖。
@@ -45,9 +46,9 @@ while [[ $# -gt 0 ]]; do
         --app)      MODE=app ;;
         --realtime) MODE=realtime ;;
         --neg)
-            case "${2:?--neg 需要 recursive、unlock-not-owner、mpu-guard 或 unpriv}" in
-                recursive|unlock-not-owner|mpu-guard|unpriv) NEG_CASE="$2"; MODE=neg ;;
-                *) echo "--neg 只支持 recursive、unlock-not-owner、mpu-guard 或 unpriv" >&2; exit 2 ;;
+            case "${2:?--neg 需要 recursive、unlock-not-owner、mpu-guard、unpriv 或 stack-overflow}" in
+                recursive|unlock-not-owner|mpu-guard|unpriv|stack-overflow) NEG_CASE="$2"; MODE=neg ;;
+                *) echo "--neg 只支持 recursive、unlock-not-owner、mpu-guard、unpriv 或 stack-overflow" >&2; exit 2 ;;
             esac
             shift ;;
         --arch)
@@ -206,6 +207,7 @@ if [[ "$MODE" == "neg" ]]; then
         unlock-not-owner)  NEG_TOKEN="unlock-not-owner" ;;
         mpu-guard)         NEG_TOKEN="mpu-guard" ;;
         unpriv)            NEG_TOKEN="unpriv-probe" ;;
+        stack-overflow)    NEG_TOKEN="stack-overflow" ;;
         *)                 NEG_TOKEN="$NEG_CASE" ;;
     esac
     if ! grep -aq "$NEG_TOKEN" "$NEG_LOG"; then

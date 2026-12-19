@@ -6,7 +6,18 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
-### 第十轮（最新，2026-12-19）—— 内核补全 K1/K2（自测 ARM 27 / RISC-V 25）
+### 第十一轮（最新，2026-12-19）—— 内核补全 K3：运行时栈溢出检测
+
+- `src/kernel/task.rs`：`pub const STACK_GUARD_WORD: u32 = 0xDEAD_BEEF;`（两架构 `arch/*/task.rs` 的 `GUARD_VALUE` 改为引用它）；
+  `Task::stack_guard_intact()`（volatile 读 `stack_lower` 处一个字并比较）。
+- `src/kernel/sched.rs::on_context_saved`：换出任务前检查 `prev_task.stack_guard_intact()`，失败 → `crate::fail_fast(text::ASSERT_STACK_OVERFLOW)`。
+- 文案：`text::ASSERT_STACK_OVERFLOW`（zh/en 各一条）。
+- 新负向用例 `--neg stack-overflow`（`feature neg-stack-overflow`；`src/negative.rs` 的 `NegCase::StackOverflow`：经 `tasks::task_create` 建任务，任务把自身栈底写成 `0x41414141` 后 `sched::yield_now()` → 必须 FAIL-FAST；`run.sh` 的 `--neg` 白名单与 NEG_TOKEN 已加 `stack-overflow`）。
+- 实测（2026-12-19）：`./run.sh --neg stack-overflow`（ARM debug）OK；`./run.sh --arch riscv --neg stack-overflow` OK；
+  自测 27/27（ARM debug/release/英文）、25/25（RISC-V debug/release）不回归；其余负向全过；0 warning。
+- **F407 实机仍未复测**（探针 `Target device did not respond`）。下一项：K4（每任务可配栈大小）或 K5（任务删除/复用）。
+
+### 第十轮（2026-12-19）—— 内核补全 K1/K2（自测 ARM 27 / RISC-V 25）
 
 - 用户目标："把 OS 内核完善到 100%"。新建 **`docs/kernel-completion-plan.md`**：K1–K12 内核机制清单 + "100%"判据
   （全部 QEMU 双 ISA 回归 + 负向 + F407 实机自测）。K1/K2 本轮完成 ✅，其余 ⬜。

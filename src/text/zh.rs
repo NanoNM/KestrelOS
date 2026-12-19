@@ -135,6 +135,8 @@ pub(crate) mod strs {
     pub(crate) const ASSERT_QUEUE_CAPACITY: &str = "队列容量必须大于 0";
     /// Mutex protocol assertion.
     pub(crate) const ASSERT_MUTEX_NOT_RECURSIVE: &str = "互斥锁非递归：同一任务不能重复加锁";
+    /// K3：切换时发现任务栈底哨兵被破坏（栈溢出）→ fail_fast。
+    pub(crate) const ASSERT_STACK_OVERFLOW: &str = "任务栈溢出：任务栈底哨兵被破坏（在上下文切换时检测到，见 docs/known-issues.md）";
     /// Mutex protocol assertion.
     pub(crate) const ASSERT_MUTEX_UNLOCK_NOT_OWNER: &str = "只有互斥锁的持有者才能解锁";
 
