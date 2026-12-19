@@ -359,6 +359,55 @@ pub mod cpu {
     // DWT 周期计数器（Cortex-M 内核自带；用于实测开销，不参与调度）
     // -----------------------------------------------------------------------
 
+    /// `CPACR`（协处理器访问控制）：bit20–23 = CP10/CP11 的访问权限。
+    const CPACR: *mut u32 = 0xE000_ED88 as *mut u32;
+    /// `FPCCR`（浮点上下文控制）：bit31 = ASPEN、bit30 = LSPEN。
+    const FPCCR: *mut u32 = 0xE000_EF34 as *mut u32;
+
+    /// 打开硬件 FPU 并采用**急切换（eager）**浮点上下文策略（K9）。
+    ///
+    /// 三步：
+    ///
+    /// 1. `CPACR |= 0xF << 20`：把 CP10/CP11 在特权与用户态都设为"完全访问"。复位后它们是
+    ///    禁止访问的，任何浮点指令（含编译器为 `f32/f64` 生成的 VADD/VMUL…）都会 UsageFault（NOCP）。
+    /// 2. `FPCCR` **只清 `LSPEN`（bit30）**：关闭**惰性**压栈、保留 `ASPEN`（bit31 = 1）。
+    ///
+    ///    - `ASPEN` 必须保持 1：它才是"任务执行浮点指令时硬件自动置 `CONTROL.FPCA = 1`、
+    ///      异常进入时自动压扩展帧"的开关。清掉它，浮点指令就不会置 FPCA，异常帧永远是基本帧
+    ///      —— 实测：清掉 ASPEN 后自测的 `fpu_frame_saves` 恒为 0，FPU 现场根本没被保存。
+    ///    - `LSPEN` 清 0：不用惰性压栈（惰性状态机 LSPACT/FPCAR 与手工搬运 S16–S31 叠加极易出错）。
+    ///      急切换下，只要被打断的任务 `FPCA = 1`，硬件在异常进入时就把 S0–S15、FPSCR 一起压进
+    ///      它的扩展帧；S16–S31（被调用者保存的 VFP 寄存器）由 `PendSV` 的 `vstmdb/vldmia` 保存，
+    ///      见 `switch.rs`。
+    /// 3. `DSB` + `ISB`：保证 CPACR 的写入对后续取指生效。
+    ///
+    /// 幂等，可在启动早期（`platform::init`）调用；不需要 FPU 的平台/构建不调用也没有副作用
+    /// （只是任务里一旦用浮点会 UsageFault —— 这正是复位后的默认行为）。
+    ///
+    /// # Safety
+    ///
+    /// 必须在任何任务（以及任何可能生成浮点指令的代码）运行之前调用；写的是内核私有 PPB 寄存器。
+    pub fn enable_fpu() {
+        unsafe {
+            let cpacr = core::ptr::read_volatile(CPACR);
+            core::ptr::write_volatile(CPACR, cpacr | (0xF << 20));
+            let fpccr = core::ptr::read_volatile(FPCCR);
+            // 只清 LSPEN(30)：禁止惰性压栈；ASPEN(31) 必须保持 1（自动置 FPCA + 自动压扩展帧）。
+            core::ptr::write_volatile(FPCCR, fpccr & !(1 << 30));
+            core::arch::asm!("dsb", options(nostack, preserves_flags));
+            core::arch::asm!("isb", options(nostack, preserves_flags));
+        }
+    }
+
+    /// 读当前 `CONTROL` 寄存器（诊断/自测用：bit2 = FPCA，bit0 = nPRIV，bit1 = SPSEL）。
+    #[inline]
+    pub fn control() -> u32 {
+        let v: u32;
+        // SAFETY: 只读特殊寄存器。
+        unsafe { core::arch::asm!("mrs {}, control", out(reg) v, options(nomem, nostack, preserves_flags)) };
+        v
+    }
+
     /// `DEMCR`（调试异常与监控控制寄存器）：bit24 = `TRCENA`，打开 DWT 的时钟。
     const DEMCR: *mut u32 = 0xE000_EDFC as *mut u32;
     /// `DWT_CTRL`：bit0 = `CYCCNTENA`。

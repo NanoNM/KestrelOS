@@ -202,6 +202,8 @@ pub fn init() {
     // 打开后对既有特权访问行为中性（未被区域覆盖的地址走默认映射），护栏由
     // `arch::armv7m::mpu::arm_no_access_guard` 按需安装（负向测试 / 将来按任务安装）。
     // 放在节拍源启动之前：保证从第一拍起任何越权都进入 MemManage。
+    // K9：打开硬件 FPU（CPACR）+ 急切换浮点上下文策略（FPCCR 清 ASPEN/LSPEN）。
+    armv7m::cpu::enable_fpu();
     armv7m::mpu::init();
 
     // 优先级先于使能：见 arch::armv7m::init_interrupt_priorities 的说明。

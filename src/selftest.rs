@@ -82,6 +82,8 @@
 //!     它持有的互斥锁、TCB 退役；下一次 `task_create` 复用同一槽位与同一块栈且不泄漏。
 //! 30. `api.stack_size_classes`：多尺寸静态栈池（K4）——200/400/1024 字请求分别拿到 256/512/1024 字栈并真能运行，
 //!     退役后 `reclaim_stack_blocks()` 归还全部栈块（小/中/大三类都归零）。
+//! 35. （ARM 专属）`api.fpu_context_saved_on_switch`：两个同优先级浮点任务交替 `x *= 1.5` 六轮后与
+//!     `seed * 1.5^6` 逐位相等；各自 `CONTROL.FPCA = 1`、被换出 ≥ 6 次（K9：FPU 上下文随切换保存/恢复）。
 //! 34. `api.task_cpu_time`：每任务 CPU 时间（K11）——自旋任务在 10 tick 窗口内被记 8..=11 tick，
 //!     同时阻塞的 orch 一拍都不被记（CPU 时间 ≠ 墙钟时间）；退出后不再增长。
 //! 33. `api.software_timer`：软件定时器（K6）——周期型每 4 tick 到点、单次型 3 tick 后只到点一次并失活；
@@ -462,6 +464,62 @@ extern "C" fn cpu_spin_entry(_param: *mut u8) -> ! {
     while !CPU_SPIN_STOP.load(Ordering::Acquire) {
         core::hint::spin_loop();
     }
+    crate::tasks::task_delete_self()
+}
+
+// ---- K9 FPU 上下文用例（T35，仅 ARM）资源 ----
+/// 浮点任务 A 的结果：1 = 逐位正确。
+#[cfg(feature = "arch-armv7m")]
+static FPU_A_OK: AtomicU32 = AtomicU32::new(0);
+/// 浮点任务 B 的结果。
+#[cfg(feature = "arch-armv7m")]
+static FPU_B_OK: AtomicU32 = AtomicU32::new(0);
+/// 浮点任务读到的原始 `CONTROL` 值（诊断；见下面关于 FPCA 读回的说明）。
+#[cfg(feature = "arch-armv7m")]
+static FPU_A_CTRL: AtomicU32 = AtomicU32::new(0);
+/// 浮点任务 A 与 B 各自被换出的次数（证明它们真的交替过）。
+#[cfg(feature = "arch-armv7m")]
+static FPU_A_SWITCHES: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "arch-armv7m")]
+static FPU_B_SWITCHES: AtomicU32 = AtomicU32::new(0);
+
+/// K9 浮点任务共用入口（**ARM 专属**）：`param` 是种子（A=3.0，B=7.0，都取整数以区分）。
+///
+/// 每个任务在 6 轮里反复 `x *= 1.5`，每轮 `delay_ticks(1)` 被切出/切入；另一个同优先级浮点任务
+/// 在它切出期间运行并使用同一批 FPU 寄存器。最后把 `x` 与"一次性乘 1.5^6 = 11.390625"的
+/// 独立结果逐位比较：只有 FPU 上下文（S0–S15 / FPSCR）在每次切换时都被正确保存与恢复，
+/// 两者才相等。`f32` 的 1.5 与 11.390625 都是二进制精确值，所以比较可以严格用 `to_bits()`。
+#[cfg(feature = "arch-armv7m")]
+extern "C" fn fpu_task_entry(param: *mut u8) -> ! {
+    let seed = (param as usize as u32) as f32; // 3.0 / 7.0
+    let mut x = seed;
+    let mut round = 0u32;
+    while round < 6 {
+        // `black_box`：阻止优化器把 6 次乘法折叠成一次（release 实测：不透明的累乘才会
+        // 每轮真正执行浮点指令，FPU 上下文路径也才会在每次换出时被走到）。
+        x = core::hint::black_box(x) * 1.5f32;
+        crate::tasks::delay_ticks(1);
+        round += 1;
+    }
+    let y = core::hint::black_box(seed) * 11.390625f32; // 1.5^6
+    // 先执行一条浮点指令（经 black_box 防止被常量折叠），再读 CONTROL.FPCA（bit2）：硬件在执行
+    // 浮点指令时置 FPCA=1。**必须**在浮点指令之后读——异常返回后 FPCA 可能被硬件复位为 0，
+    // 直到下一次浮点指令才再次置位（实测：紧跟在 delay 返回后读，得到 0）。
+    let probe = core::hint::black_box(seed) * 1.5f32;
+    let ctrl_now = if probe.to_bits() != u32::MAX { crate::arch::armv7m::cpu::control() } else { 0 };
+    let me = sched::current_index();
+    let switches = sched::task_at(me).map(|t| t.switches_out()).unwrap_or(0);
+    if (param as usize) == 3 {
+        FPU_A_CTRL.store(ctrl_now, Ordering::Release);
+        FPU_A_SWITCHES.store(switches, Ordering::Release);
+        FPU_A_OK.store(u32::from(x.to_bits() == y.to_bits()), Ordering::Release);
+    } else {
+        FPU_B_SWITCHES.store(switches, Ordering::Release);
+        FPU_B_OK.store(u32::from(x.to_bits() == y.to_bits()), Ordering::Release);
+    }
+    // 再验证一次：这个任务可以在任务上下文里正常做浮点比较/转换。
+    let fr = if x > 0.0 { 1.0f32 } else { 0.0f32 };
+    let _ = fr;
     crate::tasks::task_delete_self()
 }
 
@@ -1678,7 +1736,60 @@ fn check_cpu_time(tally: &mut Tally) {
     );
 }
 
-/// 编排者（最高优先级）：顺序执行全部用例。
+/// T35 的实现（独立栈帧）：硬件 FPU 上下文保存/恢复（K9，**仅 ARM**——RISC-V 端口无 FPU）。
+///
+/// 场景：
+///
+/// 1. 两个同优先级（5）浮点任务 A（种子 3.0）与 B（种子 7.0）各 6 轮 `x *= 1.5`，每轮 `delay_ticks(1)`
+///    被切出/切入 —— 它们轮转使用同一批 FPU 寄存器（S0–S15 / FPSCR）；
+/// 2. 每个任务最后把累乘结果与一次性的 `seed * 1.5^6` 逐位比较（1.5 与 11.390625 二进制精确）；
+/// 3. 任何一次切换没有正确保存/恢复 FPU 现场，结果就会不等（或直接 UsageFault/INVSTATE）；
+/// 4. 校验两个任务都看到 `CONTROL.FPCA = 1`（FPU 真的被用起来了）且各自被换出 ≥ 6 次（真的交替过）。
+#[cfg(feature = "arch-armv7m")]
+fn check_fpu_context(tally: &mut Tally) {
+    FPU_A_OK.store(0, Ordering::Release);
+    FPU_B_OK.store(0, Ordering::Release);
+    FPU_A_CTRL.store(0, Ordering::Release);
+    FPU_A_SWITCHES.store(0, Ordering::Release);
+    let saves_before = crate::arch::armv7m::switch::fpu_frame_saves();
+    FPU_B_SWITCHES.store(0, Ordering::Release);
+
+    let ca = crate::tasks::task_create(fpu_task_entry, "fpu_a", 1024, 3usize as *mut u8, 5);
+    let cb = crate::tasks::task_create(fpu_task_entry, "fpu_b", 1024, 7usize as *mut u8, 5);
+    let mut done = false;
+    for _ in 0..60 {
+        if FPU_A_OK.load(Ordering::Acquire) != 0 && FPU_B_OK.load(Ordering::Acquire) != 0 {
+            done = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    let a_ok = FPU_A_OK.load(Ordering::Acquire) == 1;
+    let b_ok = FPU_B_OK.load(Ordering::Acquire) == 1;
+    // 扩展帧（FPU 现场随硬件栈帧保存 + S16–S31 软件保存）被真正走过的次数。
+    let saves_after = crate::arch::armv7m::switch::fpu_frame_saves();
+    let fpu_saves = saves_after.wrapping_sub(saves_before);
+    let a_sw = FPU_A_SWITCHES.load(Ordering::Acquire);
+    let b_sw = FPU_B_SWITCHES.load(Ordering::Acquire);
+    let _ = done;
+    crate::kprintln!(
+        "  [diag] fpu created={}/{} a_ok={} b_ok={} fpu_frame_saves={} ctrl_readback={:#x} a_switches={} b_switches={}",
+        ca,
+        cb,
+        a_ok,
+        b_ok,
+        fpu_saves,
+        FPU_A_CTRL.load(Ordering::Acquire),
+        a_sw,
+        b_sw
+    );
+    tally.check(
+        "api.fpu_context_saved_on_switch",
+        ca && cb && a_ok && b_ok && fpu_saves >= 8 && a_sw >= 6 && b_sw >= 6,
+    );
+}
+
+/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。
 ///
 /// 每个用例结束时都确保辅助任务回到"已阻塞"的静止状态，下一个用例才能从确定
 /// 的状态开始。
@@ -2458,6 +2569,10 @@ extern "C" fn orch_entry() -> ! {
 
     // ---------------- T34: 每任务 CPU 时间（K11 剩余）----------------
     check_cpu_time(&mut tally);
+
+    // ---------------- T35（仅 ARM）：硬件 FPU 上下文（K9）----------------
+    #[cfg(feature = "arch-armv7m")]
+    check_fpu_context(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

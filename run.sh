@@ -73,7 +73,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$ARCH" == "arm" ]]; then
-    TARGET=thumbv7em-none-eabi
+    TARGET=thumbv7em-none-eabihf
     BIN_NAME=KestrelOS
     QEMU_BIN=qemu-system-arm
 else

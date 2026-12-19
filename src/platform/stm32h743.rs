@@ -126,6 +126,8 @@ pub fn init() {
 
     // Cortex-M7 的 MPU 区域数由代码运行时从 MPU_TYPE 读取（M7 = 16）。打开后对特权
     // 访问行为中性（PRIVDEFENA），护栏需按需安装；本端口尚未做 MPU 实机负向测试。
+    // K9：打开硬件 FPU（CPACR）+ 急切换浮点上下文策略（FPCCR 清 ASPEN/LSPEN）。
+    armv7m::cpu::enable_fpu();
     armv7m::mpu::init();
 
     armv7m::init_interrupt_priorities(&mut cp.SCB);

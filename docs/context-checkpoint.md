@@ -6,6 +6,16 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
+### 第十三轮（续 6，最新，2026-12-19）—— 内核补全 K9：硬件 FPU 上下文（自测 ARM 35 / RISC-V 32）
+
+- **目标**：ARM 全部构建改为 `thumbv7em-none-eabihf`（`.cargo/config.toml` 的 `[build] target`、`[target.thumbv7em-none-eabihf] rustflags`、`run.sh` 的 `TARGET`、`hw.sh` 的 `TARGET` 与 ELF 路径 `target/thumbv7em-none-eabihf/...`）；`rustup +stable target add thumbv7em-none-eabihf` 已装。RISC-V 目标不变。
+- `src/arch/armv7m/mod.rs` 的 `pub mod cpu`：`enable_fpu()`（`CPACR(0xE000ED88) |= 0xF<<20`；`FPCCR(0xE000EF34) &= !(1<<30)` 只清 LSPEN、**保留 ASPEN=1**；`dsb;isb`）、`control() -> u32`。三平台 `init()` 在 `mpu::init()` 前调用 `enable_fpu()`。
+- `src/arch/armv7m/switch.rs`：`PendSV` —— 基本帧 `tst lr,#0x10` → `bne 4f`；扩展帧 `vstmdb r0!,{d8-d15}` 后 `orr r0,r0,#1`；恢复：`mov r1,r0; ands r1,#1; bic r0,#1; cbz r1,5f; vldmia r0!,{d8-d15}; 5: ldmia r0!,{r4-r11}; msr psp,r0; movw lr,#0xFFFD; movt lr,#0xFFFF; cbz r1,3f; movw lr,#0xFFED; movt lr,#0xFFFF; b 3f`。新增 `FPU_FRAME_SAVES` 计数 + `pub fn fpu_frame_saves()`（对 `psp & 1 != 0` 计数）。`apply_thread_privilege` 的 `want = (ctrl & !1) | nPRIV | 0b100`。
+- `src/arch/armv7m/task.rs`：常量 `HW_FPU_FRAME_WORDS=18`、`HW_EXT_FRAME_WORDS=26`、`EXC_RETURN_THREAD_PSP_FPU=0xFFFF_FFED`；初始帧仍是**基本帧**（`control = 2 | nPRIV`，FPCA=0）；`start_first_task` 在 `svc` 前关 `SYST_CSR.ENABLE`(0xE000E010 bit0) 并写 `ICSR(0xE000ED04) |= 1<<25` 清 PENDST；`SVCall` 启动分支 `psp::write` 后 `write_volatile(SYST_CSR, csr|1)` 重新使能。
+- 自测 `src/selftest.rs`：`fpu_task_entry`、statics `FPU_A_OK/FPU_B_OK/FPU_A_CTRL/FPU_A_SWITCHES/FPU_B_SWITCHES`（均 `#[cfg(feature="arch-armv7m")]`）、`check_fpu_context`（ARM 专属）→ 断言 `api.fpu_context_saved_on_switch`。diag：debug `fpu created=true/true a_ok=true b_ok=true fpu_frame_saves=20 ctrl_readback=0x6 a_switches=11 b_switches=7`；release `… fpu_frame_saves=14 … a_switches=6 b_switches=6`。
+- 实测：ARM debug/release **35/35**、英文 all checks passed；RISC-V debug/release **32/32**（0 warning）；负向 6 条全过；F407/H743 各 release 构建 0 warning；F407 release 自测固件 `.text 0x18ebc` `.data 0x2e8` `.bss 0x1d334` 链接通过（实机未复测）。KI-007 → 🟩 FIXED（ARM）。
+- 剩余（最后 2 轮）：K10 tickless idle、K12 按任务 MPU 区域（KI-001 剩余）。
+
 ### 第十三轮（续 5，最新，2026-12-19）—— 内核补全 K11 剩余：每任务 CPU 时间（自测 ARM 34 / RISC-V 32）
 
 - `src/kernel/task.rs`：`Task.cpu_ticks: AtomicU32` + `cpu_ticks()/bump_cpu_ticks()`（`Task::new` 初始化为 0；槽位复用时新 TCB 自然清零）。

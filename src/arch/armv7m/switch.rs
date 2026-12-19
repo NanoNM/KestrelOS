@@ -73,6 +73,16 @@ static PENDSV_ENTERED: AtomicU32 = AtomicU32::new(0);
 /// 真正发生了上下文切换的次数。
 static CONTEXT_SWITCHES: AtomicU32 = AtomicU32::new(0);
 
+/// K9：以**扩展帧**（含 FPU 现场）保存上下文的次数。每次换出一个 FPU 已激活的任务 +1；
+/// 是"硬件 FPU 上下文路径真的被走到"的直接证据（自测断言用）。
+static FPU_FRAME_SAVES: AtomicU32 = AtomicU32::new(0);
+
+/// 以扩展帧（FPU 现场）保存上下文的次数（K9 诊断/自测）。
+#[inline]
+pub fn fpu_frame_saves() -> u32 {
+    FPU_FRAME_SAVES.load(Ordering::Relaxed)
+}
+
 /// 读取 PendSV 已执行次数。
 #[inline]
 pub fn entered_count() -> u32 {
@@ -144,6 +154,27 @@ pub unsafe extern "C" fn PendSV() {
         "stmdb r0!, {{r4-r11}}\n",
 
         // ===============================================================
+        // ③.5 K9：若被打断者 FPU 激活（扩展帧），再保存 S16–S31，并把帧类型编进 r0 的 bit0
+        // ===============================================================
+        // tst lr, #0x10
+        //   语义：EXC_RETURN 的 bit4 = 1 表示**基本帧**（被打断者 FPCA=0、没用 FPU），= 0 表示
+        //   **扩展帧**（FPCA=1：硬件已把 S0–S15/FPSCR/保留字 18 字压进它的栈帧）。
+        "tst lr, #0x10\n",
+        // bne 4f
+        //   基本帧 → 跳过（r0 的 bit0 保持 0；r0 此时是 8 字节对齐的上下文指针，bit0 必为 0）。
+        "bne 4f\n",
+        // vstmdb r0!, {d8-d15}
+        //   扩展帧 → 再压 8 个双字寄存器（= S16–S31，64 字节）。它们按 AAPCS 是**被调用者保存**的，
+        //   硬件异常压栈只负责 S0–S15/FPSCR；若软件不存，A 任务放在 s16–s31 里的长寿命浮点值会被
+        //   B 任务覆盖（函数调用约定认为异常处理不会碰它们）。`!` 回写：r0 减 64 指向 S16 槽。
+        "vstmdb r0!, {{d8-d15}}\n",
+        // orr r0, r0, #1
+        //   扩展帧 → 置 bit0。内核把这个值原样存进 TCB；以后切回该任务时，恢复路径据此选择
+        //   EXC_RETURN（bit4）与要多弹的软件帧（S16–S31）。
+        "orr r0, r0, #1\n",
+        "4:\n",
+
+        // ===============================================================
         // ④ 调用 Rust 决策函数
         // ===============================================================
         // push {r3, lr}
@@ -165,8 +196,22 @@ pub unsafe extern "C" fn PendSV() {
         "pop {{r3, lr}}\n",
 
         // ===============================================================
-        // ⑤ 恢复新任务的软件帧
+        // ⑤ 恢复新任务的软件帧（K9：r0 的 bit0 = 目标任务的帧类型）
         // ===============================================================
+        // mov r1, r0 / ands r1, r1, #1
+        //   语义：r1 ← 帧类型标志（1 = 扩展帧含 FPU 现场，0 = 基本帧）。
+        "mov r1, r0\n",
+        "ands r1, r1, #1\n",
+        // bic r0, r0, #1
+        //   语义：清掉标志位，r0 回到真正的上下文指针。
+        "bic r0, r0, #1\n",
+        // cbz r1, 5f
+        //   基本帧（r1==0）→ 没有 S16–S31 软件帧，直接去恢复 R4–R11。
+        "cbz r1, 5f\n",
+        // vldmia r0!, {d8-d15}
+        //   扩展帧（r1==1）→ 先恢复 S16–S31（与保存时 vstmdb 对称：它在软件帧的最低地址）。
+        "vldmia r0!, {{d8-d15}}\n",
+        "5:\n",
         // ldmia r0!, {r4-r11}
         //   语义：从 r0 指向的 8 个字装入 r4..r11，再把 r0 增加 32（`!`）。
         //   执行后 r0 指向新任务的硬件帧起点。
@@ -174,12 +219,25 @@ pub unsafe extern "C" fn PendSV() {
 
         // msr psp, r0
         //   语义：PSP ← 新任务的硬件帧起点。
-        //   紧接着的 `bx lr` 会让硬件从这个位置弹出 R0/R1/R2/R3/R12/LR/PC/xPSR，
-        //   于是 CPU 的寄存器状态整体变成新任务的。
+        //   紧接着的 `bx lr` 会让硬件从这个位置弹出硬件帧，于是 CPU 的寄存器状态整体变成新任务的。
         "msr psp, r0\n",
 
+        // ---- 按目标任务保存的帧类型构造 EXC_RETURN ----
+        // movw lr, #0xFFFD ; movt lr, #0xFFFF
+        //   默认按**基本帧**返回：0xFFFF_FFFD（返回线程模式、用 PSP、bit4=1）。
+        "movw lr, #0xFFFD\n",
+        "movt lr, #0xFFFF\n",
+        // cbz r1, 3f
+        //   基本帧（r1==0）→ 直接去 `bx lr`。
+        "cbz r1, 3f\n",
+        // movw lr, #0xFFED ; movt lr, #0xFFFF
+        //   扩展帧（r1==1）→ 0xFFFF_FFED（bit4=0）：硬件将弹出 S0–S15、FPSCR、保留字与
+        //   R0..xPSR 共 26 字，并把 CONTROL.FPCA 置 1。**必须在 `bx lr` 之前**改好 lr：
+        //   原来 push 进来的那份 lr 是"被打断者"的 EXC_RETURN，属于旧任务，不能拿来返回新任务。
+        "movw lr, #0xFFED\n",
+        "movt lr, #0xFFFF\n",
         // b 3f
-        //   语义：跳过下面的"不切换"分支，直接到统一的 `bx lr`。
+        //   语义：跳到统一的 `bx lr`。
         "b 3f\n",
 
         // ===============================================================
@@ -235,6 +293,11 @@ extern "C" fn pendsv_switch(psp: u32) -> u32 {
     // M5 起调度器会返回"无需切换"（返回同一个上下文）：例如节拍到来时当前任务
     // 仍是最高优先级就绪任务，或时间片到期但没有同优先级竞争者。此时不能把
     // 它算作一次真实切换 —— 否则"切换次数"这个验收判据会变成噪声。
+    // K9：`psp` 的 bit0 是"被打断者帧类型"标志（asm ③.5 段编码），内核把它原样存进 TCB；
+    // 返回值同样带目标任务的标志位，由 asm ⑤ 段解码成 EXC_RETURN。内核不解释这个位。
+    if psp & 1 != 0 {
+        FPU_FRAME_SAVES.fetch_add(1, Ordering::Relaxed);
+    }
     let next = kernel::sched::on_context_saved(psp as usize) as u32;
     if next != psp {
         CONTEXT_SWITCHES.fetch_add(1, Ordering::Relaxed);
@@ -257,11 +320,15 @@ extern "C" fn pendsv_switch(psp: u32) -> u32 {
 #[inline]
 fn apply_thread_privilege() {
     let unprivileged = kernel::sched::current_unprivileged();
-    // SAFETY: 读-改-写 CONTROL 的 bit0 是特权级切换的标准做法；只在 Handler 模式执行。
+    // SAFETY: 读-改-写 CONTROL 的 bit0（特权级）与 bit2（FPCA）是标准做法；只在 Handler 模式执行。
+    // 注意 bit1（SPSEL）必须保持 1：任务用 PSP。
     unsafe {
         let mut ctrl: u32;
         core::arch::asm!("mrs {}, control", out(reg) ctrl, options(nomem, nostack));
-        let want = if unprivileged { ctrl | 1 } else { ctrl & !1 };
+        // bit2 FPCA 恒置 1（K9）：异常返回后任务处于"FPU 已激活"状态，下一次异常进入必压扩展帧，
+        // 与我们恢复路径用的 EXC_RETURN/FType 约定一致。（若硬件按 EXC_RETURN.FType 覆盖它，
+        // 这里多置一次也无害。）
+        let want = (ctrl & !1) | u32::from(unprivileged) | 0b100;
         if want != ctrl {
             core::arch::asm!("msr control, {}", in(reg) want, options(nomem, nostack));
             core::arch::asm!("isb", options(nomem, nostack));

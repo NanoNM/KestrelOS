@@ -1,10 +1,10 @@
 # 默认目标：QEMU mps2-an386（Cortex-M4）。跨架构构建时在命令行显式传 --target。
 [build]
-target = "thumbv7em-none-eabi"
+target = "thumbv7em-none-eabihf"
 
 # Cortex-M：cortex-m-rt 的 link.x 会 INCLUDE memory.x；具体的 memory.x 由 build.rs 按平台
 # 复制到 OUT_DIR（见 build.rs；不要在工程根目录放 memory.x，会盖过 -L 指定的平台版本）。
-[target.thumbv7em-none-eabi]
+[target.thumbv7em-none-eabihf]
 rustflags = ["-C", "link-arg=-Tlink.x"]
 
 # RISC-V RV32（QEMU virt）：自有启动代码 + 自有链接脚本，不依赖任何第三方运行时。

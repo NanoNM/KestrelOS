@@ -168,9 +168,14 @@
   T31/T32 类断言写成"一次 `delay(1)` 就够了"的通用陷阱（见 `docs/known-issues.md` KI-031 的时序说明）。
 - ⬜ 仍未做：优先级天花板（KI-013）、死锁检测/多锁原子获取。
 
-### K9 — FPU 上下文保存/恢复（KI-007；也是飞控路线 M8）⬜
-- 目标切 `thumbv7em-none-eabihf`、`CPACR`、PendSV 惰性/显式保存 FPU 寄存器、初始 `EXC_RETURN` 语义。
-- 断言：浮点任务交替运行结果逐位正确；现有断言不回归。
+### K9 — FPU 上下文保存/恢复（KI-007；也是飞控路线 M8）✅（ARM；RISC-V 无 FPU）
+
+- **目标切换**：`.cargo/config.toml` / `run.sh` / `hw.sh` 的 ARM 目标由 `thumbv7em-none-eabi` 改为 `thumbv7em-none-eabihf`（硬件单精度浮点，rustup 已装 `rust-std` 组件）。
+- **启动**：三个 ARM 平台 `init()` 调 `armv7m::cpu::enable_fpu()`：`CPACR |= 0xF<<20`（CP10/CP11 完全访问）、`FPCCR` **只清 `LSPEN`(bit30)** 做急切换、**保留 `ASPEN`(bit31)=1**（它才是"浮点指令自动置 `CONTROL.FPCA`、异常自动压扩展帧"的开关；实测清掉 ASPEN 后 `fpu_frame_saves` 恒为 0）。新增 `cpu::control()` 读 CONTROL。
+- **帧类型随任务走**（核心）：`EXC_RETURN` bit4=1 基本帧（8 字）／=0 扩展帧（26 字：S0–S15 + FPSCR + 保留 + R0..xPSR）。`PendSV` 保存时：`tst lr,#0x10` 基本帧跳过；扩展帧再 `vstmdb r0!, {d8-d15}`（S16–S31，AAPCS 被调用者保存、硬件不管）并把 r0 的 bit0 置 1。`pendsv_switch` 把这个带标志的 context 原样存进 TCB（内核不解释），返回下一个任务的带标志 context。恢复时：按 bit0 先 `vldmia`（若有）再 `ldmia r4-r11`，并用 `movw/movt lr,#0xFFFD/#0xFFED` 重建 `EXC_RETURN`（基本 0xFFFFFFFD / 扩展 0xFFFFFFED）。`apply_thread_privilege` 同时置 `CONTROL.FPCA`。
+- **启动跳板**：初始帧仍是**基本帧**（任务首次执行浮点指令后硬件自动置 FPCA，之后它的异常帧才变扩展帧）。期间实测踩到两个坑并修复：① 扩展帧的 `EXC_RETURN` 是 `0xFFFFFFED`（我最初写成 `0xFFFFFFE9`，bit2=0 变成"MSP" → INVSTATE）；② `svc` 启动跳板与 SysTick 尾链：`svc` 期间若有挂起节拍，SVCall 改写 PSP 后异常返回会尾链到 SysTick 把帧压到被改写的 PSP 上（`-d int`：`tailchaining to pending exception 15` → 跳到 0x00000000）。修法：`start_first_task` 在 `svc` 前临时关 `SYST_CSR.ENABLE` 并清 `PENDST`，`SVCall` 启动分支改写 PSP 后重新使能（不能改用它法：PRIMASK 屏蔽会把 `svc` 升级成 HardFault，实测 cfsr 报 FORCED）。
+- **断言 `api.fpu_context_saved_on_switch`（ARM 专属）**：两个同优先级(5)浮点任务 `fpu_a`(种子3.0)/`fpu_b`(7.0)，各 6 轮 `x = black_box(x)*1.5; delay_ticks(1)`（每轮真正执行 `vmul.f32`；debug/release 均不被折叠），轮转共用 FPU 寄存器；结束与 `black_box(seed)*11.390625`（1.5^6，二进制精确）按 `to_bits()` 逐位比较。diag：debug `fpu_frame_saves=20 ctrl_readback=0x6 a_switches=11`；release `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`，均 `a_ok=true b_ok=true`。`fpu_frame_saves>=8` 证明扩展帧路径真的被走到。
+- **边界（如实）**：S0–S15/FPSCR 的保存/恢复由逐位结果直接验证；S16–S31 的 `vstmdb/vldmia` 与保存/恢复对称、已实现，但自测里编译器把累乘值主要分配在 S0–S15，未单独构造"s16–s31 跨切换"断言。浮点任务栈需求更大（每个异常帧多 104 B），小栈类(256 字)不适宜放浮点任务。RISC-V `rv32imac` 无 FPU（编译期不会生成硬件浮点，任务里用 `f32` 走软浮点库），该断言 ARM 专属。
 
 ### K10 — tickless idle / 低功耗节拍 ⬜
 - 空闲时根据下一个截止时刻重编程 SysTick（或平台提供的低功耗定时器）并在唤醒时补偿 tick；平台抽象一个 `tick_reprogram` 钩子。
@@ -209,6 +214,7 @@
 
 | 日期 | 项 | 结果 / 证据 |
 | --- | --- | --- |
+| 2026-12-19 | K9（FPU 上下文） | ARM 目标切 `thumbv7em-none-eabihf`；`cpu::enable_fpu()`（CPACR、清 LSPEN 保留 ASPEN）+ `cpu::control()`；`PendSV` 按 `EXC_RETURN` bit4 识别基本/扩展帧，扩展帧额外 `vstmdb/vldmia {d8-d15}` 保存 S16–S31 并把帧类型编进 context bit0，恢复时重建 `EXC_RETURN`（0xFFFFFFFD / 0xFFFFFFED）；`apply_thread_privilege` 置 FPCA；修掉启动 `svc` 与 SysTick 尾链（启动前临时关 SysTick、SVCall 里恢复）。新断言 `api.fpu_context_saved_on_switch`（ARM 专属）→ ARM **35/35**（debug/release/英文）、RISC-V **32/32**；负向 6 条全过；0 warning。F407 `.bss 0x1d334` 链接通过。KI-007 在 ARM 上关闭。 |
 | 2026-12-19 | K11 剩余（每任务 CPU 时间） | `Task.cpu_ticks: AtomicU32`（`bump_cpu_ticks/cpu_ticks`），`sched::on_tick` 每拍记给 `state==Running` 的任务（CPU 时间≠墙钟时间，架构无关，分辨率 1 tick）；`TaskStats.cpu_ticks` + `tasks::cpu_ticks(index) -> Option<u32>`。新断言 `api.task_cpu_time`（`elapsed=10 spin_delta=10 orch_delta_while_sleeping=0 …`）→ 自测数 ARM **34** / RISC-V **32**。K11 标 ✅。 |
 | 2026-12-19 | K6（软件定时器） | 新内核模块 `src/kernel/timer.rs`：`Timer`（静态对象；`new(period,reload)`/`set_callback`/`start`/`stop`/`reset`/`fires`）、全局表 `MAX_TIMERS=8`、到期位图 `DUE`、`on_tick(now)`（在 `sched::on_tick` 内 O(8) 原子扫描，周期型落后一个以上周期时从 now 重算不补拍，单次型失活）、`next_deadline`、`dispatch_due`；到点用 `sched::notify_give` 唤醒守护任务。门面 `tasks::timer_service_start/timer_service_stop` + `pub use Timer`。新断言 `api.software_timer` → 自测数 ARM **33** / RISC-V **31**。实测见下方证据栏。 |
 | 2026-12-19 | K8（递归锁 + 锁超时） | `sync.rs` 锁协议抽成共享 `MutexCore`（`levels[MAX_MUTEX_NESTING]` 所有者栈 + `depth`/`depth_seen`/`recursive`），新增 `RecursiveMutex`（递归加锁，8 层上限，超限 `fail_fast(ASSERT_MUTEX_NESTING_DEPTH)`，中英文案）；`Mutex::lock_timeout`/`RecursiveMutex::lock_timeout`（`Result<(), WaitError>`；被定向移交优先于超时判定；超时撤回继承提升）；`Mutex::depth()`；K5 的代释放按新的 core 处理。新断言 `api.recursive_mutex_and_lock_timeout` → 自测数 ARM **32** / RISC-V **30**。顺带把 K7 的 `api.task_notification` 前置等待改成轮询（修掉偶发 `[失败]`）。实测：见下方"证据"栏。未做：优先级天花板、死锁检测。 |

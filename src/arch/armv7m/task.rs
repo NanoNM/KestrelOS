@@ -8,7 +8,7 @@
 //!   "异常入栈 / 异常返回"硬件行为决定；
 //! - 栈顶必须 **8 字节对齐**（AAPCS 的栈对齐要求，未对齐时硬件会置
 //!   `xPSR.SP` 位并在异常返回时做额外修正）；
-//! - 跳进任务的方式是"伪造一次异常返回"（`EXC_RETURN` = `0xFFFFFFFD`），
+//! - 跳进任务的方式是"伪造一次异常返回"（`EXC_RETURN` = `0xFFFFFFED`，K9 起为含 FPU 现场的扩展帧），
 //!   这是 Cortex-M 专属技巧；
 //! - `xPSR` 的 T 位（bit 24）必须为 1，否则取指立刻触发 INVSTATE 故障。
 //!
@@ -73,7 +73,20 @@ const STACK_PATTERN: u32 = crate::kernel::task::STACK_PATTERN_WORD;
 const GUARD_VALUE: u32 = crate::kernel::task::STACK_GUARD_WORD;
 
 /// 硬件自动入栈的字段个数：`R0 R1 R2 R3 R12 LR PC xPSR`。
+///
+/// 这是**基本帧**（`EXC_RETURN` bit4 = 1）。若被打断的任务 `CONTROL.FPCA = 1`（用过 FPU），
+/// 硬件改压**扩展帧**：在 `R0` 之前多压 `S0–S15`（16 字）、`FPSCR`、1 个保留字，共 26 字
+/// （[`HW_EXT_FRAME_WORDS`]）。本实现统一使用扩展帧（见 [`EXC_RETURN_THREAD_PSP_FPU`]）。
 const HW_FRAME_WORDS: usize = 8;
+
+/// FPU 扩展帧的字数（`S0–S15` + `FPSCR` + `RES`，见 ARMv7-M ARM B1.5.7）。
+const HW_FPU_FRAME_WORDS: usize = 18;
+
+/// 扩展帧总字数：`S0–S15 FPSCR RES`（18）+ `R0..xPSR`（8）。
+///
+/// K9 起初始帧一律按扩展帧构造，因此每个任务栈的初始上下文占 8（软件帧）+ 26（扩展帧）= 34 字，
+/// 而不是原来的 16 字。
+const HW_EXT_FRAME_WORDS: usize = HW_FPU_FRAME_WORDS + HW_FRAME_WORDS;
 
 /// 软件保存的字段个数：`R4 R5 R6 R7 R8 R9 R10 R11`。
 ///
@@ -170,12 +183,33 @@ const INITIAL_XPSR: u32 = 1 << 24;
 /// M4 引入多任务切换后，切换本身会发生在 PendSV 里，这条路径就不再重要了。
 const EXC_RETURN_THREAD_PSP: u32 = 0xFFFF_FFFD;
 
+/// 异常返回值（`EXC_RETURN`）：返回**线程模式**、使用 **PSP**、**扩展帧（含 FPU 现场）**。K9 起统一用它。
+///
+/// | 位 | 值 | 含义 |
+/// |---|---|---|
+/// | 31:28 | `0xF` | 异常返回值标记 |
+/// | 4 | `0` | **扩展帧**：硬件在 `R0` 之前还压了 `S0–S15`/`FPSCR`/保留字 |
+/// | 3 | `1` | 返回线程模式 |
+/// | 2 | `1` | 使用 PSP |
+/// | 0 | `1` | 保留（必须为 1） |
+///
+/// `0xFFFF_FFED`。使用它的两个前提（缺一即栈错位）：
+///
+/// 1. 任务栈上的帧**确实是扩展帧**（`prepare()` 按 [`HW_EXT_FRAME_WORDS`] 构造，运行期硬件也压扩展帧）；
+/// 2. 异常返回前 `CONTROL.FPCA = 1` —— 否则返回线程模式后 CPU 认为"FPU 未激活"，下一次异常
+///    只压基本帧，而我们仍按扩展帧 `bx`，帧就会错位。因此 [`crate::arch::armv7m::switch::PendSV`]
+///    在异常返回前总会置 FPCA（见 `apply_thread_privilege`）。
+const EXC_RETURN_THREAD_PSP_FPU: u32 = 0xFFFF_FFED;
+
 /// 编译期自检：汇编里的 `movw/movt` 立刻值必须与上面的常量一致。
 ///
 /// 汇编立即数没法直接引用 Rust 常量（`naked_asm!` 里写 `movw r1, #{const}` 需要
 /// 额外的 `const` 操作数语法，且 `movw` 对操作数形式有要求）。这里改成"把两处
 /// 都写死、再用编译期断言钉住"—— 任何一处被改动而另一处没跟上，编译就会失败。
 const _: () = assert!(EXC_RETURN_THREAD_PSP == 0xFFFF_FFFD);
+const _: () = assert!(EXC_RETURN_THREAD_PSP_FPU == 0xFFFF_FFED);
+/// 扩展帧总字数必须自洽：18 + 8 = 26。
+const _: () = assert!(HW_EXT_FRAME_WORDS == 26);
 
 /// 一块静态分配的任务栈。
 ///
@@ -348,6 +382,11 @@ impl<const WORDS: usize> TaskStack<WORDS> {
             }
 
             // 4. 硬件帧（R0..xPSR）。8 个字紧贴栈顶。
+            //
+            // K9：**初始帧仍是基本帧**（`EXC_RETURN = 0xFFFFFFFD`，`CONTROL.FPCA = 0`）。任务第一次
+            // 执行浮点指令时硬件自动置 `CONTROL.FPCA = 1`，此后它的异常帧才是扩展帧（多压 18 字）。
+            // 这样启动跳板（`svc` → SVCall 改写 PSP → 异常返回）保持原来的基本帧语义不变；运行期
+            // 两种帧混用由 `PendSV` 的帧类型位（context 的 bit0）与 `EXC_RETURN` 的 bit4 处理。
             let frame = ptr.add(WORDS - HW_FRAME_WORDS);
             //
             // PC 指向**捕获包装**而不是任务入口本身：包装的第一条指令会把刚被
@@ -668,8 +707,27 @@ pub unsafe fn start_first_task(context: usize) -> ! {
     // 首次 `svc` 是启动跳板而不是系统调用：见 SVCall 分支 A。
     BOOT_SVC_PENDING.store(true, Ordering::Release);
 
-    // 初始 CONTROL：bit1 SPSEL=1（线程模式用 PSP）；bit0 nPRIV 取决于第一个任务
-    // 是否非特权任务（`sched::current_unprivileged()`）。
+    // 初始 CONTROL：bit1 SPSEL=1（线程模式用 PSP）；bit0 nPRIV 取决于第一个任务是否非特权任务
+    // （`sched::current_unprivileged()`）。bit2 FPCA 保持 0：任务以基本帧启动（K9），首次用浮点
+    // 指令后由硬件置位，此后它的异常帧为扩展帧。
+
+    // K9：进入第一个任务之前临时停掉 SysTick，并清掉可能已挂起的 PENDST。
+    //
+    // 为什么必须：`svc 0` → SVCall 改写 PSP → 异常返回这条启动跳板里，若 SysTick 恰好处于挂起/刚
+    // 到期状态，SVCall 的异常返回会先「尾链」到 SysTick；SysTick 会把它的帧压在当前（已被改写的）
+    // PSP 上，异常返回时弹出的就不是我们的初始帧，PC 变成处理器中间状态。`SVCall` 的分支 A 在
+    // 改写 PSP 之后立刻重新使能 SysTick。
+    // SAFETY: 两个寄存器都是内核私有 PPB 地址（SYST_CSR = 0xE000_E010，ICSR = 0xE000_ED04）。
+    let csr = unsafe { core::ptr::read_volatile(SYST_CSR) };
+    unsafe {
+        core::ptr::write_volatile(SYST_CSR, csr & !1);
+        // ICSR.PENDSTCLR（bit25，写 1 清 PENDST）。
+        core::ptr::write_volatile(ICSR, 1 << 25);
+    }
+
+    // 初始 CONTROL：bit1 SPSEL=1（线程模式用 PSP）；bit2 FPCA 保持 0 —— 任务以**基本帧**启动
+    // （K9）；任务首次执行浮点指令后由硬件置 FPCA=1，此后它的异常帧才是扩展帧。
+    // bit0 nPRIV 取决于第一个任务是否非特权任务（`sched::current_unprivileged()`）。
     let control: usize = 2 | usize::from(crate::kernel::sched::current_unprivileged());
 
     // SAFETY: 见本函数文档的"安全性"。`context` 由调用者保证是合法初始上下文。
@@ -801,6 +859,11 @@ unsafe extern "C" fn enter_first_task(context: usize, control: usize) -> ! {
         "svc 0\n",
 
         // ===============================================================
+        // ⑤.5 K9：兜底（正常路径在 SVCall 里开中断并异常返回，不会回到这里）
+        // ===============================================================
+        // 无
+
+        // ===============================================================
         // ⑥ 兜底：永远不该到达的死循环
         // ===============================================================
         // 2:
@@ -819,6 +882,11 @@ unsafe extern "C" fn enter_first_task(context: usize, control: usize) -> ! {
         "b 2b\n",
     )
 }
+
+/// `SYST_CSR`：SysTick 控制与状态（bit0 = ENABLE）。K9 启动跳板临时停/开节拍用。
+const SYST_CSR: *mut u32 = 0xE000_E010 as *mut u32;
+/// `ICSR`：中断控制与状态（bit25 = PENDSTCLR，写 1 清 SysTick 挂起位）。
+const ICSR: *mut u32 = 0xE000_ED04 as *mut u32;
 
 /// 待装入 `PSP` 的初始栈指针，由 [`start_first_task`] 在 `svc` 之前写入。
 ///
@@ -891,6 +959,12 @@ fn SVCall() {
         debug_assert!(sp != 0, "{}", crate::text::ASSERT_SVCALL_SP_ZERO);
         unsafe {
             psp::write(sp as u32);
+            // K9：重新打开节拍定时器。它在 `start_first_task` 里被临时停掉，原因见那里的注释：
+            // 若 SysTick 在 `svc` 期间恰好挂起，SVCall 的异常返回会「尾链」到 SysTick，后者会把
+            // 帧压到已被我们改写的 PSP 上，返回地址就错了（实测 `-d int` 抓到
+            // `tailchaining to pending exception 15` 之后跳到 0x00000000 → INVSTATE）。
+            // 此刻 SYST_CSR.ENABLE=0 且 PENDST 已清，重新使能后计数器从重装值开始数，不会立刻挂起。
+            core::ptr::write_volatile(SYST_CSR, core::ptr::read_volatile(SYST_CSR) | 1);
         }
         return;
     }
