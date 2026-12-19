@@ -6,7 +6,7 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
-### 第二十二轮（最新，2026-12-20）—— KI-001 切片 K17：通用非特权应用创建 API `tasks::task_create_unprivileged` + 每任务栈/数据 MPU 区域；断言 `m7.unprivileged_app_api`（T40）；ARM 自测 39 → 40
+### 第二十二轮（2026-12-20）—— KI-001 切片 K17：通用非特权应用创建 API `tasks::task_create_unprivileged` + 每任务栈/数据 MPU 区域；断言 `m7.unprivileged_app_api`（T40）；ARM 自测 39 → 40
 
 - `Task.data_lower/data_upper: AtomicUsize`（`set_data_region/data_region`）；`sched::set_data_region(index,lo,hi)`、`current_data_region()`。
 - `mpu.rs`：`USER_FLASH_REGION=1`、`USER_STACK_REGION=4`、`USER_DATA_REGION=5`、`arm_region_for(index,lo,hi,ap,exec)`（2 的幂取整 + 对齐校验）。
@@ -47,6 +47,16 @@
 - 回归：QEMU ARM debug/release **37/37**、RISC-V debug/release **32/32**；负向 6 条全过（ARM 5 + RISC-V 2 项）；F407 release 自测固件构建 0 warning。
 - **F407 修后实机复测（02:06，板子换回 F407）**：`./hw.sh --selftest --speed 1000` release **37/37 全过**（`docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；护栏 diag `rasr=0x10080009 cleared_for_orch=true`、FPU `fpu_frame_saves=14`、tickless `credited=20`）；`./hw.sh --debug --selftest` 仍停在 `自测套件`（`docs/evidence/f407-debug-selftest-after-tex-fix-2026-12-20.log`）→ KI-033 修复在 M4 实机无回归，KI-031 不变。
 - 新登记 **KI-033**（🟩 FIXED）与 **KI-034**（🟥 OPEN：没有 UsageFault/BusFault/HardFault 诊断处理器，升级故障只表现为静默死循环、无 FAIL-FAST，与 KI-031 饿死外观相同）；KI-031 追加 H743 证据，范围收窄为"debug 构建实机自测不可用"，仍 🟥 OPEN。日志入库 `docs/evidence/h743-*.log`。详见 `docs/known-issues.md`、`docs/stm32h743-port-log.md` §5.2、`docs/ki-031-reproduction.md` §7。
+
+### 第二十三轮（最新，2026-12-20）—— F407 复位后实机全量复测：release **40/40**、debug **40/40**、`--neg usage-fault` 实机通过、`--app` 正常；KI-034 实机闭环
+
+- 用户复位板子后 SWD 恢复（`probe-rs read ICSR` 正常）。`./hw.sh --selftest --speed 1000` → **40/40**；`./hw.sh --debug --selftest --speed 1000` → **40/40**。
+- 实机 diag：`tick_load measured=true samples=150 last=2165 max=5128 budget=16000 overruns=0 ok=true`（K13/K15）；`task_terminate … reuse_ran=true killed_ready=true never_ran=true idle_idx=1 idle_protected=true ok=true`（KI-032）；`unpriv_app created=true flagged=true ran=true magic=0x5a5aa5a5 second=0x12345678 state=READY faults=1 faddr=0x20000000 terminated=true retired=true ok=true`（K17，数据区在 SRAM 受 MPU 区域 5 管控；栈在 F407 的 CCM 不受 MPU 检查）；`fpu_frame_saves=14 ctrl_readback=0x6`；护栏 `rasr=0x10080009 cleared_for_orch=true`。
+- `./hw.sh --neg usage-fault --speed 1000` → **实机通过**：`FAIL-FAST: UsageFault…`、`CFSR=0x00010000`、`HFSR=0x0`、`MMFAR/BFAR 不可用（VALID=0）`；停机后 `probe-rs read ICSR` 仍可读（`0x0400F806`，VECTACTIVE=6）→ **调试器感知忙等生效**，不再 WFI 睡死。
+- 小修：`arch/armv7m/fault.rs` 只在 `MMARVALID/BFARVALID` 时打印地址（实机未置位读回寄存器地址 0xE000ED34/38）；`hw.sh --neg` 判定容忍 `HH:MM:SS.mmm: ` 时间戳前缀、提示 40/40；`selftest` 的 `UAPP_STACK` 在 F407 放 CCM（`.ccmram` 16 KiB，修 `.bss` 溢出 5392 B）。
+- `./hw.sh --app --speed 1000` → 烧录运行正常（日志只有横幅：用户 `my_led` 任务无打印，属用户代码行为）。
+- 回归：QEMU ARM `--check --selftest` 40/40、`--neg usage-fault`（新文案）通过。日志入库 `docs/evidence/f407-{release,debug}-selftest-40-2026-12-20.log`、`f407-neg-usage-fault-2026-12-20.log`、`f407-app-2026-12-20.log`。
+- 文档：known-issues（基线、KI-031/KI-034 明细追加、§3 第二十三轮）、kernel-completion-plan 日志、roadmap 日志、本文件。**goal 仍为 paused（用户指示完成即停）**；剩余：H743 换板后复测 debug 40/40 + `--neg usage-fault`（→ KI-031 可转 🟩）；KI-001 余项（指针类 syscall 校验、用户态 IPC/同步封装等）。
 
 ### 第二十一轮（2026-12-20/21）—— KI-032 边界：空闲任务受保护（`sched::set_idle/idle_index`，`terminate(idle)` 返回 false）；T39 增补 `idle_idx=1 idle_protected=true`
 

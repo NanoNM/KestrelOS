@@ -163,6 +163,8 @@ pub(crate) mod strs {
     pub(crate) const FAULT_HFSR_LABEL: &str = "  HFSR          :";
     pub(crate) const FAULT_DFSR_LABEL: &str = "  DFSR          :";
     pub(crate) const FAULT_MMFAR_LABEL: &str = "  MMFAR         :";
+    pub(crate) const FAULT_MMFAR_INVALID: &str = "  MMFAR         : 不可用（CFSR.MMARVALID=0）";
+    pub(crate) const FAULT_BFAR_INVALID: &str = "  BFAR          : 不可用（CFSR.BFARVALID=0）";
     pub(crate) const FAULT_BFAR_LABEL: &str = "  BFAR          :";
     // ---- M7：RISC-V PMP / access fault ----
     pub(crate) const PMPFAULT_DETECTED: &str = "PMP 护栏拦截了越权访问（条目已锁定且 R=W=X=0），内核已捕获并停机";

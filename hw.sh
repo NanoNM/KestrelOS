@@ -195,7 +195,7 @@ elif [[ "$MODE" == "neg" ]]; then
     LIMIT="${TIMEOUT:-6}"
     DEADLINE=$(( $(date +%s) + LIMIT ))
     while kill -0 "$ATTACH_PID" 2>/dev/null; do
-        if grep -aq "^FAIL-FAST:" "$LOG" 2>/dev/null; then break; fi
+        if grep -aqE '(^|[0-9:.]+: )FAIL-FAST:' "$LOG" 2>/dev/null; then break; fi
         if [[ "$(date +%s)" -ge "$DEADLINE" ]]; then break; fi
         sleep 0.2
     done
@@ -225,7 +225,7 @@ echo
 STATUS=0
 if [[ "$MODE" == "selftest" ]]; then
     if grep -aq "全部通过\|all checks passed" "$LOG" && ! grep -aq "存在失败项\|\[失败\]\|\[FAIL\]" "$LOG"; then
-        echo "OK: 实机自测通过（ARM 应显示 38/38；debug 构建自 2026-12-20 K13/opt-level=1 起也可在实机跑完，见 known-issues KI-031）"
+        echo "OK: 实机自测通过（ARM 应显示 40/40；debug 构建自 2026-12-20 K13/opt-level=1 起也可在实机跑完，见 known-issues KI-031）"
     else
         echo "!! 实机自测未通过或没有结论行（看上面日志；exit 1）" >&2
         STATUS=1
@@ -234,7 +234,7 @@ elif [[ "$MODE" == "neg" ]]; then
     if grep -aq "NEG_NOT_DETECTED" "$LOG"; then
         echo "!! 负向测试失败：违约未被检测到（出现 NEG_NOT_DETECTED）" >&2
         STATUS=1
-    elif ! grep -aqE '^FAIL-FAST:' "$LOG"; then
+    elif ! grep -aqE '(^|[0-9:.]+: )FAIL-FAST:' "$LOG"; then
         echo "!! 负向测试失败：日志里没有 FAIL-FAST（违约未触发或停机前没打印）" >&2
         STATUS=1
     else

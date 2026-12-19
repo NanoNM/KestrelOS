@@ -155,3 +155,15 @@ probe-rs attach   --chip STM32F407VE --protocol swd $ELF > log &
   4. 仍然不行：把 J-Link 插到另一个 USB 口 / 换一条数据线；用 SEGGER JLinkExe 的 `connect → unlock → r → h`（本机未装 SEGGER 套件）。
 - **预防（已进代码）**：`console::halt()` 在有调试器（`DHCSR.C_DEBUGEN=1`）时忙等而不是 `wfi`（第十八轮）；`hw.sh --neg` 会按协议收完日志再结束 attach，**不要手工 `pkill`**。应用/自测类固件结束时没有调试器就仍走 `wfi`（产品语义不变）。
 - `hw.sh` 本轮新增 `--under-reset` 选项（`PROBE_ARGS+=(--connect-under-reset)`），烧录失败时的提示也补上了上面的恢复顺序。
+
+## 9. 2026-12-20 04:07–04:11：复位后实机全量复测（全部通过）
+
+| 命令 | 结果 | 关键 diag / 日志 |
+| --- | --- | --- |
+| `./hw.sh --selftest --speed 1000 --timeout 25` | ✅ **40/40** | `docs/evidence/f407-release-selftest-40-2026-12-20.log`（40 条 `[通过]`、`自测结论：全部通过`） |
+| `./hw.sh --debug --selftest --speed 1000 --timeout 25` | ✅ **40/40** | `docs/evidence/f407-debug-selftest-40-2026-12-20.log`：`tick_load measured=true samples=150 last=2165 max=5128 budget=16000 overruns=0 ok=true`；`task_terminate … reuse_ran=true killed_ready=true never_ran=true idle_idx=1 idle_protected=true ok=true`；`unpriv_app created=true flagged=true ran=true magic=0x5a5aa5a5 second=0x12345678 state=READY faults=1 faddr=0x20000000 terminated=true retired=true ok=true`；`fpu_frame_saves=14 ctrl_readback=0x6`；护栏 `stack_lower=0x2001eca0 region0_enabled=true rasr=0x10080009 cleared_for_orch=true` |
+| `./hw.sh --neg usage-fault --speed 1000 --timeout 10` | ✅ 负向通过 | `docs/evidence/f407-neg-usage-fault-2026-12-20.log`：`FAIL-FAST: UsageFault…`、`CFSR=0x00010000`、`HFSR=0x00000000`、`MMFAR/BFAR 不可用（VALID=0）`、`OK: 实机负向测试已触发 FAIL-FAST 并停机`；停机后 `probe-rs read ICSR` → `0x0400F806`（VECTACTIVE=6，处理器忙等自旋），**SWD 仍可读** |
+| `./hw.sh --app --speed 1000 --timeout 6` | ✅ 烧录并运行 | `docs/evidence/f407-app-2026-12-20.log`：启动横幅 + `Kestrel 应用固件（FreeRTOS 风格 task_create API）`；之后无打印，因为当前 `user/mod.rs` 只启 `my_led`（用户任务不打印；无 `!! 任务创建失败` 说明 `start()` 返回 true） |
+
+- 备注：`UAPP_STACK`（`UserStack1024`，8 KiB）在 F407 放 CCM（`.ccmram` 现 16 KiB：RTT 8 KiB + UAPP_STACK 8 KiB），否则 release 自测固件 `.bss` 溢出 5392 B。CCM 不被 M4 的 MPU 检查 → 该条用例在 F407 上只验证数据区（SRAM，区域 5）受控；完整栈隔离由 QEMU/H743 证明。
+- §8 的 WAIT 事故在本轮由用户手动复位解除；此后 `--neg` 走 `hw.sh` 正规收尾，停机忙等使 SWD 保持可读，未再复发。

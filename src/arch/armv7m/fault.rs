@@ -49,8 +49,18 @@ fn report_and_halt(banner: &str) -> ! {
     crate::kprintln!("{} {:#010x}", text::FAULT_CFSR_LABEL, cfsr);
     crate::kprintln!("{} {:#010x}", text::FAULT_HFSR_LABEL, hfsr);
     crate::kprintln!("{} {:#010x}", text::FAULT_DFSR_LABEL, dfsr);
-    crate::kprintln!("{} {:#010x}", text::FAULT_MMFAR_LABEL, mmfar);
-    crate::kprintln!("{} {:#010x}", text::FAULT_BFAR_LABEL, bfar);
+    // 只在 VALID 位置位时打印地址：Cortex-M4 上未置 VALID 时这两个寄存器读回**未定义值**
+    // （实机实测读回的是寄存器自身地址 0xE000ED34 / 0xE000ED38，容易被误读成"出错地址"）。
+    if cfsr & (1 << 7) != 0 {
+        crate::kprintln!("{} {:#010x}", text::FAULT_MMFAR_LABEL, mmfar);
+    } else {
+        crate::kprintln!("{}", text::FAULT_MMFAR_INVALID);
+    }
+    if cfsr & (1 << 15) != 0 {
+        crate::kprintln!("{} {:#010x}", text::FAULT_BFAR_LABEL, bfar);
+    } else {
+        crate::kprintln!("{}", text::FAULT_BFAR_INVALID);
+    }
     crate::console::halt()
 }
 
