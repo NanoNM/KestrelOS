@@ -49,7 +49,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 ```
 
 - ~~建议先做 M8 或 M9~~ → **M8 已完成**（QEMU 双 ISA 回归 + F407/H743 构建通过；实机复测待补）；下一步先做 **M9**；M10–M11 依赖 M9 的时序基础；M12 可以随时穿插。
-- 每个阶段结束时：`./run.sh --check --selftest`（ARM 38/38）、`./run.sh --arch riscv --selftest`（32/32）、
+- 每个阶段结束时：`./run.sh --check --selftest`（ARM 38/38）、`./run.sh --arch riscv --selftest`（32/32）、负向 `./run.sh --check --neg <case>`（ARM 6 条 + RISC-V 2 条）、
   F407 release 实机自测、`realtime` 探针数字，全部复跑并记录；出现新缺陷按规则登记 KI。
 - 内核机制类工作统一记在 **`docs/kernel-completion-plan.md`**（K1–K12）。
 
@@ -153,3 +153,4 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 | 2026-12-20 | **H743 实机复测 + KI-033 修复**（`src/arch/armv7m/mpu.rs`） | H743 release 自测修前停在 `[通过] m7.unprivileged_task_syscalls` 后的 `HardFault_`：SWD 取证 `HFSR=0x40000000`(FORCED)、`CFSR=0x01000082`(UNALIGNED)、`PC=core::fmt::write` 的 `ldr.w r1,[r2,#0x1]` 非对齐读 Flash `.rodata`、区域 1 `RASR=0x0600002b`(TEX/C/B/S=0 → Strongly-ordered)；`mpu::set_region` 的 RASR 加 `TEX=0b001`(Normal 不可缓存) 后 **H743 release 自测 37/37 全过**（FPU/tickless/护栏/非特权任务/任务参数全部通过）。H743 debug 自测仍停滞：`TICK_COUNT` ≈820–842 拍/s、`ICSR` 恒在 SysTick、`READY=0x0003fffe`、`CURRENT=0` → 与 F407 同因（KI-031 OPEN）。新登记 KI-033（🟩 FIXED）/ KI-034（🟥 OPEN：无 UsageFault/HardFault 诊断处理器）。QEMU 双 ISA 与负向全回归；F407 实机本轮未复测。 |
 | 2026-12-20 | **F407 修后实机复测**（无新代码改动） | 板子换回 F407：`./hw.sh --selftest --speed 1000` release **37/37 全过**（`docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；护栏 `rasr=0x10080009 cleared_for_orch=true`、FPU `fpu_frame_saves=14`、tickless `credited=20`）；`./hw.sh --debug --selftest` 仍停在 `自测套件`（KI-031）。→ KI-033 修复在 Cortex-M4（F407）与 Cortex-M7（H743）两块实机 + QEMU 双 ISA 均无回归。 |
 | 2026-12-20 | **K13（节拍负载计量）+ F407 debug 实机 38/38** | 新内核模块 `kernel::tickstat`（每拍耗时/最大值/超周期计数）+ ARM `SysTick` 记账 + `[profile.dev] opt-level=1` + 断言 `kernel.tick_load_measured`。F407 实测：debug 修前 `MAX=32185 > BUDGET=16000`、98% 节拍超周期（停滞）；修后 **debug 38/38 通过**（`max=4358`）、release **38/38**（`max=4426`）。→ KI-031 🟨 MITIGATED（F407）；H743 debug 待换板复测。ARM 自测 37 → 38。 |
+| 2026-12-20 | **KI-034：故障诊断处理器（`arch/armv7m/fault.rs`）** | `UsageFault`/`BusFault`/`HardFault` 处理器打印 `FAIL-FAST:` + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后停机；`SHCSR` 三项全开；新负向 `--neg usage-fault`（`udf #0`）。QEMU ARM debug/release/英文均 `OK: 负向测试通过`、`CFSR=0x00010000`；负向 7 条全过；QEMU ARM 38/38、RISC-V 32/32；F407 实机 release/debug 38/38。实机负向用例待板子复位后复测（`hw.sh --neg usage-fault`）。 |

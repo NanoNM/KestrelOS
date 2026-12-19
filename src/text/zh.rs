@@ -152,6 +152,18 @@ pub(crate) mod strs {
     pub(crate) const MEMFAULT_ADDR_LABEL: &str = "  出错地址 MMFAR:";
     pub(crate) const MEMFAULT_NO_ADDR: &str = "  出错地址不可用（CFSR.MMARVALID=0：栈压入失败或取指故障）";
     pub(crate) const MEMFAULT_CFSR_LABEL: &str = "  CFSR          :";
+    // KI-034：UsageFault / BusFault / HardFault 诊断（arch/armv7m/fault.rs）
+    pub(crate) const USAGE_FAULT_DETECTED: &str =
+        "UsageFault：用法故障（未定义指令 / 非对齐访问 / 除零陷阱 / 非法状态等），内核已捕获并停机";
+    pub(crate) const BUS_FAULT_DETECTED: &str =
+        "BusFault：总线访问错误（取指 / 数据 / 栈压入或弹出失败），内核已捕获并停机";
+    pub(crate) const HARDFAULT_DETECTED: &str =
+        "HardFault：无法细分的故障（或由未处理的故障升级而来），内核已捕获并停机";
+    pub(crate) const FAULT_CFSR_LABEL: &str = "  CFSR          :";
+    pub(crate) const FAULT_HFSR_LABEL: &str = "  HFSR          :";
+    pub(crate) const FAULT_DFSR_LABEL: &str = "  DFSR          :";
+    pub(crate) const FAULT_MMFAR_LABEL: &str = "  MMFAR         :";
+    pub(crate) const FAULT_BFAR_LABEL: &str = "  BFAR          :";
     // ---- M7：RISC-V PMP / access fault ----
     pub(crate) const PMPFAULT_DETECTED: &str = "PMP 护栏拦截了越权访问（条目已锁定且 R=W=X=0），内核已捕获并停机";
     pub(crate) const PMPFAULT_ADDR_LABEL: &str = "  出错地址 mtval:";

@@ -56,6 +56,10 @@ pub enum NegCase {
     /// K3：任务故意破坏自己的栈底哨兵后阻塞（触发切换）→ 换出时的运行时栈溢出检测必须 fail_fast。
     #[cfg(feature = "neg-stack-overflow")]
     StackOverflow,
+    /// KI-034（仅 ARMv7-M）：执行未定义指令触发 UsageFault → `arch::armv7m::fault::UsageFault`
+    /// 必须打印 `FAIL-FAST:` + 故障寄存器后停机（过去会升级成 HardFault 静默自旋）。
+    #[cfg(feature = "neg-usage-fault")]
+    UsageFault,
 }
 
 #[cfg(all(
@@ -88,34 +92,52 @@ pub const CASE: NegCase = NegCase::UnprivProbe;
     not(feature = "neg-unpriv")
 ))]
 pub const CASE: NegCase = NegCase::StackOverflow;
-
 #[cfg(all(
+    feature = "neg-usage-fault",
     not(feature = "neg-recursive"),
     not(feature = "neg-unlock-not-owner"),
     not(feature = "neg-mpu-guard"),
     not(feature = "neg-unpriv"),
     not(feature = "neg-stack-overflow")
 ))]
+pub const CASE: NegCase = NegCase::UsageFault;
+
+#[cfg(all(
+    not(feature = "neg-recursive"),
+    not(feature = "neg-unlock-not-owner"),
+    not(feature = "neg-mpu-guard"),
+    not(feature = "neg-unpriv"),
+    not(feature = "neg-stack-overflow"),
+    not(feature = "neg-usage-fault")
+))]
 compile_error!(
-    "负向测试需要恰好一个用例 feature：neg-recursive / neg-unlock-not-owner / neg-mpu-guard / neg-unpriv / neg-stack-overflow（见 src/negative.rs）"
+    "负向测试需要恰好一个用例 feature：neg-recursive / neg-unlock-not-owner / neg-mpu-guard / neg-unpriv / neg-stack-overflow / neg-usage-fault（见 src/negative.rs）"
 );
 #[cfg(any(
     all(feature = "neg-recursive", feature = "neg-unlock-not-owner"),
     all(feature = "neg-recursive", feature = "neg-mpu-guard"),
     all(feature = "neg-recursive", feature = "neg-unpriv"),
     all(feature = "neg-recursive", feature = "neg-stack-overflow"),
+    all(feature = "neg-recursive", feature = "neg-usage-fault"),
     all(feature = "neg-unlock-not-owner", feature = "neg-mpu-guard"),
     all(feature = "neg-unlock-not-owner", feature = "neg-unpriv"),
     all(feature = "neg-unlock-not-owner", feature = "neg-stack-overflow"),
+    all(feature = "neg-unlock-not-owner", feature = "neg-usage-fault"),
     all(feature = "neg-mpu-guard", feature = "neg-unpriv"),
     all(feature = "neg-mpu-guard", feature = "neg-stack-overflow"),
-    all(feature = "neg-unpriv", feature = "neg-stack-overflow")
+    all(feature = "neg-mpu-guard", feature = "neg-usage-fault"),
+    all(feature = "neg-unpriv", feature = "neg-stack-overflow"),
+    all(feature = "neg-unpriv", feature = "neg-usage-fault"),
+    all(feature = "neg-stack-overflow", feature = "neg-usage-fault")
 ))]
 compile_error!("负向测试一次只能选一个用例 feature（见 src/negative.rs）");
 
 /// 非特权模式探针是 Cortex-M 专属（RISC-V 端口全程 M 模式，尚无 U 模式任务）。
 #[cfg(all(feature = "neg-unpriv", not(feature = "arch-armv7m")))]
 compile_error!("neg-unpriv 只在 Cortex-M 端口（arch-armv7m）可用；RISC-V U 模式尚未实现（KI-001）");
+/// KI-034 的 UsageFault 诊断处理器只在 ARMv7-M 端口存在。
+#[cfg(all(feature = "neg-usage-fault", not(feature = "arch-armv7m")))]
+compile_error!("neg-usage-fault 只在 Cortex-M 端口（arch-armv7m）可用（KI-034）");
 
 /// 用例名（用于日志，`run.sh` 也会核对）。
 pub fn case_name(case: NegCase) -> &'static str {
@@ -128,6 +150,8 @@ pub fn case_name(case: NegCase) -> &'static str {
         NegCase::UnprivProbe => "unpriv-probe",
         #[cfg(feature = "neg-stack-overflow")]
         NegCase::StackOverflow => "stack-overflow",
+        #[cfg(feature = "neg-usage-fault")]
+        NegCase::UsageFault => "usage-fault",
     }
 }
 
@@ -142,6 +166,8 @@ pub fn expected_text(case: NegCase) -> &'static str {
         NegCase::UnprivProbe => crate::text::MEMFAULT_DETECTED,
         #[cfg(feature = "neg-stack-overflow")]
         NegCase::StackOverflow => crate::text::ASSERT_STACK_OVERFLOW,
+        #[cfg(feature = "neg-usage-fault")]
+        NegCase::UsageFault => crate::text::USAGE_FAULT_DETECTED,
     }
 }
 
@@ -216,6 +242,18 @@ pub fn start() -> ! {
             }
             crate::kprintln!("{}", crate::text::NEG_NOT_DETECTED);
             crate::console::exit(3)
+        }
+        #[cfg(feature = "neg-usage-fault")]
+        NegCase::UsageFault => {
+            // KI-034：执行一条架构定义的"永久未定义"指令（UDF #0）→ 必须进 UsageFault。
+            // 处理器打印 FAIL-FAST: + CFSR/HFSR… 后停机；若处理器缺失，这会是 cortex-m-rt 的
+            // HardFault_ 静默自旋（日志没有 FAIL-FAST，run.sh 判失败）。
+            crate::kprintln!("  [neg] usage-fault trigger=udf#0");
+            // SAFETY: 故意触发用法故障；不期望返回。
+            #[cfg(feature = "arch-armv7m")]
+            unsafe {
+                core::arch::asm!("udf #0", options(noreturn));
+            }
         }
         NegCase::RecursiveLock => {
             // 第一次加锁成功；第二次是违约（非递归锁）→ 必须 fail_fast 停机。

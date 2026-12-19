@@ -65,6 +65,10 @@ const CTRL_ENABLE: u32 = 1 << 0;
 const CTRL_PRIVDEFENA: u32 = 1 << 2;
 /// `SCB_SHCSR.MEMFAULTENA`：使能 MemManage 异常（否则越权访问升级为 HardFault）。
 const SHCSR_MEMFAULTENA: u32 = 1 << 16;
+/// `SCB_SHCSR.USGFAULTENA`：使能 UsageFault（KI-034 起；否则未定义指令/非对齐访问等升级为 HardFault）。
+const SHCSR_USGFAULTENA: u32 = 1 << 18;
+/// `SCB_SHCSR.BUSFAULTENA`：使能 BusFault（KI-034 起；否则总线错误升级为 HardFault）。
+const SHCSR_BUSFAULTENA: u32 = 1 << 17;
 
 /// 栈护栏使用的区域号：固定为 0（最高优先级，不会被其它区域遮蔽）。
 pub const GUARD_REGION: u32 = 0;
@@ -115,8 +119,9 @@ pub fn control() -> u32 {
 ///
 /// # 顺序
 ///
-/// 1. 先写 `SHCSR.MEMFAULTENA`：保证之后任何越权都在 MemManage 被捕获，
-///    而不是变成没有专名、只能从 HFSR 反推的 HardFault；
+/// 1. 先写 `SHCSR.MEMFAULTENA | USGFAULTENA | BUSFAULTENA`（KI-034 起三项全开）：越权进 MemManage、
+///    用法故障进 UsageFault、总线错误进 BusFault，各自有专名与诊断输出，而不是升级成只能从 HFSR
+///    反推的 HardFault（对应的处理器见 [`super::fault`]）；
 /// 2. 再把 `MPU_CTRL` 置 `ENABLE | PRIVDEFENA`。
 ///
 /// `HFNMIENA = 0`：NMI/HardFault 处理期间 MPU 被硬件旁路 —— 这样即使
@@ -128,7 +133,7 @@ pub fn init() {
     if region_count() == 0 {
         return;
     }
-    let shcsr = rd(SCB_SHCSR) | SHCSR_MEMFAULTENA;
+    let shcsr = rd(SCB_SHCSR) | SHCSR_MEMFAULTENA | SHCSR_USGFAULTENA | SHCSR_BUSFAULTENA;
     wr(SCB_SHCSR, shcsr);
     // 先禁用再配置其它位是 ARM 推荐流程；这里只需确保 ENABLE 与 PRIVDEFENA 置位。
     wr(MPU_CTRL, CTRL_ENABLE | CTRL_PRIVDEFENA);

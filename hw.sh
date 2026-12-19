@@ -9,6 +9,7 @@
 #   ./hw.sh --app                  # 构建并烧录用户应用固件（user/ 目录），抓 3 s RTT 日志
 #   ./hw.sh --selftest             # 构建并烧录 release 自测固件，等结论行并判定通过/失败（F407/H743 应 38/38）
 #   ./hw.sh --realtime             # 构建并烧录实时性探针（realtime feature），等探针跑完并打印 [RT] 行
+#   ./hw.sh --neg usage-fault      # 构建并烧录负向测试固件（需恰好一个用例名），期望 FAIL-FAST 后停机
 #   ./hw.sh --chip h743 --app      # 换 STM32H743（--chip f407|h743，默认 f407）
 #   ./hw.sh --debug --app          # 用 debug 构建（默认 release；debug 自测在实机上会停住，见 KI-031）
 #   ./hw.sh --timeout 5 --app      # 抓 RTT 的秒数（selftest/realtime 默认等到结论/完成，最多 15 s）
@@ -30,6 +31,7 @@ cd "$(dirname "$0")"
 
 CHIP=f407
 MODE=demo
+NEG_CASE=""
 PROFILE=release
 DO_BUILD=1
 VERIFY=0
@@ -52,6 +54,12 @@ while [[ $# -gt 0 ]]; do
         --app)      MODE=app ;;
         --selftest) MODE=selftest ;;
         --realtime) MODE=realtime ;;
+        --neg)
+            case "${2:-}" in
+                recursive|unlock-not-owner|mpu-guard|unpriv|stack-overflow|usage-fault) NEG_CASE="$2"; MODE=neg ;;
+                *) echo "--neg 只支持 recursive、unlock-not-owner、mpu-guard、unpriv、stack-overflow 或 usage-fault" >&2; exit 2 ;;
+            esac
+            shift ;;
         --demo)     MODE=demo ;;
         --release)  PROFILE=release ;;
         --debug)    PROFILE=debug ;;
@@ -82,6 +90,7 @@ case "$MODE" in
     app)      FEATURES="$FEATURES,app" ;;
     selftest) FEATURES="$FEATURES,selftest" ;;
     realtime) FEATURES="$FEATURES,realtime" ;;
+    neg)      FEATURES="$FEATURES,negative,neg-$NEG_CASE" ;;
     demo)     : ;;
 esac
 
@@ -176,6 +185,14 @@ if [[ "$MODE" == "selftest" ]]; then
         if [[ "$(date +%s)" -ge "$DEADLINE" ]]; then break; fi
         sleep 0.2
     done
+elif [[ "$MODE" == "neg" ]]; then
+    LIMIT="${TIMEOUT:-6}"
+    DEADLINE=$(( $(date +%s) + LIMIT ))
+    while kill -0 "$ATTACH_PID" 2>/dev/null; do
+        if grep -aq "^FAIL-FAST:" "$LOG" 2>/dev/null; then break; fi
+        if [[ "$(date +%s)" -ge "$DEADLINE" ]]; then break; fi
+        sleep 0.2
+    done
 elif [[ "$MODE" == "realtime" ]]; then
     LIMIT="${TIMEOUT:-15}"
     DEADLINE=$(( $(date +%s) + LIMIT ))
@@ -206,6 +223,16 @@ if [[ "$MODE" == "selftest" ]]; then
     else
         echo "!! 实机自测未通过或没有结论行（看上面日志；exit 1）" >&2
         STATUS=1
+    fi
+elif [[ "$MODE" == "neg" ]]; then
+    if grep -aq "NEG_NOT_DETECTED" "$LOG"; then
+        echo "!! 负向测试失败：违约未被检测到（出现 NEG_NOT_DETECTED）" >&2
+        STATUS=1
+    elif ! grep -aqE '^FAIL-FAST:' "$LOG"; then
+        echo "!! 负向测试失败：日志里没有 FAIL-FAST（违约未触发或停机前没打印）" >&2
+        STATUS=1
+    else
+        echo "OK: 实机负向测试已触发 FAIL-FAST 并停机（用例 $NEG_CASE）"
     fi
 elif [[ "$MODE" == "realtime" ]]; then
     if grep -aq "实时性实测探针结束" "$LOG"; then

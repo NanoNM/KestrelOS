@@ -268,6 +268,18 @@
   只是把 CI/实机可见的余量做实；节拍热路径本身仍是 O(N) 扫描（`sched::on_tick` 的超时扫描 + `highest_ready_priority`），
   进一步减负（缓存最高就绪优先级、最小截止时刻）留作后续优化。
 
+### K14 — 故障诊断处理器：UsageFault / BusFault / HardFault（KI-034）🟢 已落地（ARM）
+
+- **背景**：`mpu::init()` 只置 `SHCSR.MEMFAULTENA`；其它故障全部升级进 cortex-m-rt 默认 `HardFault_`（`b .` 自旋），日志静默冻结、无 `CFSR/HFSR`。
+- **已落地**（`src/arch/armv7m/fault.rs`）：
+  - `#[exception] fn UsageFault()` / `BusFault()` / `unsafe fn HardFault(&ExceptionFrame) -> !`：统一打印
+    `FAIL-FAST:` + 本地化原因（`text::USAGE_FAULT_DETECTED` 等，中英双语）+ `CFSR/HFSR/DFSR/MMFAR/BFAR` 后 `console::halt()`；不返回、不恢复；
+  - `mpu::init()`：`SHCSR = MEMFAULTENA | USGFAULTENA | BUSFAULTENA`；
+  - 负向用例 `--neg usage-fault`（feature `neg-usage-fault`，`NegCase::UsageFault` 执行 `udf #0`）；`run.sh --neg usage-fault`、`hw.sh --neg <case>` 都支持；RISC-V 上显式拒绝；
+  - `console::halt()`：ARM 上若 `DHCSR.C_DEBUGEN=1`（有调试器）则忙等而不是 `cpsid i + wfi`，保持 SWD 可读。
+- **证据**：QEMU ARM `--neg usage-fault` → `FAIL-FAST: UsageFault…`、`CFSR=0x00010000`、`OK: 负向测试通过`（debug/release/英文；日志 `docs/evidence/qemu-arm-neg-usage-fault-2026-12-20.log`）；其余负向 6 条不回归；QEMU ARM debug/release 38/38、RISC-V 32/32；F407 实机 release/debug 38/38。
+- **未完成**：`--neg usage-fault` 的**实机**复测（F407 跑该固件后 SWD 变 WAIT 响应，需手动复位；已加"有调试器时忙等"待实机确认）。
+
 ## 2. 不在本清单（另见 roadmap）
 
 - HAL/驱动（SPI/DMA/UART/PWM/IWDG…）→ `docs/flight-controller-roadmap.md` M10/M11/M13
@@ -295,3 +307,4 @@
 | 2026-12-20 | 实机验证（非新 K 项）+ KI-033 | STM32H743 release 自测复测：修前停在 `HardFault_`（取证见 KI-033：MPU `set_region` 区域属性为 Strongly-ordered → M7 的 `core::fmt` 非对齐字读报 UNALIGNED UsageFault → 无处理器升级死循环）；`src/arch/armv7m/mpu.rs` RASR 加 `TEX=0b001`（Normal 不可缓存）后 **H743 release 37/37 全过**（含 K9 FPU、K10 tickless、K12 护栏）。QEMU ARM 37/37、RISC-V 32/32、负向 6 条全过；F407 release 固件构建 0 warning（实机未复测）。H743/F407 debug 自测仍停滞（KI-031，debug 每拍开销超周期）；KI-034（无 UsageFault/HardFault 诊断处理器）OPEN。 |
 | 2026-12-20 | 实机验证（F407 修后复测） | 板子换回 F407：含 KI-033 `TEX=0b001` 改动的 release 自测 **37/37 全过**（`docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；`m7.per_task_stack_guard` diag `rasr=0x10080009 cleared_for_orch=true`）。debug 自测仍停在 `自测套件`（KI-031）。 |
 | 2026-12-20 | K13（节拍负载计量 + debug 可用性） | 新 `src/kernel/tickstat.rs`（`record/samples/last_cycles/max_cycles/overruns/budget_cycles/reset`）；ARM `SysTick` 在 `DWT_CYCCNT` 可用时记每拍耗时，预算取 `SYST_RVR+1`；`cpu::cycles_if_available()/tick_period_cycles()`；`[profile.dev] opt-level=1`；新断言 `kernel.tick_load_measured`（ARM 专属，无计数器时记不适用）。**实测 F407 实机**：修前 debug 停滞时 `MAX=32185 > BUDGET=16000`、`OVERRUNS=11869/12100`（98% 超周期）→ `opt-level=1` 后 debug 自测 **38/38 通过**、`tick_load measured=true samples=169 last=1589 max=4358 budget=16000 overruns=0`；release 38/38（`max=4426`）。回归：QEMU ARM debug/release **38/38**、英文通过、RISC-V debug/release **32/32**、负向 7 项全过、F407/H743 debug+release 构建 0 warning。H743 debug 未换板复测。KI-031 由 🟥 降为 🟨 MITIGATED（F407 已验证）。 |
+| 2026-12-20 | K14（故障诊断处理器，KI-034） | 新 `src/arch/armv7m/fault.rs`（`UsageFault`/`BusFault`/`HardFault` 处理器，打 `FAIL-FAST:` + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后停机）；`mpu::init()` 开 `USGFAULTENA\|BUSFAULTENA`；新负向用例 `--neg usage-fault`（`udf #0`）+ `hw.sh --neg`；`console::halt()` 调试器感知忙等。实测：QEMU `--neg usage-fault`（debug/release/英文）通过，`CFSR=0x00010000`；负向 7 条全过；QEMU ARM 38/38、RISC-V 32/32；F407 实机 release/debug 38/38。**实机负向用例待复测**（板子当前 SWD WAIT，需手动复位）。KI-034 → 🟩 FIXED。 |

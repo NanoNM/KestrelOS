@@ -27,10 +27,10 @@
 > §1 末尾另保留两条已修复条目的历史记录（KI-017 / KI-018），只为让"曾经未修复"这件事可追溯。
 >
 > **当前基线（2026-12-20 第十七轮：K13 之后）**：QEMU ARM **38/38**、RISC-V **32/32**（debug/release/英文）；
-> 负向测试 6 条全过；**实机 STM32F407 release 自测 37/37 全过**（修 KI-033 前后各测一次均 37/37；日志 `docs/evidence/f407-release-selftest-2026-12-20.log`、修后 `docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`）；
+> 负向测试 **7 条全过**（`recursive`/`unlock-not-owner`/`mpu-guard`/`unpriv`/`stack-overflow`/`usage-fault` + RISC-V `mpu-guard`/`stack-overflow`）；**实机 STM32F407 release 与 debug 自测均 38/38 全过**（日志 `docs/evidence/f407-release-selftest-k13-2026-12-20.log`、`f407-debug-selftest-k13-2026-12-20.log`）；
 > **实机 STM32H743 release 自测 37/37 全过**（同日修掉 KI-033 的 MPU 内存属性后；修前卡在 HardFault，日志 `docs/evidence/h743-release-selftest-prefix-2026-12-20.log` / `…-2026-12-20.log`）；
 > **debug 实机停滞已缓解（K13）**：`[profile.dev] opt-level=1` 后单次节拍处理 32185 → ≤4426 周期（预算 16000），F407 **debug 自测 38/38 通过**、`kernel.tick_load_measured` 把"每拍 < 一拍预算"变成机器判据；H743 debug 待换板复测（KI-031 现为 🟨 MITIGATED）；
-> KI-034（无 UsageFault/HardFault 诊断处理器，升级故障只表现为静默死循环）仍 OPEN。§3 里各轮记录的数字是**当时的**断言数（历史值，按规则不改写）。
+> **KI-034 已修（第十八轮）**：ARM 端口新增 `arch/armv7m/fault.rs`（`UsageFault`/`BusFault`/`HardFault` 处理器）+ `SHCSR` 三项全开 + 负向用例 `--neg usage-fault`（QEMU 通过；实机验证待板子复位）。§3 里各轮记录的数字是**当时的**断言数（历史值，按规则不改写）。
 
 | 编号 | 状态 | 严重度 | 一句话 | goto 锚点 |
 | --- | --- | --- | --- | --- |
@@ -50,7 +50,6 @@
 | [KI-015](#ki-015) | 🟥 OPEN | 低 | 节拍仅 200 Hz（5 ms），超时精度为 tick 量化 `n..=n+1` | `src/platform/qemu_mps2_an386.rs:115`、`src/platform/qemu_virt_riscv32.rs:97` |
 | [KI-016](#ki-016) | 🟨 MITIGATED（K12：可按任务启用） | 低→中 | 栈护栏已支持**每任务**：`tasks::task_enable_stack_guard(index)` 后该任务运行期间区域 0 指向其栈底 32 B 无访问区（ARM，断言 `m7.per_task_stack_guard`）；**默认仍未给任何任务开启**（需显式调用），且只覆盖栈底以下第一个 32 B 块 | `src/arch/armv7m/mpu.rs`（`arm_task_stack_guard`）、`src/arch/armv7m/switch.rs`（`apply_thread_privilege`）、`src/tasks.rs`（`task_enable_stack_guard`） |
 | [KI-024](#ki-024) | 🟥 OPEN（非特权任务切片已落；K5 补上内核锁代释放） | 中（可用性） | **非特权任务**违规/退出时：终止该任务、**释放其持有的用户态互斥锁**、调度器继续（ARM，自测通过）；K5 起 `exit_current` 还代释放该任务持有的**已登记内核互斥锁**并把 TCB 标记退役（槽位可复用）；**特权/内核代码**故障仍整机停机；只接管 MemManage | `src/arch/armv7m/mpu.rs`（`MemoryManagement`）、`src/kernel/syscall.rs`（`release_user_mutexes_for_current`） |
-| [KI-034](#ki-034) | 🟥 OPEN | 中（可诊断性） | 只使能了 `MEMFAULTENA`：任何 UsageFault/BusFault（例如 M7 上的 UNALIGNED）或特权 HardFault 都**升级**进 cortex-m-rt 默认 `HardFault_` 死循环，无 `FAIL-FAST` 输出、无 CFSR/HFSR 诊断，RTT 只是冻结（H743 这次就是这样被误读为"停住"） | `src/arch/armv7m/mpu.rs`（`init` 只写 `SHCSR_MEMFAULTENA`）、`src/arch/armv7m/mod.rs`（无 UsageFault/HardFault 处理器） |
 
 ---
 
@@ -293,7 +292,7 @@
     - 新断言 `kernel.tick_load_measured`（ARM 专属）：有计数器时要求 `max < budget && overruns == 0`；QEMU 无 DWT 计数器 → diag `measured=false` 记"不适用并通过"。
     - **仍未做**：H743 debug 未换板复测；节拍热路径仍是 O(N) 扫描（`sched::on_tick` 超时扫描 + `highest_ready_priority` 每拍调用），缓存最高就绪优先级/最小截止时刻的减负留作后续；
       `opt-level=1` 只是把余量做实，不改变"每拍工作超周期就会静默退化"这一结构性风险（现在至少能被 `tickstat`/断言看到）。
-  - H743 修 KI-033 前的 HardFault 表现另登记 KI-033（已修）；无故障诊断处理器登记 KI-034（OPEN）。
+  - H743 修 KI-033 前的 HardFault 表现另登记 KI-033（已修）；无故障诊断处理器登记 KI-034（第十八轮已修，见 §2）。
 
 ### KI-002
 - **状态**：🟥 **部分修复（OPEN：超时与递归已落地〔K8〕；死锁检测/优先级天花板仍未做）** ｜ 严重度：高（可用性 / 实时性） ｜ 登记：2026-12-18 第三轮
@@ -468,39 +467,28 @@
   - STM32H743IIT6 release 自测：**37/37 通过**（`docs/evidence/h743-release-selftest-2026-12-20.log`：`[diag] unpriv_bad terminated=true faults=1 last_addr=0x20000000 lock3_released=true` → `[通过] m7.fault_terminates_unprivileged_task`；FPU `fpu_frame_saves=14`、tickless `credited=20`、护栏 `rasr=0x10080009 region0_enabled=true`）；
   - QEMU ARM debug/release **37/37**、RISC-V debug/release **32/32**；负向 6 条全过（`mpu-guard`/`unpriv`/`recursive`/`unlock-not-owner`/`stack-overflow` + RISC-V `mpu-guard`/`stack-overflow`）；F407 release 自测固件构建通过 0 warning。
   - **F407 实机修后复测（2026-12-20 02:06，板子换回 F407 后）**：`./hw.sh --selftest --speed 1000`（release）**37/37 全部通过**（日志 `docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；`m7.per_task_stack_guard` diag `stack_lower=0x20006008 region0_enabled=true rbar=0x20005fe0 rasr=0x10080009 cleared_for_orch=true` → `TEX` 位在 M4 上同样生效、护栏仍拦得住；`fpu_frame_saves=14`、tickless `credited=20` 不变）；F407 debug 自测仍停在 `自测套件`（日志 `docs/evidence/f407-debug-selftest-after-tex-fix-2026-12-20.log`，KI-031 不变）。
-- **剩余边界**：只修了"触发源"；"升级后无诊断"是独立的可诊断性缺陷，登记为 **KI-034**。`arm_no_access_guard` 的无访问护栏区域也带上 TEX 位（AP=0 仍然拒访，语义不变）。
+- **剩余边界**：只修了"触发源"；"升级后无诊断"是独立的可诊断性缺陷，登记为 **KI-034**（第十八轮已修，见 §2）。`arm_no_access_guard` 的无访问护栏区域也带上 TEX 位（AP=0 仍然拒访，语义不变）。
 
-### KI-034
-- **状态**：🟥 **OPEN** ｜ 严重度：中（可诊断性 / 可用性） ｜ 登记：2026-12-20 第十六轮（KI-033 取证时发现）
-- **goto**：`src/arch/armv7m/mpu.rs`（`init()` 只写 `SHCSR_MEMFAULTENA`；`SCB_SHCSR` 的 `USGFAULTENA` bit18、`BUSFAULTENA` bit17 未置）；`src/arch/armv7m/mod.rs`（只有 `SysTick`/`MemoryManagement` 等显式处理器，没有 `UsageFault`/`BusFault`/`HardFault`）。
-- **问题**：任何 UsageFault（未对齐、未定义指令、除零陷阱等）或 BusFault，以及特权代码的 HardFault，都不经过内核的任何诊断路径：cortex-m-rt 的默认 `HardFault_` 是一个 `b .` 自旋。表现是 RTT 日志突然冻结、无 `FAIL-FAST`、无 CFSR/HFSR/PC——与 KI-031 的"饿死"外观几乎一样，本次 H743 就因此被旧记录误判为"22/25 后继续"。这类故障在启用 FPU、更多 MPU 属性/区域之后只会更容易被踩到。
-- **这次的实际证据**：H743 修 KI-033 前 `CFSR=0x01000082`（`UFSR.UNALIGNED`）、`HFSR=0x40000000`（FORCED）、`SHCSR=0x00010000`，CPU 永远停在 `HardFault_`，没有任何日志提示。
-- **修复方向**：在 ARM 端口增加 `#[exception] fn UsageFault()` / `BusFault()` / `HardFault(frame: &ExceptionFrame)`：读 `CFSR`/`HFSR`/`BFAR`/`MMFAR`，`kprintln!` 打 `FAIL-FAST:` + 原因 + 寄存器，然后 `console::halt()`；`mpu::init()` 同时置 `USGFAULTENA`/`BUSFAULTENA`（保持特权 HardFault 仍停机，不自动恢复）。注意 `HFNMIENA=0` 下 HardFault 期间 MPU 旁路，打印可正常走 Flash/RAM。补一条负向用例（例如故意执行未定义指令或非对齐访问）验证打印与停机。
-- **未做**：本轮没有改处理器表（只修了 KI-033 的触发源并实跑回归）；未加负向用例。
-
-
----
-
-## 2. 已修复（FIXED）——附带修复方案简述
-
-| 编号 | 状态 | 一句话 | goto 锚点 |
-| --- | --- | --- | --- |
-| [KI-033](#ki-033) | 🟩 FIXED（第十六轮，2026-12-20） | MPU `set_region` 的 `RASR` 把 `TEX/C/S/B` 留 0 → 区域是 **Strongly-ordered**；Cortex-M7 对它的非对齐访问报 UsageFault(UNALIGNED)，`core::fmt` 扫描格式串时的 `ldr.w r1,[r2,#1]` 让 H743 release 自测在打印 `[diag] unpriv_bad …` 时升级成 HardFault 死循环 → 加 `TEX=0b001`（Normal、不可缓存）；H743 release 由"停住"变 **37/37**，QEMU 双 ISA/负向全回归 | `src/arch/armv7m/mpu.rs:167`（`set_region` 的 `rasr`） |
-| [KI-007](#ki-007) | 🟩 FIXED（第十三轮，内核 K9 / 路线 M8） | ~~无 FPU 上下文~~ → ARM 切 `thumbv7em-none-eabihf`、`CPACR` 开 CP10/CP11、`FPCCR` 只清 `LSPEN`（保留 `ASPEN`）、`PendSV` 按 `EXC_RETURN` bit4 保存/恢复（硬件扩展帧 S0–S15/FPSCR + `vstmdb/vldmia` S16–S31）并重建 `EXC_RETURN`；RISC-V RV32IMAC 无 FPU 不适用 | `src/arch/armv7m/switch.rs`（`PendSV`）、`src/arch/armv7m/mod.rs`（`cpu::enable_fpu`）、`src/selftest.rs`（`check_fpu_context` / `api.fpu_context_saved_on_switch`） |
-| [KI-029](#ki-029) | 🟩 FIXED（第三轮续 12） | 偶发 `sched.round_robin_fairness`（ARM release）：判据用原始迭代次数比 ≤4，而两任务循环代码生成不同（实测 5.4–6.9 倍仍每拍轮转）→ 判据改为"两者都非零且比 ≤16"，并消除链式用例 T21 的固定窗口隐患 | `src/selftest.rs`（T3 `round_robin_fairness`、T21 `mutex_chained_inheritance`） |
-| [KI-028](#ki-028) | 🟩 FIXED（第三轮续 7） | 设计缺陷：`Mutex::lock()` 的重试循环不能在 `SVC` 处理器（Handler 模式）里用 → 整机挂死；改用 `lock_once_or_block()` | `src/kernel/sync.rs`（`lock_once_or_block`）、`src/kernel/syscall.rs`（`sys_lock`） |
-| [KI-027](#ki-027) | 🟩 FIXED（第三轮续 5） | 偶发 `sync.pi_prevents_inversion` 失败：固定 `delay(2)` 窗口到期时持锁者可能一次都没轮到（`l=0`）→ 改为状态驱动轮询 + 失败时打印诊断 | `src/selftest.rs`（T19，搜索 `[diag19]`） |
-| [KI-026](#ki-026) | 🟩 FIXED（第三轮续） | 负向测试判定把"预期…FAIL-FAST…"提示行算作故障输出 → 静默自旋的失败被误判通过 | `run.sh`（`MODE=neg` 的 `^FAIL-FAST:` 匹配）、`src/text/*/NEG_EXPECT_HINT` |
-| [KI-005](#ki-005) | 🟩 FIXED（第三轮） | 链式优先级继承 A→B→C 只有算法无实测 → 新增 4 个任务 + 2 条断言，变异测试可判别 | `src/selftest.rs`（`chain_*` / T21–T22）、`src/kernel/sched.rs`（`recompute_effective_priorities`） |
-| [KI-025](#ki-025) | 🟩 FIXED（第三轮） | **ARM 自测失败时 QEMU 仍以退出码 0 结束**，`run.sh` 打印 `OK: 自测通过` → 验证链路红灯报绿灯 | `src/console.rs`（`exit`） |
-| [KI-003](#ki-003) | 🟩 FIXED（第三轮） | release 下递归加锁"静默成功"破坏互斥 → 改为始终生效的 `fail_fast` + 负向回归 | `src/lib.rs`（`fail_fast`）、`src/kernel/sync.rs` |
-| [KI-017](#ki-017) | 🟩 FIXED（第三轮） | `sched.rs` 注释"`MAX_TASKS` 取 8"漂移 → 改为 12 | `src/kernel/sched.rs:13` |
-| [KI-018](#ki-018) | 🟩 FIXED（第三轮，探测完成） | MPU 存在性定论：QEMU `mps2-an386` 有 8 个 MPU 区域；RISC-V `pmpaddr0` 可读写 | `docs/m7-protection-log.md` §2 |
-| [KI-019](#ki-019) | 🟩 FIXED | ARM 自测编排者栈溢出（`TASK_STACK_WORDS` 512 → 1024） | `src/arch/armv7m/task.rs:61` |
-| [KI-020](#ki-020) | 🟩 FIXED | 嵌套临界区内层退出提前开中断（破坏调度不变式） | `src/kernel/port.rs:127`（`critical`） |
-| [KI-021](#ki-021) | 🟩 FIXED | IPC `send`/`receive` 的"登记等待者"与"进入阻塞"分两次临界区 → 丢唤醒 | `src/kernel/ipc.rs:288` / `:334` |
-| [KI-022](#ki-022) | 🟩 FIXED | 互斥锁定向移交唤醒者被误判为递归加锁 → 断言停机 | `src/kernel/sync.rs:289`（`lock` 唤醒后路径） |
-| [KI-023](#ki-023) | 🟩 FIXED（历史，M4） | 初始任务帧 `xPSR.T = 0` → 一启动就 HardFault | `docs/m4-log/02-frame-r4-r11.md:71` |
+### KI-034（历史记录：已修复，现行条目见 §2）
+- **状态**：🟩 **FIXED（2026-12-20 第十八轮）** ｜ 严重度：中（可诊断性 / 可用性） ｜ 登记：2026-12-20 第十六轮（KI-033 取证时发现）
+- **原问题**：只使能 `SHCSR.MEMFAULTENA`，`USGFAULTENA`/`BUSFAULTENA` 关闭、也没有自定义 `UsageFault`/`BusFault`/`HardFault`：任何用法/总线故障都**升级**进 cortex-m-rt 默认 `HardFault_`（`b .` 自旋）。表现是 RTT 日志静默冻结、无 `FAIL-FAST`、无 CFSR/HFSR——与 KI-031 的"饿死"外观几乎一样（H743 的 KI-033 就是这样被旧记录误判）。
+- **goto**：`src/arch/armv7m/mpu.rs`（`init()` 只写 `MEMFAULTENA`）、`src/arch/armv7m/mod.rs`（无处理器）。
+- **这次的实际证据**：H743 修 KI-033 前 `CFSR=0x01000082`（`UFSR.UNALIGNED`）、`HFSR=0x40000000`（FORCED）、`SHCSR=0x00010000`，CPU 永远停在 `HardFault_`。
+- **修复**：
+  1. 新模块 `src/arch/armv7m/fault.rs`：`UsageFault` / `BusFault` / `HardFault` 三个 `#[exception]` 处理器，统一打印
+     `FAIL-FAST:` + 本地化原因 + `CFSR/HFSR/DFSR/MMFAR/BFAR`（中文/英文本地化常量在 `src/text/{zh,en}.rs`），然后 `console::halt()`。
+     `HardFault` 按 cortex-m-rt 要求写成 `unsafe fn(&ExceptionFrame) -> !`（不返回、不恢复、不读帧）。
+  2. `mpu::init()` 的 `SHCSR` 写入改为 `MEMFAULTENA | USGFAULTENA | BUSFAULTENA`。
+  3. 负向用例 `--neg usage-fault`（feature `neg-usage-fault`）：`NegCase::UsageFault` 执行 `udf #0`，期望日志出现 `FAIL-FAST:` 与 `usage-fault` 标记；`run.sh`、`hw.sh --neg` 都支持；RISC-V 上该用例被 `compile_error!` / `run.sh` 显式拒绝（处理器只在 ARMv7-M）。
+  4. 顺带（同一轮实测暴露）：`console::halt()` 在 ARM 上若 `DHCSR.C_DEBUGEN=1`（有调试器）则忙等而非 `cpsid i + wfi`。
+- **回归证据**：
+  - QEMU ARM `./run.sh --check --neg usage-fault` → `FAIL-FAST: UsageFault…` + `CFSR=0x00010000` 后停机，`OK: 负向测试通过`
+    （日志 `docs/evidence/qemu-arm-neg-usage-fault-2026-12-20.log`）；release 构建与 `--lang en` 同样通过；
+  - 其余负向 6 条（`recursive`/`unlock-not-owner`/`mpu-guard`/`unpriv`/`stack-overflow` + RISC-V `mpu-guard`/`stack-overflow`）不回归；
+  - QEMU ARM debug/release **38/38**、RISC-V **32/32**；实机 F407 release/debug **38/38**（`docs/evidence/f407-*-selftest-k13-2026-12-20.log` 同批构建）。
+- **仍未做（边界）**：`--neg usage-fault` 的**实机**验证未完成——F407 在跑该负向固件（故障 → 停机）后 SWD 变 WAIT 响应（见下面"实机取证事故"），板子需要手动复位/断电重启；已实现"有调试器时忙等"作为后续缓解，尚未在实机确认有效。
+- **实机取证事故（2026-12-20 晚，记录在案）**：把 `neg-usage-fault` 固件烧到 F407 后，用 `probe-rs attach` 抓 RTT 时被 `pkill` 掉，随后 `probe-rs read/reset/download` 全部返回
+  `Target device responded with a WAIT response`（含 `--connect-under-reset`、100/1000 kHz 都试过），探针仍在（`probe-rs list` 正常）。判断是"DAP 粘滞错误 + 目标停在故障后的 `wfi` 状态"叠加，需要**按下板子复位键或拔插 J-Link USB**恢复。教训：实机负向/故障类固件要用 `hw.sh --neg <case>`（它按 FAIL-FAST 收日志后终止 attach），不要手工 `pkill`。
 
 ### KI-029
 - **状态**：🟩 **已修复（FIXED）** ｜ 严重度：中（验证可靠性，ARM release 偶发） ｜ 登记：2026-12-18 第三轮续 12（收尾核验时发现）
@@ -726,3 +714,4 @@
 | 2026-12-20 | 第十六轮（STM32H743 实机复测 + KI-033 修复，代码 1 处） | 接上 H743（STM32H743IIT6，HSI 64 MHz，`probe-rs info -v`：DPv2 / part 0x4500）。`./hw.sh --chip h743 --selftest --speed 1000` 修前打印到 `[通过] m7.unprivileged_task_syscalls` 即停（23 条通过）→ SWD 取证：`ICSR.VECTACTIVE=3`、`HFSR=0x40000000`(FORCED)、`CFSR=0x01000082`(DACCVIOL+MMARVALID+`UFSR.UNALIGNED`)、`SHCSR=0x00010000`、`TASK_FAULT_COUNT=1/LAST_TASK_FAULT_ADDR=0x20000000`、`PC=HardFault_` 自旋、压栈帧来自 `ORCH_STACK`：`PC=0x08019808` 为 `core::fmt::write` 的 `ldr.w r1,[r2,#0x1]`（`0x0801bf15` 非对齐读 Flash `.rodata`）、区域 1 `RASR=0x0600002b`（TEX/C/B/S=0 → Strongly-ordered）。**根因**：`mpu::set_region` 的 RASR 没写内存属性位 → Cortex-M7 对 Strongly-ordered 的非对齐访问报 UNALIGNED UsageFault → 无 UsageFault/HardFault 处理器升级死循环。**修复**：`src/arch/armv7m/mpu.rs` `set_region` 的 `rasr` 加 `TEX=0b001`（Normal、不可缓存）。**结果**：H743 release 自测 **37/37 全过**（含 FPU `fpu_frame_saves=14`、tickless `credited=20`、护栏 `rasr=0x10080009`）；H743 release 演示固件正常（`TICK_COUNT` ≈967 拍/s、`ICSR=0`）；H743 **debug** 自测仍停滞（`TICK_COUNT` ≈820–842 拍/s、`ICSR` 恒在 SysTick、`READY=0x0003fffe`、`CURRENT=0`、tickless 全 0 → 与 F407 同因：debug 每拍内核开销超周期饿死线程，KI-031 保持 OPEN）。回归：QEMU ARM debug/release **37/37**、RISC-V debug/release **32/32**；负向 6 条全过；F407 release 自测固件构建 0 warning（**F407 实机未在本轮复测**，板子已换）。新登记 **KI-033**（🟩 FIXED）与 **KI-034**（🟥 OPEN：无 UsageFault/BusFault/HardFault 诊断处理器，升级故障只表现为静默死循环）；KI-031 追加 H743 证据。日志入库 `docs/evidence/h743-{release-selftest,release-selftest-prefix,debug-selftest}-2026-12-20.log`。同步 README / 路线图 / h743-port-log / handover 快照 / checkpoint / kernel-completion-plan / ki-031-reproduction。 |
 | 2026-12-20 | 第十六轮（续，F407 修后实机复测） | 板子换回 F407：`./hw.sh --selftest --speed 1000`（release，含 KI-033 的 `TEX=0b001` 改动）**37/37 全过**（日志 `docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；`m7.per_task_stack_guard` diag `rasr=0x10080009 region0_enabled=true cleared_for_orch=true`，FPU `fpu_frame_saves=14`，tickless `suspends=1 credited=20 max_bulk=20`）；`./hw.sh --debug --selftest` 仍停在 `自测套件`（日志 `docs/evidence/f407-debug-selftest-after-tex-fix-2026-12-20.log`，KI-031 不变）。→ KI-033 的修复在两块实机（M4 F407 + M7 H743）与 QEMU 双 ISA 上均验证无回归。 |
 | 2026-12-20 | 第十七轮（K13：节拍负载计量 + debug 可用性，代码改动） | **新内核模块 `src/kernel/tickstat.rs`**（架构无关、4 个 32 位原子计数器 `record/samples/last_cycles/max_cycles/overruns/budget_cycles/overloaded/reset`）；ARM `arch/armv7m/mod.rs`：`cpu::CYCCNT_READY`、`cycles_if_available()`、`tick_period_cycles()`，`SysTick` 入口读 `CYCCNT`、末尾 `tickstat::record(used, budget)`（QEMU 无 DWT 计数器 → 不记账，自动退化）；**`Cargo.toml` `[profile.dev] opt-level=1`**（保留 debug_assertions/debuginfo）；新断言 `kernel.tick_load_measured`（ARM 专属）。**F407 实机实测**：修前 debug 停滞时 `MAX=32185 > BUDGET=16000`、`SAMPLES=12100/OVERRUNS=11869`（98% 超周期）→ 修后 **debug 自测 38/38 通过**（`tick_load measured=true samples=169 last=1589 max=4358 budget=16000 overruns=0`），release 亦 **38/38**（`max=4426`）。回归：QEMU ARM debug/release **38/38**、英文 `all checks passed`、RISC-V debug/release **32/32**（0 warning）、负向 7 项全过（ARM 5 + RISC-V 2）、F407/H743 的 debug+release 自测固件构建 0 warning。**KI-031 由 🟥 降为 🟨 MITIGATED**（F407 已验证；H743 debug 待换板复测）；`hw.sh` 的判定提示同步为 38/38。 |
+| 2026-12-20 | 第十八轮（KI-034：故障诊断处理器 + 负向用例，代码改动） | 新增 `src/arch/armv7m/fault.rs`：`UsageFault`/`BusFault`/`HardFault` 三个处理器打印 `FAIL-FAST:` + 本地化原因 + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后 `console::halt()`（`HardFault` 按 cortex-m-rt 要求 `unsafe fn(&ExceptionFrame) -> !`，不返回/不恢复）；`mpu::init()` 的 `SHCSR` 改写入 `MEMFAULTENA\|USGFAULTENA\|BUSFAULTENA`；中英文案各加 8 条常量；新负向用例 **`--neg usage-fault`**（`udf #0`；`NegCase::UsageFault`、`run.sh` token、`hw.sh --neg` 新模式、RISC-V 显式拒绝）；`console::halt()` 在有调试器（`DHCSR.C_DEBUGEN`）时忙等而非 `wfi`（有 `cpu::debugger_attached()`）。**实测**：QEMU ARM `--neg usage-fault` → `FAIL-FAST: UsageFault…` + `CFSR=0x00010000`，`OK: 负向测试通过`（日志 `docs/evidence/qemu-arm-neg-usage-fault-2026-12-20.log`；release 与 `--lang en` 亦通过）；负向 7 条全过；QEMU ARM 自测 38/38（debug/release）、RISC-V 32/32；**F407 实机 release 与 debug 自测均 38/38**（故障处理器改动后）。**未完成**：`--neg usage-fault` 的实机验证——F407 跑完该固件后 SWD 进入 WAIT 响应（DAP 粘滞错误 + 目标 `wfi`），需手动复位/断电，已实现调试器感知的忙等停机待复测。KI-034 → 🟩 FIXED。 |

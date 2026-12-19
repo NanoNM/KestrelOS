@@ -47,8 +47,8 @@ while [[ $# -gt 0 ]]; do
         --realtime) MODE=realtime ;;
         --neg)
             case "${2:?--neg 需要 recursive、unlock-not-owner、mpu-guard、unpriv 或 stack-overflow}" in
-                recursive|unlock-not-owner|mpu-guard|unpriv|stack-overflow) NEG_CASE="$2"; MODE=neg ;;
-                *) echo "--neg 只支持 recursive、unlock-not-owner、mpu-guard、unpriv 或 stack-overflow" >&2; exit 2 ;;
+                recursive|unlock-not-owner|mpu-guard|unpriv|stack-overflow|usage-fault) NEG_CASE="$2"; MODE=neg ;;
+                *) echo "--neg 只支持 recursive、unlock-not-owner、mpu-guard、unpriv、stack-overflow 或 usage-fault" >&2; exit 2 ;;
             esac
             shift ;;
         --arch)
@@ -83,6 +83,10 @@ else
 fi
 
 # unpriv 是 Cortex-M 专属（RISC-V 端口全程 M 模式，无 U 模式任务；见 KI-001）。
+if [[ "$MODE" == "neg" && "$NEG_CASE" == "usage-fault" && "$ARCH" != "arm" ]]; then
+    echo "--neg usage-fault 只支持 ARM 端口（KI-034：UsageFault 诊断处理器只在 ARMv7-M）" >&2
+    exit 2
+fi
 if [[ "$MODE" == "neg" && "$NEG_CASE" == "unpriv" && "$ARCH" != "arm" ]]; then
     echo "--neg unpriv 只支持 ARM 端口（RISC-V U 模式尚未实现，见 docs/known-issues.md KI-001）" >&2
     exit 2
@@ -208,6 +212,7 @@ if [[ "$MODE" == "neg" ]]; then
         mpu-guard)         NEG_TOKEN="mpu-guard" ;;
         unpriv)            NEG_TOKEN="unpriv-probe" ;;
         stack-overflow)    NEG_TOKEN="stack-overflow" ;;
+        usage-fault)       NEG_TOKEN="usage-fault" ;;
         *)                 NEG_TOKEN="$NEG_CASE" ;;
     esac
     if ! grep -aq "$NEG_TOKEN" "$NEG_LOG"; then

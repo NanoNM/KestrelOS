@@ -77,6 +77,7 @@ use cortex_m_rt::exception;
 
 use crate::kernel::time;
 
+pub mod fault;
 pub mod mpu;
 pub mod switch;
 pub mod syscall;
@@ -565,5 +566,18 @@ pub mod cpu {
     #[inline]
     pub fn tick_period_cycles() -> u32 {
         TICK_PERIOD_CYCLES.load(Ordering::Acquire)
+    }
+
+    /// `DHCSR`（调试停机控制与状态）：bit0 = `C_DEBUGEN`（调试器已使能调试）。
+    const DHCSR: *const u32 = 0xE000_EDF0 as *const u32;
+
+    /// 当前是否有调试器在调试本核（`DHCSR.C_DEBUGEN = 1`）。
+    ///
+    /// 用途：[`crate::console::halt`] 在**有调试器**时用忙等而不是 `wfi` 停机——这样 FAIL-FAST 之后
+    /// 还能用 SWD 读寄存器/内存/重新烧录；没有调试器时才用省电的 `cpsid i + wfi`。
+    #[inline]
+    pub fn debugger_attached() -> bool {
+        // SAFETY: DHCSR 是内核私有调试寄存器（只读访问无副作用）。
+        unsafe { core::ptr::read_volatile(DHCSR) & 1 != 0 }
     }
 }

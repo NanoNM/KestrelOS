@@ -68,6 +68,8 @@ neg-mpu-guard = ["negative"]
 neg-unpriv = ["negative"]
 # K3：任务破坏栈底哨兵后切换 → 运行时栈溢出检测必须 fail_fast（双 ISA）
 neg-stack-overflow = ["negative"]
+# KI-034（仅 ARMv7-M）：未定义指令触发 UsageFault → 诊断处理器打印 FAIL-FAST 后停机
+neg-usage-fault = ["negative"]
 
 # 依赖全部是可选的：只有对应架构 feature 打开时才会被编译和链接。
 # RISC-V 端口刻意不依赖任何第三方 crate（启动、陷阱、串口都是本项目自己写的），

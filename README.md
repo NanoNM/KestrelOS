@@ -27,7 +27,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 每个里程碑都有 QEMU 自测日志，真实芯片上用 J-Link + probe-rs 烧录、RTT 抓日志、DWT 周期计数器量时间。
 
 > **验证范围（2026-12-20 更新）**
-> - QEMU：ARM Cortex-M4（`mps2-an386`）自测 **38/38**；RISC-V RV32IMAC（`virt`）**32/32**；负向测试全部通过。
+> - QEMU：ARM Cortex-M4（`mps2-an386`）自测 **38/38**；RISC-V RV32IMAC（`virt`）**32/32**；负向测试 **7 条全部通过**（ARM：`recursive`/`unlock-not-owner`/`mpu-guard`/`unpriv`/`stack-overflow`/`usage-fault`；RISC-V：`mpu-guard`/`stack-overflow`）。
 > - 真实芯片：**STM32F407**（Cortex-M4F，HSI 16 MHz）与 **STM32H743**（Cortex-M7，HSI 64 MHz）的 **release 自测均为 37/37 全部通过**（2026-12-20 实机复测，含 FPU/tickless/每任务护栏断言；原始日志在 `docs/evidence/`）。H743 复测时发现并修复了 KI-033（MPU 区域属性原为 Strongly-ordered → M7 上 `core::fmt` 的非对齐字读触发 UsageFault 升级 HardFault）。**`debug` 构建的实机停滞（KI-031）已缓解**：`[profile.dev] opt-level=1`（2026-12-20，K13）后单次节拍处理从 32185 周期降到 ≤4426 周期（< 16000 周期预算），**F407 debug 自测也在实机跑通 38/38**，新增断言 `kernel.tick_load_measured` 把"每拍耗时 < 一拍预算"变成机器判据；H743 的 debug 构建待换板复测；演示/应用固件跑通、实时性已实测。
 > - 硬实时是目标而非已证明结论：已测部分见 [实时性实测](#实时性实测f407-release)，未测部分见 `docs/realtime.md` §3。
 

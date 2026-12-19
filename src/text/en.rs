@@ -120,6 +120,18 @@ pub(crate) mod strs {
     pub(crate) const MEMFAULT_ADDR_LABEL: &str = "  faulting address MMFAR:";
     pub(crate) const MEMFAULT_NO_ADDR: &str = "  faulting address unavailable (CFSR.MMARVALID=0: stacking error or instruction access violation)";
     pub(crate) const MEMFAULT_CFSR_LABEL: &str = "  CFSR                 :";
+    // KI-034: UsageFault / BusFault / HardFault diagnostics (arch/armv7m/fault.rs)
+    pub(crate) const USAGE_FAULT_DETECTED: &str =
+        "UsageFault: usage fault (undefined instruction / unaligned access / divide-by-zero trap / invalid state); the kernel caught it and halted";
+    pub(crate) const BUS_FAULT_DETECTED: &str =
+        "BusFault: bus access error (instruction fetch / data / stacking or unstacking failure); the kernel caught it and halted";
+    pub(crate) const HARDFAULT_DETECTED: &str =
+        "HardFault: fault that cannot be classified (or escalated from an unhandled fault); the kernel caught it and halted";
+    pub(crate) const FAULT_CFSR_LABEL: &str = "  CFSR                 :";
+    pub(crate) const FAULT_HFSR_LABEL: &str = "  HFSR                 :";
+    pub(crate) const FAULT_DFSR_LABEL: &str = "  DFSR                 :";
+    pub(crate) const FAULT_MMFAR_LABEL: &str = "  MMFAR                :";
+    pub(crate) const FAULT_BFAR_LABEL: &str = "  BFAR                 :";
     // ---- M7: RISC-V PMP / access fault ----
     pub(crate) const PMPFAULT_DETECTED: &str = "PMP guard caught a forbidden access (locked entry with R=W=X=0); the kernel caught it and halted";
     pub(crate) const PMPFAULT_ADDR_LABEL: &str = "  faulting address mtval:";

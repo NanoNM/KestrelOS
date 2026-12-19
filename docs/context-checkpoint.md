@@ -6,6 +6,16 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
+### 第十八轮（最新，2026-12-20）—— KI-034 故障诊断处理器（`arch/armv7m/fault.rs`）+ 负向用例 `--neg usage-fault`；`console::halt()` 调试器感知
+
+- 新 `src/arch/armv7m/fault.rs`：`UsageFault`/`BusFault`/`HardFault`（后者 `unsafe fn(&ExceptionFrame) -> !`）打印 `FAIL-FAST:` + 本地化原因 + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后 `console::halt()`；`mpu::init()` 的 `SHCSR` 改 `MEMFAULTENA|USGFAULTENA|BUSFAULTENA`；`src/text/{zh,en}.rs` 各加 8 条常量。
+- 新负向 `--neg usage-fault`（`Cargo.toml` feature `neg-usage-fault`，`NegCase::UsageFault` 执行 `udf #0`）；`run.sh` 支持该用例名与 token；`hw.sh` 新增 `--neg <case>` 模式（编译→烧录→抓 RTT→要求 `^FAIL-FAST:` 且无 `NEG_NOT_DETECTED`）；RISC-V 上 compile_error/run.sh 拒绝。
+- `console::halt()`：ARM 上若 `arch::armv7m::cpu::debugger_attached()`（`DHCSR.C_DEBUGEN`）→ `cpsid i; nop` 忙等；否则仍 `cpsid i; wfi`。
+- 实测：QEMU ARM `--neg usage-fault` → `FAIL-FAST: UsageFault…`、`CFSR=0x00010000`（UFSR.UNDEFINSTR）、`OK: 负向测试通过`（debug、release、`--lang en` 均过；日志 `docs/evidence/qemu-arm-neg-usage-fault-2026-12-20.log`）；负向 7 条全过（ARM 6 + RISC-V 2 项）；QEMU ARM debug/release 38/38、RISC-V 32/32；**F407 实机 release 与 debug 自测均 38/38**（`/tmp` 日志已核对；新增处理器与 SHCSR 改动后实跑）。
+- **未完成 / 事故**：`--neg usage-fault` 实机验证时把固件烧上 F407 后手工 `pkill probe-rs attach`，目标进入 SWD `WAIT` 响应（`probe-rs read/reset/download --connect-under-reset` 全部失败；探针仍在）；需**手动按复位键/拔插 J-Link USB** 恢复，之后用 `./hw.sh --neg usage-fault --speed 1000` 补实机证据（新 `halt()` 有调试器时忙等应让 attach 可读）。KI-034 → 🟩 FIXED（QEMU 证据齐全，实机负向待补）。
+- **待查偶发**：回归过程中 ARM release 自测（QEMU）出现过 **1 次 37/38**（当时未记录到 `[失败]` 行名），随后连续 16 次 release 均为 38/38、debug 多次 38/38，未能复现；下次遇到需抓 `[失败]` 用例名登记。
+- 文档：known-issues（基线、KI-034 行移入 §2 + 明细改写含事故记录、§3 第十八轮）、kernel-completion-plan（K14 小节 + 日志）、README、路线图、checkpoint、handover 快照、F407/H743 端口日志已同步。
+
 ### 第十六轮（2026-12-20）—— STM32H743 实机复测：修 KI-033 后 release 37/37；debug 停滞同因（KI-031）；代码改动 1 处
 
 - 接上 H743（STM32H743IIT6，HSI 64 MHz；`probe-rs info --protocol swd --speed 1000 -v`：DPv2、part 0x4500、Cortex-M7）。
@@ -17,7 +27,7 @@
 - **F407 修后实机复测（02:06，板子换回 F407）**：`./hw.sh --selftest --speed 1000` release **37/37 全过**（`docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；护栏 diag `rasr=0x10080009 cleared_for_orch=true`、FPU `fpu_frame_saves=14`、tickless `credited=20`）；`./hw.sh --debug --selftest` 仍停在 `自测套件`（`docs/evidence/f407-debug-selftest-after-tex-fix-2026-12-20.log`）→ KI-033 修复在 M4 实机无回归，KI-031 不变。
 - 新登记 **KI-033**（🟩 FIXED）与 **KI-034**（🟥 OPEN：没有 UsageFault/BusFault/HardFault 诊断处理器，升级故障只表现为静默死循环、无 FAIL-FAST，与 KI-031 饿死外观相同）；KI-031 追加 H743 证据，范围收窄为"debug 构建实机自测不可用"，仍 🟥 OPEN。日志入库 `docs/evidence/h743-*.log`。详见 `docs/known-issues.md`、`docs/stm32h743-port-log.md` §5.2、`docs/ki-031-reproduction.md` §7。
 
-### 第十七轮（最新，2026-12-20）—— K13：节拍负载计量 + `[profile.dev] opt-level=1`；F407 debug 自测恢复 38/38；KI-031 → 🟨 MITIGATED
+### 第十七轮（2026-12-20）—— K13：节拍负载计量 + `[profile.dev] opt-level=1`；F407 debug 自测恢复 38/38；KI-031 → 🟨 MITIGATED
 
 - 新内核模块 `src/kernel/tickstat.rs`（架构无关、u32 原子）：`record(used, budget)`、`samples/last_cycles/max_cycles/overruns/budget_cycles/overloaded/reset`。
 - `src/arch/armv7m/mod.rs`：`cpu::CYCCNT_READY`（`enable_cycle_counter()` 置位）、`cycles_if_available()`、`tick_period_cycles()`；`SysTick` 入口取 `t0`、末尾 `tickstat::record(cycles()-t0, budget)`（QEMU 无 DWT 计数器 → 不记账，自动退化）。

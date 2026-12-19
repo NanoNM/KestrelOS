@@ -149,12 +149,23 @@ pub fn _println(args: fmt::Arguments<'_>) {
 ///
 /// 为什么不是 `loop {}` 了事：关中断能让"停机"这件事可预期（不再被中断打断），
 /// 真板子上也更省电（Cortex-M 上用 `wfi`）。
+///
+/// ARM 端口上有调试器（`DHCSR.C_DEBUGEN=1`）时改用纯忙等：2026-12-20 在 F407 上实测，
+/// `cpsid i + wfi` 睡下去后 `probe-rs attach` 会拿不到目标（DAP `WAIT` 响应），FAIL-FAST 的
+/// 诊断只能靠"事先已经在流式抓 RTT"才看得到；有调试器时忙等让 SWD 一直可读、可重烧。
 pub fn halt() -> ! {
     #[cfg(feature = "arch-armv7m")]
-    loop {
-        // SAFETY: 纯 CPU 指令，无内存副作用。
-        unsafe {
-            core::arch::asm!("cpsid i", "wfi", options(nomem, nostack));
+    {
+        let debugged = crate::arch::armv7m::cpu::debugger_attached();
+        loop {
+            // SAFETY: 纯 CPU 指令，无内存副作用。
+            unsafe {
+                if debugged {
+                    core::arch::asm!("cpsid i", "nop", options(nomem, nostack));
+                } else {
+                    core::arch::asm!("cpsid i", "wfi", options(nomem, nostack));
+                }
+            }
         }
     }
     #[cfg(feature = "arch-riscv32")]

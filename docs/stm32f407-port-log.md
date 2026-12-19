@@ -131,3 +131,11 @@ probe-rs attach   --chip STM32F407VE --protocol swd $ELF > log &
 - 实时性实测（2026-12-19 已做第一批：节拍抖动/漂移、IPC 唤醒、切换往返，见 `docs/realtime-measurements-f407.md`）；实机**外部中断延迟**、最长关中断、WCET 仍未测。
 - F407 板上 LED 的实际引脚与极性：平台不假设，由用户在 `user/led.rs` 声明；本轮未验证 GPIO 输出波形（仅固件自检通过）。
 - CCM 上放启动栈与 RTT 缓冲是 F407 特有做法；若将来开 DMA 或需要调试器在运行中可靠读 RAM，需重新评估。
+
+## 7. 2026-12-20 晚：故障诊断处理器（KI-034）与实机取证事故
+
+- 新增 `arch/armv7m/fault.rs`（UsageFault/BusFault/HardFault 诊断 + 停机）、`SHCSR` 三项全开、负向 `--neg usage-fault` 之后：F407 实机 release 与 debug 自测仍 **38/38**（`./hw.sh --selftest` / `--debug --selftest`）。
+- `hw.sh` 新增 `--neg <case>` 实机负向入口（编译→烧录→抓 RTT→要求 `^FAIL-FAST:` 且无 `NEG_NOT_DETECTED`），尚未在 F407 上跑通一次。
+- **事故记录**：手工把 `neg-usage-fault` 固件烧到 F407 后，用 `probe-rs attach` 抓 RTT 时被 `pkill`；之后目标对 `probe-rs read/reset/download`（含 `--connect-under-reset`、100/1000 kHz）一律 `Target device responded with a WAIT response`，探针本身仍在（`probe-rs list` 正常；`info --connect-under-reset -v` 仍能看到 DPv1）。判断为"DAP 粘滞错误 + 目标停在故障后的 `wfi`"叠加，**需要手动按板子复位键或拔插 J-Link USB 恢复**。
+- 缓解（已进代码，待实机确认）：`console::halt()` 在 `DHCSR.C_DEBUGEN=1`（有调试器）时用 `cpsid i; nop` 忙等而非 `wfi`，让 FAIL-FAST 之后 SWD 仍可读/可重烧。
+- 恢复后的复测步骤：`./hw.sh --neg usage-fault --speed 1000 --log f407-neg-usage-fault.log`（期望 `FAIL-FAST: UsageFault…` + `CFSR=0x00010000` + `OK: 实机负向测试已触发 FAIL-FAST 并停机`），随后 `./hw.sh --selftest` 确认 38/38。
