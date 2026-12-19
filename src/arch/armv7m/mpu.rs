@@ -164,7 +164,19 @@ pub fn set_region(index: u32, base: usize, bytes: usize, ap: u32, executable: bo
     }
     let size_field = (log2 - 1) << 1; // bits[5:1]
     let xn = if executable { 0 } else { 1 << 28 };
-    let rasr = 1 /* ENABLE */ | size_field | ((ap & 0b111) << 24) | xn;
+    // 内存属性：TEX=0b001, C=0, B=0 → **Normal 内存、不可缓存**（ARMv7-M 属性表的经典组合）。
+    //
+    // 为什么不能留默认的 TEX=0/C=0/B=0：那编码的是 **Strongly-ordered**。Cortex-M7 对
+    // Strongly-ordered/Device 内存里的非对齐访问会直接报 UsageFault(UNALIGNED)，而
+    // `core::fmt` 在扫描格式串时确实会做非对齐的字读取（`ldr.w r1, [r2, #1]`）。实测后果：
+    // STM32H743 上自测打印 `[diag] unpriv_bad …` 那一行时踩到 UNALIGNED → 因为内核只开了
+    // `MEMFAULTENA`、没有 UsageFault/HardFault 处理器 → 升级成 HardFault → `HardFault_` 死循环，
+    // 日志冻结（KI-031 / KI-033）。Cortex-M4（F407/QEMU）容忍这类访问，所以此前只在 M7 上暴露。
+    let rasr = 1 /* ENABLE */
+        | size_field
+        | ((ap & 0b111) << 24)
+        | (1 << 19) /* TEX = 0b001：Normal、不可缓存 */
+        | xn;
 
     wr(MPU_RNR, index);
     wr(MPU_RBAR, base as u32);

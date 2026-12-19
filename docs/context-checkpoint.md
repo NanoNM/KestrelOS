@@ -6,7 +6,17 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
-### 第十五轮（最新，2026-12-20）—— F407 实机复测：release 37/37；KI-031 debug 停滞复现并取证（无代码改动）
+### 第十六轮（最新，2026-12-20）—— STM32H743 实机复测：修 KI-033 后 release 37/37；debug 停滞同因（KI-031）；代码改动 1 处
+
+- 接上 H743（STM32H743IIT6，HSI 64 MHz；`probe-rs info --protocol swd --speed 1000 -v`：DPv2、part 0x4500、Cortex-M7）。
+- `./hw.sh --chip h743 --selftest --speed 1000` **修前**：打印到 `[通过] m7.unprivileged_task_syscalls`（23 条通过）即停、30 s 超时。SWD：`ICSR=0x00000803`（VECTACTIVE=3 HardFault）、`HFSR=0x40000000`(FORCED)、`CFSR=0x01000082`（`DACCVIOL+MMARVALID`、`MMFAR=0x20000000`、`UFSR.UNALIGNED`）、`SHCSR=0x00010000`（只有 `MEMFAULTENA`，`USGFAULTENA`=0）、`MPU_CTRL=0x5`、`TICK_COUNT=0x27` 停住；`TASK_FAULT_COUNT=1`、`LAST_TASK_FAULT_ADDR=0x20000000`（MemManage 已终止 `unpriv_bad`）；halt `PC=0x0801af70`=`HardFault_` 的 `b .`，压栈帧 PSP=`0x2400b590`（`ORCH_STACK`）：`PC=0x08019808`=`core::fmt::write` 的 `ldr.w r1,[r2,#0x1]`（`r2=0x0801bf14`→`0x0801bf15`，Flash `.rodata` 非对齐字读）；区域 1 `RBAR=0x00000001 RASR=0x0600002b`（`TEX=0 C=0 B=0 S=0` = Strongly-ordered）。
+- **根因 KI-033**：`mpu::set_region` 的 RASR 没写内存属性位 → 区域是 Strongly-ordered；Cortex-M7 对其非对齐访问必报 `UNALIGNED` UsageFault（M4/QEMU 容忍，故此前只在 M7 暴露）；内核只开 `MEMFAULTENA`、无 UsageFault/HardFault 处理器 → 升级 HardFault → `HardFault_` 死循环、RTT 冻结。
+- **修复**：`src/arch/armv7m/mpu.rs` `set_region` 的 `rasr` 加 `TEX=0b001`（bit19 → Normal、不可缓存）。`arm_task_stack_guard` 读回 RASR 变为 `0x10080009`（自测读实际值，通过）。
+- **修后**：`./hw.sh --chip h743 --selftest --speed 1000` → **37/37 全过**（`unpriv_bad terminated=true faults=1 last_addr=0x20000000 lock3_released=true`、`param_seen=0x5a`、`fpu_frame_saves=14`、tickless `credited=20`、护栏 `stack_lower=0x24008008 rbar=0x24007fe0 rasr=0x10080009`）。H743 release 演示固件正常：`TICK_COUNT 7805→13123/5.50 s ≈967 拍/s`、`ICSR=0`。H743 **debug** 自测仍停滞（修前停在 `wake_preempts_lower_priority` 前、延时 52 tick 期望 5；修后只到 `priority_order`、实测 571 tick 期望 5）：停滞时 `TICK_COUNT` ≈820–842 拍/s、`ICSR=0x0400F80F`（恒在 SysTick）、`SHPR3=0xF0F00000`、`CURRENT=0`、`COUNT=18`、`READY=0x0003fffe`、tickless 全 0 → 与 F407 debug 同签名（KI-031，debug 每拍内核开销超周期 → 饿死）。
+- 回归：QEMU ARM debug/release **37/37**、RISC-V debug/release **32/32**；负向 6 条全过（ARM 5 + RISC-V 2 项）；F407 release 自测固件构建 0 warning（**F407 实机本轮未复测**，板子已换）。
+- 新登记 **KI-033**（🟩 FIXED）与 **KI-034**（🟥 OPEN：没有 UsageFault/BusFault/HardFault 诊断处理器，升级故障只表现为静默死循环、无 FAIL-FAST，与 KI-031 饿死外观相同）；KI-031 追加 H743 证据，范围收窄为"debug 构建实机自测不可用"，仍 🟥 OPEN。日志入库 `docs/evidence/h743-*.log`。详见 `docs/known-issues.md`、`docs/stm32h743-port-log.md` §5.2、`docs/ki-031-reproduction.md` §7。
+
+### 第十五轮（2026-12-20）—— F407 实机复测：release 37/37；KI-031 debug 停滞复现并取证（无代码改动）
 
 - `./hw.sh --selftest --speed 1000 --timeout 25 --log …`（release，platform-stm32f407）：**37/37 全部通过**，实机 diag 含 `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`、`tickless suspends=1 credited=20 max_bulk=20 delay20_elapsed=20 delay1_elapsed=1`、`task_guard … region0_enabled=true rbar=0x20005fe0 rasr=0x10000009 cleared_for_orch=true`。原始日志入库 `docs/evidence/f407-release-selftest-2026-12-20.log`。→ 实机证据从"旧 25 条 25/25"升级为当前全量 37 条。
 - `./hw.sh --debug --selftest --speed 1000 --timeout 20`：RTT 停在 `自测套件`，退出码 1（KI-031 可重复复现；日志 `docs/evidence/f407-debug-selftest-2026-12-20.log`）。

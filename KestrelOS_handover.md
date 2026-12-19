@@ -4,7 +4,7 @@
 > 相对早期章节已过时的要点：ARM 目标现为 `thumbv7em-none-eabihf` 且** FPU 上下文已实现**（K9，KI-007 已修）；
 > 互斥锁已可 `lock_timeout` 并有 `RecursiveMutex`（K8，KI-002 仅剩死锁检测/天花板）；`tasks::task_delete_self()` 可自删除并复用槽位/栈块（K5/K4，栈池为 7 块三尺寸类）；
 > 已提供软件定时器（K6）、任务通知（K7）、运行时统计/每任务 CPU 时间（K11）、tickless idle（K10，ARM）、每任务栈底护栏（K12 部分）；
-> 自测为 ARM **37/37**、RISC-V **32/32**；**实机 F407 release 自测已于 2026-12-20 复测通过 37/37**（含 FPU/tickless/护栏；日志 `docs/evidence/`）；debug 自测停滞（KI-031）已复现并定位为 debug 每拍内核开销超 1 ms 周期（`docs/ki-031-reproduction.md`）；H743 仍为旧 22/25。
+> 自测为 ARM **37/37**、RISC-V **32/32**；**实机 F407 与 STM32H743 的 release 自测均于 2026-12-20 通过 37/37**（含 FPU/tickless/护栏；日志 `docs/evidence/`；H743 还修了 KI-033：MPU 区域属性原为 Strongly-ordered 致 M7 非对齐访问 UsageFault 升级 HardFault）。两块板子的 debug 自测停滞（KI-031）已复现并定位为 debug 每拍内核开销超 1 ms 周期（`docs/ki-031-reproduction.md`），未修复；KI-034（无 UsageFault/HardFault 诊断处理器）OPEN。
 >
 # Kestrel RTOS 项目交接文档
 

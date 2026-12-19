@@ -151,3 +151,60 @@ PC / LR 符号化（`llvm-symbolizer`）全部在节拍处理调用图里：
   本次是靠 halt + 读内存才看出来的，内核自身没有报警。
 - **不要**只把 SysTick 优先级调到高于 PendSV：那只会让 SysTick 抢走原本能留给线程的残片时间，线程仍然饿死；根因是超周期。
 - **对 H743**：拿到板后先按 §1 跑 `release`/`debug` 两种自测，再用 §3 的同一套读法确认是否同因。
+
+---
+
+## 7. 补充：STM32H743 实机复测（2026-12-20 下午；KI-033 与 debug 停滞）
+
+接上第二块板：STM32H743IIT6 core board（Cortex-M7，HSI 64 MHz；`probe-rs info --protocol swd --speed 1000 -v` 见 `Debug Port: DPv2, Part: 0x4500`；芯片名 `STM32H743ZI`）。
+
+### 7.1 release 自测：修 KI-033 前停在 HardFault，修后 37/37
+
+```bash
+./hw.sh --chip h743 --selftest --speed 1000 --timeout 30 --log h743-release-selftest.log   # 修前：停住，exit 1
+./hw.sh --chip h743 --selftest --speed 1000 --timeout 30 --no-build --log h743-release-selftest.log  # 修后：37/37，exit 0
+```
+
+- **修前现象**：日志打印到 `[通过] m7.unprivileged_task_syscalls`（共 23 条 `[通过]`）为止，之后 RTT 无新字节、30 s 超时
+  （原始日志 `docs/evidence/h743-release-selftest-prefix-2026-12-20.log`）。注意这与 2026-12-19 的旧记录"release 22/25 后继续"不同。
+- **SWD 取证（修前，release 自测 ELF）**：
+
+| 量 | 地址 | 读数 | 含义 |
+| --- | --- | --- | --- |
+| `SCB->ICSR` | `0xE000ED04` | `0x00000803` | `VECTACTIVE=3` = **HardFault 正在执行** |
+| `SHCSR / CFSR / HFSR` | `0xE000ED24` | `0x00010000` / `0x01000082` / `0x40000000` | 只有 `MEMFAULTENA`；`MMFSR=0x82`(DACCVIOL+MMARVALID) + `UFSR.UNALIGNED`；`HFSR.FORCED` = 有故障升级 |
+| `DFSR / MMFAR / BFAR` | `0xE000ED30` | `0x00000001` / `0x20000000` / `0x20000000` | 违规读地址 `0x2000_0000` |
+| `mpu::TASK_FAULT_COUNT` / `LAST_TASK_FAULT_ADDR` | `0x24009068` | `1` / `0x20000000` | **MemManage 处理器已工作**：`unpriv_bad` 被识别并终止 |
+| `TICK_COUNT` | `0x24004044` | `0x27`（39）且不再变 | 节拍停摆（不是饿死，是 HardFault 占着 CPU） |
+| `MPU_CTRL` / 区域 1 `RBAR,RASR` | `0xE000ED94` / `0xE000ED9C` | `0x5`（ENABLE\|PRIVDEFENA）/ `0x00000001`, `0x0600002b` | 区域 1：`AP=0b110`、`XN=0`、`SIZE=21`（4 MiB）、**`TEX=0 C=0 S=0 B=0` → Strongly-ordered** |
+
+- **halt 现场**（`probe-rs debug --chip STM32H743ZI … -c break -c "info reg" -c bt`）：`PC=0x0801af70` = `HardFault_` 的 `b .` 自旋（`xPSR=0xa1000003`，IPSR=3）。
+  从 `PSP=0x2400b590` 取出的硬件压栈帧：`R0=0x80000000 R1=0x0801bf09 R2=0x0801bf14 R3=0x08001d17 R12=0x00000100 LR=0x080197c7 PC=0x08019808 xPSR=0xa1000000`。
+  `PSP` 落在 `selftest::ORCH_STACK`（`0x2400a0b0..0x2400b8d0`）内 → 被打断的是 **orch**（特权）任务。
+  `PC=0x08019808` 符号化为 `core::fmt::write` 内的 `ldr.w r1, [r2, #0x1]`，`r2=0x0801bf14` → 读地址 `0x0801bf15`（Flash `.rodata`，**非对齐**字读）。
+- **根因（KI-033）**：`unpriv_bad` 被终止后 orch 打印 `[diag] unpriv_bad terminated=… last_addr={:#010x} …`；`core::fmt` 扫描格式串时做了合法的非对齐字读。
+  但 MPU 区域 1 把整块 Flash 配成了 **Strongly-ordered**（`mpu::set_region` 的 RASR 只写 `ENABLE|SIZE|AP|XN`，`TEX/S/C/B` 留 0）。
+  Cortex-M7 对 Strongly-ordered/Device 内存的非对齐访问必报 `UNALIGNED` UsageFault（M4/QEMU 容忍 → 此前只在 M7 暴露，F407/QEMU 一直全过）。
+  内核只开了 `MEMFAULTENA`、没有 UsageFault/HardFault 处理器 → UsageFault 升级 HardFault → cortex-m-rt 默认 `HardFault_` 无限自旋，RTT 静默冻结。
+- **修复**（`src/arch/armv7m/mpu.rs` `set_region`）：`rasr` 增加 `TEX=0b001`（bit19）→ **Normal 内存、不可缓存**。Flash/`.rodata`/用户态栈回到普通内存语义。
+- **修后实测**：H743 release 自测 **37/37 全过**（`docs/evidence/h743-release-selftest-2026-12-20.log`），包括旧记录里失败的 3 条：
+  `m7.unprivileged_task_syscalls`（`exit_code=Some(58391) report=Some(20909) …`）、`m7.fault_terminates_unprivileged_task`（`terminated=true faults=1 last_addr=0x20000000 lock3_released=true`）、`api.task_create_with_param`（`param_seen=0x5a too_big_rejected=true tasks=18`）；
+  以及 FPU `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`、tickless `suspends=1 credited=20 max_bulk=20`、护栏 `stack_lower=0x24008008 region0_enabled=true rbar=0x24007fe0 rasr=0x10080009 cleared_for_orch=true`。
+- **回归**（同一改动后实跑）：QEMU ARM debug/release **37/37**、RISC-V debug/release **32/32**；负向 ARM `mpu-guard / unpriv / recursive / unlock-not-owner / stack-overflow` 与 RISC-V `mpu-guard / stack-overflow` 全过；F407 release 自测固件构建 0 warning。**F407 实机未在修后复测**（板子已换成 H743；上一次 F407 实机 37/37 是修前构建）。
+- **另一块对照**：H743 release 演示固件正常，`TICK_COUNT 7805→13123 / 5.50 s ≈ 967 拍/s`、`ICSR=0`（线程模式）。
+
+### 7.2 debug 自测：与 F407 同因的饿死（与 KI-033 无关）
+
+```bash
+./hw.sh --chip h743 --debug --selftest --speed 1000 --timeout 25 --log h743-debug-selftest.log
+```
+
+- **修前**：打印 `自测套件` → `[失败] sched.priority_order` → `延时精度 : 实测 52 tick（期望 5）` → `[失败] sched.delay_accuracy` → `轮转观测 : A=0 B=0，窗口内切换 5 次` → `[失败] sched.round_robin_fairness` → `[通过] sched.time_slice_preempts` / `ipc.full_returns_full_without_overwrite` / `ipc.empty_returns_empty` / `ipc.immediate_timeout` → `实测 78 tick（期望 3）` → `[失败] ipc.blocking_timeout_accuracy` → `[失败] ipc.blocking_receive_woken_by_sender` → `[失败] sched.wake_preempts_lower_priority`，随后停滞（exit 1）。
+- **修后**（debug ELF 重编，带 `TEX` 改动）：更早停：`[失败] sched.priority_order`（耗时约 8.6 s）→ `延时精度 : 实测 571 tick（期望 5）`，之后无输出。
+- **停滞时 SWD**（修后 debug ELF）：`TICK_COUNT`（`0x2400200c`）`65300→69805 / 5.49 s ≈ 820 拍/s`（停滞前另一时段 842 拍/s），标称 1000；`SYST_CSR=0x00010007`、`RVR=0xF9FF`=63999 → 64 MHz/64000 = 1 kHz 配置正确；`ICSR=0x0400F80F` → `VECTACTIVE=0x0F`（正在 SysTick）、`PENDSTSET` 置位、`PENDSVSET` 从未置位；`SHPR3=0xF0F00000`（SysTick=PendSV=`0xF0`）；`CURRENT=0`、`COUNT=18`、`READY=0x0003fffe`（17 个就绪）恒定；tickless 计数全 0；RTT `wr_off` 不再前进。
+- → **与 F407 debug 完全同一签名**：debug 未优化构建里每拍内核记账 > 1 ms 节拍周期 → SysTick 总是"退出前又已挂起"、与 PendSV 同优先级不能互相抢占 → CPU 常驻 SysTick、线程模式饿死。诊断依据与修复方向同 §0/§5/§6。此前 2026-12-19 已做过"关掉 MPU 后现象相同"的对照 → 与 MPU / KI-033 无关。
+
+### 7.3 新登记
+
+- **KI-033**（🟩 FIXED）：MPU 区域内存属性为 Strongly-ordered → M7 非对齐访问 UsageFault（详见 `docs/known-issues.md#ki-033`）。
+- **KI-034**（🟥 OPEN）：只使能 `MEMFAULTENA`，没有 UsageFault / BusFault / HardFault 诊断处理器；任何升级故障都只表现为 `HardFault_` 静默死循环（RTT 冻结、无 `FAIL-FAST`、无 CFSR/HFSR 输出）——与 KI-031 的饿死外观几乎一样。修复方向：加 `#[exception] fn UsageFault()/BusFault()/HardFault(&ExceptionFrame)` 打印 `FAIL-FAST:` + `CFSR/HFSR/BFAR/MMFAR` 后停机，并置 `USGFAULTENA|BUSFAULTENA`；补一条负向用例。本轮未做。

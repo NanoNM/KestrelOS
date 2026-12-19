@@ -1,0 +1,24 @@
+================================
+01:53:04.614: Kestrel RTOS
+01:53:04.614: 架构：ARM Cortex-M7 / STM32H743IIT6 core board (J-Link SWD, HSI 64 MHz)
+01:53:04.614: 里程碑 M1：启动成功
+01:53:04.614: ================================
+01:53:04.614: 里程碑 M2：节拍源已启动（1000 Hz）
+01:53:04.614: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+01:53:04.614: --------------------------------
+01:53:04.614: 自测套件
+01:53:04.629:   [失败] sched.priority_order
+01:53:05.102:   延时精度     : 实测 52 tick（期望 5）
+01:53:05.352:   [失败] sched.delay_accuracy
+01:53:06.073:   轮转观测     : A=0 B=0，窗口内切换 5 次
+01:53:06.435:   [失败] sched.round_robin_fairness
+01:53:06.690:   [通过] sched.time_slice_preempts
+01:53:07.872:   [通过] ipc.full_returns_full_without_overwrite
+01:53:08.240:   [通过] ipc.empty_returns_empty
+01:53:08.607:   [通过] ipc.immediate_timeout
+01:53:09.086:   延时精度     : 实测 78 tick（期望 3）
+01:53:09.461:   [失败] ipc.blocking_timeout_accuracy
+01:53:09.933:   [失败] ipc.blocking_receive_woken_by_sender
+01:53:10.533:   [失败] sched.wake_preempts_lower_priority
+Received SIGTERM, exiting
+Exited by user request

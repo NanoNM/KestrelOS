@@ -121,7 +121,7 @@ RTT 日志同时正常：`Kestrel 应用固件`、`示例任务创建结果: pro
 `[heartbeat] id=1 tick=501 hz=1000 tasks=4`。即：引脚是用户代码声明的、GPIO 是用户代码
 按平台 `resolve(PC13)` 给出的地址配置的，平台与内核都没有点灯逻辑。
 
-## 5. 已验证 / 未通过
+## 5. 已验证 / 未通过（2026-12-20 复测更新）
 
 ### 5.1 已实测通过
 
@@ -132,18 +132,25 @@ RTT 日志同时正常：`Kestrel 应用固件`、`示例任务创建结果: pro
 | 应用固件（`platform-stm32h743,app`，release） | RTT：producer/consumer/heartbeat、`tasks=4`、1 kHz；SWD 回读 GPIOC 见 §4 |
 | 应用固件 LED 最终版（用户声明 `LED_PIN=PC13`，平台只 `resolve`） | 同上，RTT + 寄存器回读均复验 |
 | RTT 抽出为独立 `src/rtt.rs` 后 | `nm` 见 `_SEGGER_RTT @0x24000040`；实机 attach 日志正常（见 §3.2），GPIO 回读仍为 `MODER=0xF7FFFFFF`、`ODR=0` |
+| **release 自测（2026-12-20，当前 37 条）** `platform-stm32h743,selftest` | **37/37 全部通过**（命令 `./hw.sh --chip h743 --selftest --speed 1000`；日志 `docs/evidence/h743-release-selftest-2026-12-20.log`）。含 `[diag] unpriv exit_code=Some(58391) report=Some(20909) …`→`[通过] m7.unprivileged_task_syscalls`、`[diag] unpriv_bad terminated=true faults=1 last_addr=0x20000000 lock3_released=true`→`[通过] m7.fault_terminates_unprivileged_task`、`[diag] task_create … param_seen=0x5a too_big_rejected=true tasks=18`→`[通过] api.task_create_with_param`；FPU `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`、tickless `suspends=1 credited=20 max_bulk=20 delay20_elapsed=20 delay1_elapsed=1`、护栏 `task_guard … stack_lower=0x24008008 region0_enabled=true rbar=0x24007fe0 rasr=0x10080009 cleared_for_orch=true`。**前提：修复 KI-033**（`mpu::set_region` 的 RASR 加 `TEX=0b001` → Normal 不可缓存；见下） |
+| release 演示固件复测（2026-12-20） | RTT：`task0：tick = 3002, 毫秒 = 3002, pendsv = 253, 切换 = 251 … 哨兵 完好`；SWD 采样 `TICK_COUNT 7805→13123 / 5.50 s ≈ 967 拍/s`、`ICSR=0`（线程模式） |
 
-### 5.2 自测固件在实机上**未通过**（KI-031，🟥 OPEN）
+### 5.2 自测固件实机结果（2026-12-20 复测更新；KI-031 / KI-033）
 
-- debug 构建（`platform-stm32h743,selftest`，已启用 MPU）：大量调度/计时断言失败
-  （`sched.priority_order`、`sched.delay_accuracy` 实测 16~30 tick 期望 5、`sched.round_robin_fairness`
-  A=0 B=0、`ipc.blocking_timeout_accuracy` 等），随后日志停滞。**关掉 MPU 后现象相同** → 与 MPU 无关。
-- release 构建：22/25。计时/调度/IPC/同步全过；失败的 3 条是
-  `m7.unprivileged_task_syscalls`（`report=Some(20905)`、`blocked_obs=true owner_orch=true held=true released=true waiter1=true gate4`，但 `exit_code=None`）、
-  `m7.fault_terminates_unprivileged_task`（`terminated=false faults=0 lock3_released=false`）、
-  `api.task_create_with_param`（`created=true param_seen=0x0`）。
-- 详见 `docs/known-issues.md` KI-031。演示/应用固件能跑、这两类自测能过，说明单任务切换没问题；
-  差异集中在自测里的非特权任务 + SVC 路径与执行速度/调试构建。
+**2026-12-20 release 复测（当前 37 条）**
+
+- 修 KI-033 **之前**：日志打印到 `[通过] m7.unprivileged_task_syscalls` 为止（23 条 `[通过]`），随后 RTT 冻结、30 s 无新字节；比 2026-12-19 记录的"22/25 后继续"更糟。
+  SWD 取证：`ICSR=0x00000803`（VECTACTIVE=3 HardFault）、`HFSR=0x40000000`（FORCED 升级）、`CFSR=0x01000082`（`DACCVIOL+MMARVALID`、`MMFAR=0x20000000`，另 `UFSR.UNALIGNED`）、`SHCSR=0x00010000`（只有 `MEMFAULTENA`，`USGFAULTENA`=0）、`MPU_CTRL=0x5`、`TICK_COUNT` 停在 `0x27`；
+  `mpu::TASK_FAULT_COUNT=1`、`LAST_TASK_FAULT_ADDR=0x20000000`（MemManage 已终止 `unpriv_bad`）；halt 时 `PC=0x0801af70` = `HardFault_` 的 `b .` 自旋，压栈帧来自 `ORCH_STACK`、`PC=0x08019808` = `core::fmt::write` 的 `ldr.w r1,[r2,#0x1]`（`r2=0x0801bf14` → `0x0801bf15`，Flash `.rodata` 非对齐字读）；区域 1 `RASR=0x0600002b` → `TEX=0 C=0 B=0 S=0` = **Strongly-ordered**。根因见 **KI-033**（`docs/known-issues.md#ki-033`），日志 `docs/evidence/h743-release-selftest-prefix-2026-12-20.log`。
+- 修 KI-033（`src/arch/armv7m/mpu.rs` `set_region` RASR 加 `TEX=0b001`，Normal 不可缓存）**之后**：**37/37 全部通过**，`[diag] unpriv_bad terminated=true faults=1 last_addr=0x20000000 lock3_released=true`。旧记录里失败的 3 条（非特权任务 SVC、违规任务终止、任务参数传递）现在全过。日志 `docs/evidence/h743-release-selftest-2026-12-20.log`。
+
+**debug 构建（2026-12-20 复测，修前/修后都停滞）**
+
+- `./hw.sh --chip h743 --debug --selftest --speed 1000 --timeout 25`：修前日志打印到 `[失败] sched.wake_preempts_lower_priority` 后停滞（期间 `[失败] sched.priority_order`、`延时精度 : 实测 52 tick（期望 5）`、`轮转观测 : A=0 B=0，窗口内切换 5 次`、`实测 78 tick（期望 3）`、`[失败] ipc.blocking_timeout_accuracy` 等）；修后同一条命令只到 `[失败] sched.priority_order`、`实测 571 tick（期望 5）` 即停。日志 `docs/evidence/h743-debug-selftest-2026-12-20.log`。
+- 停滞时 SWD（修后 debug ELF）：`TICK_COUNT` 仍涨但 ≈**820–842 拍/s**（标称 1000；`SYST_RVR=0xF9FF=63999` → 64 MHz/64000=1 kHz 配置正确）、`ICSR=0x0400F80F`（`VECTACTIVE=0x0F` = 正在 SysTick，`PENDSTSET` 置位、`PENDSVSET` 从未置位）、`SHPR3=0xF0F00000`（SysTick=PendSV=0xF0）、`CURRENT=0`、`COUNT=18`、`READY=0x0003fffe` 恒定、tickless 计数全 0、RTT `wr_off` 不动。
+- → 与 F407 debug 停滞**同一签名**：debug（未优化）构建每拍内核记账耗时超过 1 ms 节拍周期 → CPU 常驻 SysTick、线程模式饿死（KI-031，`docs/ki-031-reproduction.md`）。**不是** KI-033 的 HardFault。**关掉 MPU 后现象相同**（2026-12-19 实验）→ 与 MPU/内存属性无关。
+
+**2026-12-19 首次记录（旧 25 条测试集，历史值）**：release 22/25，失败 3 条 `m7.unprivileged_task_syscalls`（`report=Some(20905)`、`exit_code=None`）、`m7.fault_terminates_unprivileged_task`（`terminated=false faults=0 lock3_released=false`）、`api.task_create_with_param`（`param_seen=0x0`）；debug 大量调度/计时断言失败后停滞。
 
 ## 6. 尚未验证 / 未做（不得写成"已支持"）
 
@@ -151,5 +158,6 @@ RTT 日志同时正常：`Kestrel 应用固件`、`示例任务创建结果: pro
   实机上 M2 也没有宿主参考时钟可对比。
 - HSE + PLL（400 MHz+）、I/D Cache、Art Accelerator、电源域/电压标度：**未做**。板子晶振频率未知。
 - UART 控制台：未做（当前只有 RTT）。实机负向测试（`--neg`）、`run.sh --chip stm32h743` 一键入口：未做。
-- 实机自测 25/25：未达到（KI-031）。
+- debug 实机自测：未达到（KI-031：debug 每拍内核开销超周期 → 线程饿死；release 已 37/37）。
+- 实机负向测试（`--neg`）在 H743 上未跑。KI-034（无 UsageFault/HardFault 诊断处理器）未修。
 - 中断延迟/切换延迟的实机测量：未做。

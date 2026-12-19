@@ -1,0 +1,39 @@
+================================
+01:48:17.322: Kestrel RTOS
+01:48:17.322: 架构：ARM Cortex-M7 / STM32H743IIT6 core board (J-Link SWD, HSI 64 MHz)
+01:48:17.322: 里程碑 M1：启动成功
+01:48:17.322: ================================
+01:48:17.322: 里程碑 M2：节拍源已启动（1000 Hz）
+01:48:17.322: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+01:48:17.322: --------------------------------
+01:48:17.322: 自测套件
+01:48:17.322:   [通过] sched.priority_order
+01:48:17.322:   延时精度     : 实测 5 tick（期望 5）
+01:48:17.322:   [通过] sched.delay_accuracy
+01:48:17.322:   轮转观测     : A=58518 B=62361，窗口内切换 9 次
+01:48:17.322:   [通过] sched.round_robin_fairness
+01:48:17.322:   [通过] sched.time_slice_preempts
+01:48:17.322:   [通过] ipc.full_returns_full_without_overwrite
+01:48:17.322:   [通过] ipc.empty_returns_empty
+01:48:17.322:   [通过] ipc.immediate_timeout
+01:48:17.322:   延时精度     : 实测 3 tick（期望 3）
+01:48:17.322:   [通过] ipc.blocking_timeout_accuracy
+01:48:17.322:   [通过] ipc.blocking_receive_woken_by_sender
+01:48:17.322:   [通过] sched.wake_preempts_lower_priority
+01:48:17.322:   节拍通道     : 取出 3 / 丢弃 0
+01:48:17.322:   [通过] ipc.isr_tick_events
+01:48:17.322:   [通过] ipc.blocking_send_woken_by_receiver
+01:48:17.322:   [通过] ipc.close_wakes_blocked_receiver
+01:48:17.322:   [通过] ipc.operations_on_closed_queue_fail
+01:48:17.322:   [通过] sync.semaphore_timeout
+01:48:17.322:   [通过] sync.semaphore_give_wakes
+01:48:17.322:   [通过] sync.semaphore_counting
+01:48:17.322:   [通过] sync.mutex_inherits_priority
+01:48:17.322:   [通过] sync.pi_prevents_inversion
+01:48:17.322:   [通过] sync.mutex_handoff_releases_cleanly
+01:48:17.322:   [通过] sync.mutex_chained_inheritance
+01:48:17.322:   [通过] sync.mutex_chained_handoff_restores
+01:48:17.322:   [diag] unpriv exit_code=Some(58391) report=Some(20909) capture_len=Some(12) blocked_obs=true owner_orch=true held=true released=true waiter1=true gate4=true lock1_free=true waiter_sem=true sem_given=true sem_drained=true waiter_q=true q_sent=true q_drained=true
+01:48:17.322:   [通过] m7.unprivileged_task_syscalls
+Received SIGTERM, exiting
+Exited by user request

@@ -7,19 +7,19 @@
 > 定位：**实验 / 学习 / 研究级飞控**。不是适航/量产级飞控（没有冗余通道、没有安全认证、没有
 > 经过飞行小时验证），不要直接上无系绳真机。
 
-## 1. 当前基线（2026-12-19，全部有实测证据）
+## 1. 当前基线（2026-12-20 实机复测更新，全部有实测证据）
 
 | 项 | 状态 | 证据 |
 | --- | --- | --- |
-| 真实硬件端口 | ✅ STM32F407（Cortex-M4F，HSI 16 MHz，512K Flash / 128K SRAM / 64K CCM，**release 自测 37/37（2026-12-20 实机复测，含 FPU/tickless/护栏）**；debug 自测停滞，已定位为 debug 每拍内核开销超 1 ms 周期，KI-031 OPEN）；STM32H743（Cortex-M7，HSI 64 MHz，演示/应用固件跑通；release 自测 22/25（旧测试集，未复测）、debug 自测停滞） | `docs/stm32f407-port-log.md`、`docs/stm32h743-port-log.md`、`docs/ki-031-reproduction.md` |
+| 真实硬件端口 | ✅ STM32F407（Cortex-M4F，HSI 16 MHz，512K Flash / 128K SRAM / 64K CCM，**release 自测 37/37（2026-12-20 实机复测，含 FPU/tickless/护栏）**；debug 自测停滞，已定位为 debug 每拍内核开销超 1 ms 周期，KI-031 OPEN）；STM32H743（Cortex-M7，HSI 64 MHz，**release 自测 37/37（2026-12-20 实机复测，修 KI-033 后）**；debug 自测停滞，KI-031 OPEN） | `docs/stm32f407-port-log.md`、`docs/stm32h743-port-log.md`、`docs/ki-031-reproduction.md` |
 | 节拍确定性（F407 release） | ✅ 唤醒间隔抖动 **12 周期 = 750 ns**；1000 拍累计 **+1~+2 ppm**（相对 CPU 时钟） | `docs/realtime-measurements-f407.md` |
 | 调度开销（F407 release，空载） | ⚠️ 单次切换估计 **≈45 µs（720 周期）**，最坏 ≈59.6 µs；IPC 唤醒+抢占 avg **110.6 µs**、max 139.7 µs | 同上 |
-| debug 构建 | ❌ 节拍循环被拉长到 1.137 ms、IPC 唤醒 1.66 ms——**不能**做实时性结论 | 同上；KI-031 |
+| debug 构建 | ❌ 节拍循环被拉长到 1.137 ms（F407）、停滞时 `TICK_COUNT` 仅 ≈572 拍/s（F407）/ ≈820–842 拍/s（H743）——**不能**做实时性结论；两块板子的 debug 自测都停滞（每拍内核开销超 1 ms 周期，KI-031） | 同上；`docs/ki-031-reproduction.md` |
 | 任务编写 API | ✅ `task_create`/`delay_ms`/`ticks`/`start_scheduler`/`task_delete_self`/`task_enable_stack_guard`、`Queue/Semaphore/Mutex/RecursiveMutex`、`Timer`（软件定时器）、任务通知；静态栈池 7 块三尺寸类（256×2 / 512×2 / 1024×3）；MAX_TASKS=19 | `docs/writing-a-task.md`、`docs/app-writing-guide.md`、`docs/kernel-completion-plan.md` |
 | GPIO | ✅ 平台 `resolve` 引脚映射（F407：GPIOA…GPIOI）+ `platform::gpio` 驱动 | `docs/app-writing-guide.md` §3 |
 | 控制台 | ✅ SEGGER RTT（独立模块 `src/rtt.rs`；F407 的 8 KiB 缓冲在 CCM） | 端口日志 §3 |
 | 周期计数器 | ✅ `platform::cycles()`（DWT CYCCNT）+ `realtime` 探针 | `docs/realtime.md` §2.1 |
-| 浮点 | ✅ **M8 已完成**（= 内核 K9，ARM）：目标 `thumbv7em-none-eabihf`、`CPACR` 打开 CP10/CP11、`FPCCR` 急切换（保留 ASPEN）、`PendSV` 按 `EXC_RETURN` bit4 保存/恢复（硬件扩展帧 S0–S15/FPSCR + `vstmdb/vldmia` S16–S31）；自测 `api.fpu_context_saved_on_switch` 逐位正确。**F407 实机已通过**（2026-12-20 release 自测 37/37 中 `api.fpu_context_saved_on_switch` diag `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`）；RISC-V RV32IMAC 无 FPU | `docs/kernel-completion-plan.md` K9、`src/arch/armv7m/switch.rs`、KI-007（已修复） |
+| 浮点 | ✅ **M8 已完成**（= 内核 K9，ARM）：目标 `thumbv7em-none-eabihf`、`CPACR` 打开 CP10/CP11、`FPCCR` 急切换（保留 ASPEN）、`PendSV` 按 `EXC_RETURN` bit4 保存/恢复（硬件扩展帧 S0–S15/FPSCR + `vstmdb/vldmia` S16–S31）；自测 `api.fpu_context_saved_on_switch` 逐位正确。**F407 与 H743 实机均已通过**（2026-12-20 release 自测 37/37 中 `api.fpu_context_saved_on_switch` diag `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`，两块板子数字相同）；RISC-V RV32IMAC 无 FPU | `docs/kernel-completion-plan.md` K9、`src/arch/armv7m/switch.rs`、KI-007（已修复） |
 | 时钟 | ❌ 复位默认 HSI（F407 16 MHz / H743 64 MHz），未切 PLL、未配 Flash 等待周期 | 平台文件 |
 | 外设驱动 | ❌ 只有 GPIO + RTT；无 SPI/I2C/UART/TIM/DMA/IWDG | `src/platform/*.rs` |
 | 实时性证据 | ⚠️ 已测：节拍抖动/漂移、空载 IPC 唤醒、切换往返；**未测**：外部中断延迟、最长关中断/临界区、WCET、拥挤负载最坏值、H743 数据 | `docs/realtime.md` §3 |
@@ -65,7 +65,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
   且每轮 `delay`，结果与 `seed*1.5^6` 逐位相等；diag debug `fpu_frame_saves=20 ctrl_readback=0x6 a_switches=11 b_switches=7`。
   现有断言不回归（ARM 37/37、RISC-V 32/32）。
 - **验收（现状）**：QEMU ARM 37/37（debug/release/英文）满足"任务内浮点不再 UsageFault、结果逐位正确"；
-  **F407 release 实机 37/37 通过（2026-12-20）**，FPU 断言 diag `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`；`realtime` 探针数字未在启用 FPU 后重测。
+  **F407 与 H743 的 release 实机均 37/37 通过（2026-12-20）**，FPU 断言 diag `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`；`realtime` 探针数字未在启用 FPU 后重测。
 - **边界**：S0–S15/FPSCR 由逐位结果直接验证；S16–S31 已实现且对称，但自测未单独构造"s16–s31 跨切换"断言；浮点任务每异常帧多 104 B。
 - **备注**：QEMU `mps2-an386` 的 Cortex-M4 模型支持 FPU；H743 为双精度 FPU（其 `eabihf` 目标下 `f64` 走软浮点库）。
 
@@ -147,3 +147,4 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 | 2026-12-19 | **M8 FPU 上下文 → ✅ 已完成**（= 内核 K9） | 目标切 `thumbv7em-none-eabihf`；`cpu::enable_fpu()`（CPACR + FPCCR 只清 LSPEN）；`PendSV` 帧类型感知（扩展帧 `vstmdb/vldmia` S16–S31、重建 `EXC_RETURN`）；修启动 `svc`/SysTick 尾链。证据：QEMU ARM **37/37**（debug/release/英文）含 `api.fpu_context_saved_on_switch`（debug `fpu_frame_saves=20`、release `14`，逐位正确）、RISC-V 32/32；F407/H743 各 release 构建 0 warning。**F407 实机待复测**。 |
 
 | 2026-12-20 | **实机复测 + KI-031 取证**（无代码改动） | F407 `./hw.sh --selftest --speed 1000` release **37/37 全过**（首次跑通当前全量断言，含 M8 FPU、K10 tickless、K12 护栏；日志 `docs/evidence/f407-release-selftest-2026-12-20.log`）→ M8 的"F407 实机待复测"边界关闭。F407 `./hw.sh --debug --selftest` 停滞复现；SWD 取证：`TICK_COUNT` 仍涨但 ≈572 拍/s、`ICSR` 恒 `VECTACTIVE=0x0F`、`READY=0x0003fffe`/`CURRENT=0` 不变、halt PC 全在 tick 路径 → debug 每拍内核开销 >1 ms 周期致线程饿死（详见 `docs/ki-031-reproduction.md`）。KI-031 仍 🟥 OPEN；H743 未复测。 |
+| 2026-12-20 | **H743 实机复测 + KI-033 修复**（`src/arch/armv7m/mpu.rs`） | H743 release 自测修前停在 `[通过] m7.unprivileged_task_syscalls` 后的 `HardFault_`：SWD 取证 `HFSR=0x40000000`(FORCED)、`CFSR=0x01000082`(UNALIGNED)、`PC=core::fmt::write` 的 `ldr.w r1,[r2,#0x1]` 非对齐读 Flash `.rodata`、区域 1 `RASR=0x0600002b`(TEX/C/B/S=0 → Strongly-ordered)；`mpu::set_region` 的 RASR 加 `TEX=0b001`(Normal 不可缓存) 后 **H743 release 自测 37/37 全过**（FPU/tickless/护栏/非特权任务/任务参数全部通过）。H743 debug 自测仍停滞：`TICK_COUNT` ≈820–842 拍/s、`ICSR` 恒在 SysTick、`READY=0x0003fffe`、`CURRENT=0` → 与 F407 同因（KI-031 OPEN）。新登记 KI-033（🟩 FIXED）/ KI-034（🟥 OPEN：无 UsageFault/HardFault 诊断处理器）。QEMU 双 ISA 与负向全回归；F407 实机本轮未复测。 |
