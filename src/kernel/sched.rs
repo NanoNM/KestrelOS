@@ -803,6 +803,21 @@ pub fn current_unprivileged() -> bool {
 
 /// 指定下标的任务是否非特权（端口层查询用）。
 #[inline]
+/// KI-001：登记任务 `index` 的私有数据区 `[lower, upper)`（字节；`0,0` = 清除）。
+pub fn set_data_region(index: usize, lower: usize, upper: usize) -> bool {
+    if let Some(t) = TASKS.get(index) {
+        t.set_data_region(lower, upper);
+        true
+    } else {
+        false
+    }
+}
+
+/// KI-001：当前运行任务的私有数据区（`None` = 无）。架构端口在切线程时据此装/撤 MPU 数据区。
+pub fn current_data_region() -> Option<(usize, usize)> {
+    current_task().and_then(|t| t.data_region())
+}
+
 pub fn is_unprivileged(index: usize) -> bool {
     TASKS.get(index).map(|t| t.unprivileged()).unwrap_or(false)
 }

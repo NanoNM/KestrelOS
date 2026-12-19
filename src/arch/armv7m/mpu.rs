@@ -73,6 +73,31 @@ const SHCSR_BUSFAULTENA: u32 = 1 << 17;
 /// 栈护栏使用的区域号：固定为 0（最高优先级，不会被其它区域遮蔽）。
 pub const GUARD_REGION: u32 = 0;
 
+/// KI-001：非特权应用任务用的 Flash 只读可执行区域（由 `tasks::task_create_unprivileged` 一次性装上）。
+pub const USER_FLASH_REGION: u32 = 1;
+/// KI-001：非特权应用任务**当前任务**的栈区域（切线程时按 TCB 的栈界装/撤）。
+pub const USER_STACK_REGION: u32 = 4;
+/// KI-001：非特权应用任务**当前任务**的私有数据区（切线程时按 TCB 的 `data_region` 装/撤）。
+pub const USER_DATA_REGION: u32 = 5;
+
+/// KI-001：把 `[lower, upper)` 向上取整成 MPU 合法区域（大小 = 不小于长度的最小 2 的幂，基址必须按该大小对齐）
+/// 并装到区域 `index`。成功返回 `true`；长度非法或对齐不满足返回 `false`（区域保持原样）。
+///
+/// 为什么要求对齐：MPU 的区域大小必须是 2 的幂、基址必须按区域大小对齐。调用方用的
+/// `UserStack1024`（`#[repr(align(4096))]`）与 `UserData256` 天然满足；随便一块 `TaskStack`
+/// 不满足时会在这里被拒绝，而不是悄悄把相邻内存也开放给非特权代码。
+pub fn arm_region_for(index: u32, lower: usize, upper: usize, ap: u32, executable: bool) -> bool {
+    let len = upper.saturating_sub(lower);
+    if len == 0 || lower == 0 {
+        return false;
+    }
+    let size = len.next_power_of_two();
+    if lower & (size - 1) != 0 {
+        return false;
+    }
+    set_region(index, lower, size, ap, executable)
+}
+
 // ---- M7：违规任务的终止与诊断（KI-024）----
 //
 // 当 MemManage 来自一个**非特权任务**时，不再整机停机，而是终止该任务并把 CPU 交还

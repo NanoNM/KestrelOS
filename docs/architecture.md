@@ -26,7 +26,7 @@ KestrelOS/
 │   ├── bin/riscv.rs              RISC-V RV32 固件入口（自有 _start → runtime::boot）
 │   ├── runtime.rs                启动装配、M2 自检、spawn、start_scheduler、idle_entry
 │   ├── kernel/timer.rs          软件定时器（K6）
-│   ├── selftest.rs               自测套件（18 个静态任务 + task_create 用例；ARM 39 条 / RISC-V 32 条断言）
+│   ├── selftest.rs               自测套件（18 个静态任务 + task_create 用例；ARM 40 条 / RISC-V 32 条断言）
 │   ├── demo.rs                   常驻演示（优先级 + 异步日志服务 + 节拍通道）
 │   ├── console.rs                256 B 定长缓冲格式化输出；平台后端单选；exit()
 │   ├── text/                     面向人的文本（mod/zh/en），叶子模块，只依赖 core

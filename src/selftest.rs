@@ -333,6 +333,29 @@ static KILL_REUSE_RAN: AtomicU32 = AtomicU32::new(0);
 /// 活等待者是否拿到过 `KILL_SEM`（若死任务的等待位没被摘掉，信号量会被"交给"死任务而丢失）。
 static KILL_WAITER_GOT: AtomicU32 = AtomicU32::new(0);
 
+// ---- KI-001 非特权应用任务创建 API 用例（T40，仅 ARM）资源 ----
+/// 非特权应用任务的栈（4 KiB、4096 对齐；由 `apply_thread_privilege` 装入 MPU 区域 4）。
+#[cfg(feature = "arch-armv7m")]
+static UAPP_STACK: crate::tasks::UserStack1024 = crate::tasks::UserStack1024::new();
+/// 它的私有数据区（256 B、256 对齐；装入 MPU 区域 5）。
+#[cfg(feature = "arch-armv7m")]
+static UAPP_DATA: crate::tasks::UserData256 = crate::tasks::UserData256::new();
+
+/// T40 的任务入口：**以非特权线程模式运行**。只做两件事：写自己的数据区两个字，然后自旋。
+/// 不调用任何内核函数（那会访问内核静态量 → 被 MPU 拦截）。
+#[cfg(feature = "arch-armv7m")]
+extern "C" fn unpriv_app_entry() -> ! {
+    let p = UAPP_DATA.as_ptr() as *mut u32;
+    // SAFETY: `UAPP_DATA` 是本任务在内核登记的私有数据区（256 B、本任务独占）。
+    unsafe {
+        p.write_volatile(0x5A5A_A5A5);
+        p.add(1).write_volatile(0x1234_5678);
+    }
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
 /// T39 的各类辅助任务（由 `param` 区分；都运行在任务上下文）。
 ///
 /// - `param == 1`：拿住 `KILL_LOCK` → 置 `KILL_STAGE=1` → 永久阻塞在 `KILL_SEM`（应被别的任务终止）；
@@ -2118,6 +2141,65 @@ fn check_task_terminate(tally: &mut Tally) {
     tally.check("api.task_terminate_other", ok);
 }
 
+/// T40 的实现：**非特权应用任务创建 API + 每任务数据区**（KI-001 / K12 剩余，仅 ARM）。
+///
+/// 1. `tasks::task_create_unprivileged(entry, name, &UAPP_STACK, prio, Some(&UAPP_DATA))`：
+///    内核装 Flash 只读区（区域 1），并在切入该任务时把它的栈（区域 4）与数据区（区域 5）装上；
+/// 2. 任务以**非特权**模式跑起来（`sched::is_unprivileged(idx)=true`），且真的能写自己的数据区
+///    （特权侧用 `read_volatile` 读回魔数 `0x5A5A_A5A5` / `0x1234_5678`）——说明栈与数据区两个
+///    MPU 区域都装对了，否则它一跑就 MemManage 被终止；
+/// 3. 完成后由特权侧 `tasks::task_terminate(idx)` 终止它（KI-032），状态变 `DORMANT`+`retired`。
+#[cfg(feature = "arch-armv7m")]
+fn check_unprivileged_app(tally: &mut Tally) {
+    let created = crate::tasks::task_create_unprivileged(
+        unpriv_app_entry,
+        "uapp",
+        &UAPP_STACK,
+        3,
+        Some(&UAPP_DATA),
+    );
+    let idx = crate::tasks::task_find("uapp").unwrap_or(usize::MAX);
+    let flagged = idx != usize::MAX && sched::is_unprivileged(idx);
+    let mut ran = false;
+    let mut magic = 0u32;
+    for _ in 0..20 {
+        // SAFETY: 只读本测试的静态数据区（特权侧）。
+        magic = unsafe { core::ptr::read_volatile(UAPP_DATA.as_ptr() as *const u32) };
+        if magic == 0x5A5A_A5A5 {
+            ran = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    // SAFETY: 同上，读第二个字。
+    let second = unsafe { core::ptr::read_volatile((UAPP_DATA.as_ptr() as *const u32).add(1)) };
+    let state = crate::tasks::task_stats(idx).map(|s| s.state).unwrap_or("?");
+    let alive_unpriv = state == "READY" || state == "RUNNING";
+    let terminated = idx != usize::MAX && crate::tasks::task_terminate(idx);
+    let retired = crate::tasks::task_stats(idx)
+        .as_ref()
+        .map(|s| s.state == "DORMANT" && s.retired)
+        .unwrap_or(false);
+    let faults = crate::arch::armv7m::mpu::task_fault_count();
+    let faddr = crate::arch::armv7m::mpu::last_task_fault_addr();
+    let ok = created && flagged && ran && second == 0x1234_5678 && alive_unpriv && terminated && retired;
+    crate::kprintln!(
+        "  [diag] unpriv_app created={} flagged={} ran={} magic={:#010x} second={:#010x} state={} faults={} faddr={:#010x} terminated={} retired={} ok={}",
+        created,
+        flagged,
+        ran,
+        magic,
+        second,
+        state,
+        faults,
+        faddr,
+        terminated,
+        retired,
+        ok
+    );
+    tally.check("m7.unprivileged_app_api", ok);
+}
+
 /// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。
 ///
 /// 每个用例结束时都确保辅助任务回到"已阻塞"的静止状态，下一个用例才能从确定
@@ -2918,6 +3000,10 @@ extern "C" fn orch_entry() -> ! {
     // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
     #[cfg(feature = "arch-armv7m")]
     check_task_terminate(&mut tally);
+
+    // ---------------- T40（仅 ARM）：非特权应用任务创建 API + 每任务数据区（KI-001）----------------
+    #[cfg(feature = "arch-armv7m")]
+    check_unprivileged_app(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

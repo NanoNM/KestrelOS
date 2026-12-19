@@ -27,7 +27,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 每个里程碑都有 QEMU 自测日志，真实芯片上用 J-Link + probe-rs 烧录、RTT 抓日志、DWT 周期计数器量时间。
 
 > **验证范围（2026-12-20 更新）**
-> - QEMU：ARM Cortex-M4（`mps2-an386`）自测 **39/39**；RISC-V RV32IMAC（`virt`）**32/32**；负向测试 **7 条全部通过**（ARM：`recursive`/`unlock-not-owner`/`mpu-guard`/`unpriv`/`stack-overflow`/`usage-fault`；RISC-V：`mpu-guard`/`stack-overflow`）。
+> - QEMU：ARM Cortex-M4（`mps2-an386`）自测 **40/40**；RISC-V RV32IMAC（`virt`）**32/32**；负向测试 **7 条全部通过**（ARM：`recursive`/`unlock-not-owner`/`mpu-guard`/`unpriv`/`stack-overflow`/`usage-fault`；RISC-V：`mpu-guard`/`stack-overflow`）。
 > - 真实芯片：**STM32F407**（Cortex-M4F，HSI 16 MHz）与 **STM32H743**（Cortex-M7，HSI 64 MHz）的 **release 自测均为 37/37 全部通过**（2026-12-20 实机复测，含 FPU/tickless/每任务护栏断言；原始日志在 `docs/evidence/`）。H743 复测时发现并修复了 KI-033（MPU 区域属性原为 Strongly-ordered → M7 上 `core::fmt` 的非对齐字读触发 UsageFault 升级 HardFault）。**`debug` 构建的实机停滞（KI-031）已缓解**：`[profile.dev] opt-level=1`（2026-12-20，K13）后单次节拍处理从 32185 周期降到 ≤4426 周期（< 16000 周期预算），**F407 debug 自测也在实机跑通 38/38**，新增断言 `kernel.tick_load_measured` 把"每拍耗时 < 一拍预算"变成机器判据；H743 的 debug 构建待换板复测；演示/应用固件跑通、实时性已实测。
 > - 硬实时是目标而非已证明结论：已测部分见 [实时性实测](#实时性实测f407-release)，未测部分见 `docs/realtime.md` §3。
 
@@ -37,7 +37,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 
 | 平台 | Cargo feature | 自测 | 演示 / 应用固件 | 实时性 |
 | --- | --- | --- | --- | --- |
-| QEMU `mps2-an386`（Cortex-M4，默认） | `platform-qemu-mps2-an386` | ✅ 39/39（debug / release / 英文） | ✅ `./run.sh --app` | 仅功能证据（无周期计数器） |
+| QEMU `mps2-an386`（Cortex-M4，默认） | `platform-qemu-mps2-an386` | ✅ 40/40（debug / release / 英文） | ✅ `./run.sh --app` | 仅功能证据（无周期计数器） |
 | QEMU `virt`（RISC-V RV32IMAC） | `platform-qemu-virt-riscv32` | ✅ 32/32（debug / release / 英文） | ✅ 同一份用户代码 | — |
 | **STM32F407**（Cortex-M4F，512K Flash / 128K SRAM / 64K CCM） | `platform-stm32f407` | ✅ release **38/38**、✅ debug **38/38**（2026-12-20 实机复测；K13 的 `opt-level=1` 解掉 KI-031 的 debug 停滞） | ✅ RTT 日志 | ✅ 第一批实测（见下表） |
 | **STM32H743**（Cortex-M7，1024K Flash / 512K AXI SRAM） | `platform-stm32h743` | ✅ release **37/37**（2026-12-20 实机复测，修 KI-033 后）；⚠️ debug 待换板复测（K13 预期同 F407） | ✅ RTT 日志 | — |
@@ -57,7 +57,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 ./run.sh --app --timeout 3        # 应用固件：task_create + delay_ms + start_scheduler（ARM / RISC-V 同一份代码）
 
 # Cortex-M4 / QEMU mps2-an386
-./run.sh --check --selftest       # 内核纯度检查 + 构建自测固件 + 运行；退出码 0 = ARM 39/39 通过
+./run.sh --check --selftest       # 内核纯度检查 + 构建自测固件 + 运行；退出码 0 = ARM 40/40 通过
 ./run.sh --timeout 4              # 常驻演示：优先级调度 + 节拍事件通道 + 异步日志服务
 ./run.sh --release --selftest     # release 自测
 ./run.sh --lang en --selftest     # 英文文本（默认中文）
@@ -142,7 +142,7 @@ pub fn start() -> bool {                             // 在 user/mod.rs 的 main
 - API：`task_create(entry, name, stack_words, param, priority)`、`delay_ms / delay_ticks / ms_to_ticks / task_yield /
   ticks / tick_hz / task_count / current_state_tag / start_scheduler`（自动补 idle）、
   `delay_until / delay_periodic`（周期任务不漂移）、`set_self_priority`（运行时改优先级，立即生效抢占）、
-  `task_delete_self`（自删除，槽位/栈块复用）、`task_terminate`（终止任意其它任务，KI-032）、`notify_give/notify_take/notify_bits/notify_wait_bits`（任务通知）、
+  `task_delete_self`（自删除，槽位/栈块复用）、`task_terminate`（终止任意其它任务，KI-032）、`task_create_unprivileged`（非特权应用任务 + 每任务栈/数据 MPU 区域，KI-001）、`notify_give/notify_take/notify_bits/notify_wait_bits`（任务通知）、
   `timer_service_start + kernel::timer::Timer`（软件定时器）、`task_stats/task_find/cpu_ticks`（运行时统计）、
   `task_enable_stack_guard`（每任务栈底护栏，ARM）。
 - 引脚：用户代码只写抽象标号 `Pin::new(Port::X, n)`，由平台 `resolve()` 翻译成寄存器地址，

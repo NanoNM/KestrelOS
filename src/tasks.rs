@@ -330,6 +330,135 @@ pub fn task_create(
     })
 }
 
+// ---------------------------------------------------------------------------
+// KI-001 / K12 剩余：非特权应用任务创建 API（ARMv7-M）
+// ---------------------------------------------------------------------------
+
+/// KI-001：非特权应用任务的**栈**（4 KiB = 1024 字，按 4096 字节对齐）。
+///
+/// 为什么单独定义而不是直接用 [`TaskStack`]：MPU 区域的大小必须是 2 的幂、基址必须按区域大小
+/// 对齐。`TaskStack` 只保证 8 字节对齐；本类型按自身大小对齐，内核才能在每次切入该任务时把它
+/// 整段（4096 B）编程成一个"读写、不可执行"的 MPU 区域（区域 4，见 `arch::armv7m::mpu::USER_STACK_REGION`）。
+#[repr(align(4096))]
+pub struct UserStack1024(pub TaskStack<1024>);
+
+impl UserStack1024 {
+    /// 构造一块全零的静态栈（`const`，可直接用于 `static`）。
+    pub const fn new() -> Self {
+        Self(TaskStack::new())
+    }
+}
+
+impl Default for UserStack1024 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// KI-001：非特权应用任务的**私有数据区**（256 字节，按 256 字节对齐）。
+///
+/// 只有该任务自己（运行时）与特权代码（调试/初始化）能访问；其它非特权任务无法看到它。
+/// 用 `UnsafeCell` 是必要的：任务会经内部可变性写它，且必须位于 RAM（`.bss`）而不是 `.rodata`。
+#[repr(align(256))]
+pub struct UserData256(pub core::cell::UnsafeCell<[u32; 64]>);
+
+// SAFETY: 这块数据只交给一个任务（`task_create_unprivileged` 的 `data` 参数），由它独占写；
+// 调试/自测在特权侧读取时用 `read_volatile`，不存在并发数据竞争。
+unsafe impl Sync for UserData256 {}
+
+impl UserData256 {
+    /// 构造一块全零的静态数据区（`const`）。
+    pub const fn new() -> Self {
+        Self(core::cell::UnsafeCell::new([0; 64]))
+    }
+    /// 数据区起始地址（字节），可直接作为任务的 `param` 传入。
+    pub fn as_ptr(&self) -> *mut u8 {
+        self.0.get() as *mut u8
+    }
+    /// 数据区字节数。
+    pub const fn bytes(&self) -> usize {
+        256
+    }
+}
+
+impl Default for UserData256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// KI-001 / K12 剩余：创建一个以**非特权线程模式**运行的应用任务（ARMv7-M）。
+///
+/// 与 [`task_create`] 的区别：
+///
+/// - 入口签名是 `extern "C" fn() -> !`（不经 `app_trampoline`——那个跳板会读内核 TCB，非特权模式读不到；
+///   任务要访问自己的数据区，在入口里对 `static` 取地址即可，编译成 PC 相对常量，不碰内核内存）；
+/// - 任务的栈必须来自 [`UserStack1024`]（4096 字节对齐、4 KiB），**不占**内核的静态栈池；
+/// - 内核在任务启动前装好 MPU **Flash 只读可执行区域**（区域 1，`platform::FLASH_MPU_BASE/BYTES`）；
+/// - 每次切入该任务时，`apply_thread_privilege` 把它的栈装进区域 4、把 `data`（若有）装进区域 5
+///   （AP=0b011 读写、XN 不可执行）；切出（或切到特权任务）时撤掉区域 4/5；
+/// - 除 Flash、自己的栈、自己的数据区之外，**所有内存对它是不可访问的**（PRIVDEFENA 只惠及特权）。
+///   它只能用 SVC 系统调用（`arch::armv7m::syscall`）请求内核服务。
+///
+/// 返回 `false`：槽位用尽、栈不对齐/尺寸不对、或 Flash 区域装不上。
+///
+/// # 约定
+///
+/// - 非特权任务**不能**直接调用内核函数（会访问内核静态量 → MemManage）；入口里只做纯计算 /
+///   读写自己的数据 / 发 SVC 系统调用；
+/// - 入口不返回（`-> !`）；结束时用 `sys::exit` 或由特权任务 [`task_terminate`] 终止。
+#[cfg(feature = "arch-armv7m")]
+pub fn task_create_unprivileged(
+    entry: extern "C" fn() -> !,
+    name: &'static str,
+    stack: &'static UserStack1024,
+    priority: u8,
+    data: Option<&'static UserData256>,
+) -> bool {
+    use crate::arch::armv7m::mpu;
+    port::critical(|| {
+        // Flash：特权/非特权只读、可执行。
+        if !mpu::set_region(
+            mpu::USER_FLASH_REGION,
+            crate::platform::current::FLASH_MPU_BASE,
+            crate::platform::current::FLASH_MPU_BYTES,
+            0b110,
+            true,
+        ) {
+            return false;
+        }
+        let lower = stack.0.lower_bound();
+        let upper = stack.0.upper_bound();
+        let len = upper - lower;
+        // 栈必须是"长度 2 的幂、基址按长度对齐"（UserStack1024 恒满足；手写别的类型则在此拒绝）。
+        if len == 0 || !len.is_power_of_two() || lower & (len - 1) != 0 {
+            return false;
+        }
+        if let Some(d) = data {
+            let dlen = d.bytes();
+            let dlo = d.as_ptr() as usize;
+            if !dlen.is_power_of_two() || dlo & (dlen - 1) != 0 {
+                return false;
+            }
+        }
+        let Some(slot) = sched::vacant_slot() else {
+            return false;
+        };
+        // 入口直接是任务函数（不经 `app_trampoline`：那个跳板会读内核 TCB，非特权模式读不到）。
+        // 任务要访问自己的数据区，就在入口里对 `static` 取地址（编译成 PC 相对常量，不碰内核内存）。
+        // 非特权任务走 `prepare_raw`：不经寄存器捕获包装（它会写栈外的 EntryRegs → 被 MPU 拦）。
+        let initial = stack.0.prepare_raw(entry);
+        let task = Task::new(slot as u16, name, priority, initial.context(), lower, upper);
+        task.set_unprivileged(true);
+        if let Some(d) = data {
+            let lo = d.as_ptr() as usize;
+            task.set_data_region(lo, lo + d.bytes());
+        }
+        sched::register(slot, task)
+    })
+}
+
+
 /// 删除**当前任务**（`vTaskDelete(NULL)` 的对应物），永不返回（K5）。
 ///
 /// 内核在一个临界区内完成：

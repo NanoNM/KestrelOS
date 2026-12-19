@@ -231,6 +231,13 @@ pub struct Task {
     /// 被调度之前用 [`Task::set_unprivileged`] 设置；架构端口在每次切入该任务时
     /// 据此设置 `CONTROL.nPRIV`（ARM）或将来使用 U 模式（RISC-V，尚未实现）。
     unprivileged: AtomicBool,
+    /// KI-001（K12 剩余）：本任务的**私有数据区** `[lower, upper)`（单位字节）。
+    ///
+    /// 只有非特权任务需要它：ARM 端口在切入该任务时把 MPU 的一个区域编程为这段内存
+    /// （读写、不可执行），切出时撤掉。特权任务为 `(0, 0)`（不使用，行为不变）。
+    /// 内核只保存这两个数字，**不解释**地址的含义（与 `context` 同样是不透明句柄）。
+    data_lower: AtomicUsize,
+    data_upper: AtomicUsize,
     /// 应用任务的入口地址与参数（仅 `tasks::task_create` 创建的任务使用；由核内
     /// `app_trampoline` 在任务启动时读出并调用 `entry(param)`）。默认 0（未设置）。
     app_entry: AtomicUsize,
@@ -314,6 +321,8 @@ impl Task {
             effective_priority: AtomicU8::new(priority),
             slice: AtomicU32::new(DEFAULT_TIME_SLICE),
             unprivileged: AtomicBool::new(false),
+            data_lower: AtomicUsize::new(0),
+            data_upper: AtomicUsize::new(0),
             app_entry: AtomicUsize::new(0),
             app_param: AtomicUsize::new(0),
             switches_out: AtomicU32::new(0),
@@ -395,6 +404,28 @@ impl Task {
     #[inline]
     pub fn unprivileged(&self) -> bool {
         self.unprivileged.load(Ordering::Acquire)
+    }
+
+    /// KI-001：登记本任务的私有数据区 `[lower, upper)`（字节）。`(0, 0)` = 无私有数据区。
+    ///
+    /// 只在任务首次被调度之前设置；架构端口在切入/切出时按它装/撤 MPU 区域。
+    #[inline]
+    pub fn set_data_region(&self, lower: usize, upper: usize) {
+        // 用 Relaxed 即可：设置有发生在"任务首次被调度"之前的顺序关系。
+        self.data_lower.store(lower, Ordering::Relaxed);
+        self.data_upper.store(upper, Ordering::Relaxed);
+    }
+
+    /// KI-001：本任务的私有数据区（`None` = 无）。返回内核只做**数值**搬运，不解释地址。
+    #[inline]
+    pub fn data_region(&self) -> Option<(usize, usize)> {
+        let lower = self.data_lower.load(Ordering::Relaxed);
+        let upper = self.data_upper.load(Ordering::Relaxed);
+        if upper > lower && lower != 0 {
+            Some((lower, upper))
+        } else {
+            None
+        }
     }
 
     /// 设置该任务的特权级属性（`true` = 非特权）。只应在任务首次运行之前设置。

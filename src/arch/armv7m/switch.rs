@@ -334,6 +334,30 @@ fn apply_thread_privilege() {
         }
     }
     let unprivileged = kernel::sched::current_unprivileged();
+    // KI-001：非特权应用任务的每任务内存区域。**只在当前任务是非特权任务时**才动区域 4/5；
+    // 特权任务运行期间把它们撤掉（区域 4/5 平时保持禁用，不影响手装区域 1–3 的自测与负向用例）。
+    {
+        use crate::arch::armv7m::mpu;
+        if unprivileged {
+            let stack_ok = match kernel::sched::current_stack_bounds() {
+                Some((lo, hi)) => mpu::arm_region_for(mpu::USER_STACK_REGION, lo, hi, 0b011, false),
+                None => false,
+            };
+            if !stack_ok {
+                let _ = mpu::clear_region(mpu::USER_STACK_REGION);
+            }
+            let data_ok = match kernel::sched::current_data_region() {
+                Some((lo, hi)) => mpu::arm_region_for(mpu::USER_DATA_REGION, lo, hi, 0b011, false),
+                None => false,
+            };
+            if !data_ok {
+                let _ = mpu::clear_region(mpu::USER_DATA_REGION);
+            }
+        } else {
+            let _ = mpu::clear_region(mpu::USER_STACK_REGION);
+            let _ = mpu::clear_region(mpu::USER_DATA_REGION);
+        }
+    }
     // SAFETY: 读-改-写 CONTROL 的 bit0（特权级）与 bit2（FPCA）是标准做法；只在 Handler 模式执行。
     // 注意 bit1（SPSEL）必须保持 1：任务用 PSP。
     unsafe {

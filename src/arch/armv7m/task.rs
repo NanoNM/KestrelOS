@@ -356,6 +356,20 @@ impl<const WORDS: usize> TaskStack<WORDS> {
     /// 的生命周期覆盖整个程序 —— 这也是"任务栈必须是静态分配"这一约束在类型
     /// 系统里的表达。
     pub fn prepare(&'static self, entry: extern "C" fn() -> !) -> InitialStack<WORDS> {
+        self.prepare_inner(entry, true)
+    }
+
+    /// KI-001：给**非特权**任务的初始帧——与 [`prepare`](Self::prepare) 相同，但第一跳直接进 `entry`，
+    /// **不经过** `task_entry_capture` 包装。
+    ///
+    /// 为什么：捕获包装第一条指令是 `stmia r1!, {r4–r11}`，把寄存器存进 `EntryRegs`（紧挨栈缓冲之后、
+    /// 不属于 MPU 栈区域）——特权任务没问题，非特权任务一进门就被 MemManage 拦下（实测 MMAR 指向
+    /// `UAPP_STACK + 4096`）。非特权任务的栈区域只含缓冲本体（4096 B），所以它必须走原始入口。
+    pub fn prepare_raw(&'static self, entry: extern "C" fn() -> !) -> InitialStack<WORDS> {
+        self.prepare_inner(entry, false)
+    }
+
+    fn prepare_inner(&'static self, entry: extern "C" fn() -> !, capture: bool) -> InitialStack<WORDS> {
         let lower = self.lower_bound();
         let upper = self.upper_bound();
         let ptr = self.buf.get() as *mut u32;
@@ -389,7 +403,7 @@ impl<const WORDS: usize> TaskStack<WORDS> {
             // 两种帧混用由 `PendSV` 的帧类型位（context 的 bit0）与 `EXC_RETURN` 的 bit4 处理。
             let frame = ptr.add(WORDS - HW_FRAME_WORDS);
             //
-            // PC 指向**捕获包装**而不是任务入口本身：包装的第一条指令会把刚被
+            // PC 指向**捕获包装**而不是任务入口本身（capture=true 时）：包装的第一条指令会把刚被
             // `ldmia` 恢复的 R4–R11 存进 ENTRY_REGS，之后才跳到真正的入口。
             // 这样"R4–R11 是否恢复正确"就有了直接证据，而不是靠"程序没崩"推断。
             //
@@ -403,16 +417,19 @@ impl<const WORDS: usize> TaskStack<WORDS> {
                 .write((entry as *const () as usize as u32) | 1);
             // R1 = 本任务专属的捕获缓冲区。包装用 `stmia r1!, {r4-r11}` 写入。
             // 每个任务一份，因此"task0 的入口捕获"与"task1 的入口捕获"互不覆盖。
-            frame.add(1).write(self.regs.as_ptr() as usize as u32);
+            // 非特权任务（prepare_raw）不经过包装：R1 置 0，且不能给它指向栈外的指针。
+            frame.add(1).write(if capture { self.regs.as_ptr() as usize as u32 } else { 0 });
             frame.add(2).write(0); // R2
             frame.add(3).write(0); // R3
             frame.add(4).write(0); // R12
             frame.add(5).write(task_exit_trap as *const () as usize as u32); // LR
             // PC：函数指针在 Thumb 目标上本来就带 bit0 = 1；这里显式置位，
             // 使得即使将来换工具链改变了这个约定也不会静默失效。
-            frame
-                .add(6)
-                .write((task_entry_capture as *const () as usize as u32) | 1);
+            frame.add(6).write(if capture {
+                (task_entry_capture as *const () as usize as u32) | 1
+            } else {
+                (entry as *const () as usize as u32) | 1
+            });
             frame.add(7).write(INITIAL_XPSR);
 
             let ctx = context as usize;

@@ -301,6 +301,17 @@
 - 断言 `api.task_terminate_other`（T39，仅 ARM）diag：`task_terminate created=true blocked=true terminated=true retired=true lock_released=true live=16->17->18 waiter_got=true dead_not_woken=true reuse_idx=16 victim_idx=16 reuse_ran=true killed_ready=true never_ran=true idle_idx=1 idle_protected=true ok=true`。
 - 结果：QEMU ARM debug **39/39** ×5、release **39/39** ×5、英文通过；RISC-V **32/32**；负向 7 条全过。实机复测待 F407 复位。
 
+### K17 — KI-001 切片：通用非特权应用创建 API + 每任务数据区（ARM）🟢 已落地（QEMU ARM 40/40；实机待复位后复测）
+
+- `src/kernel/task.rs`：`Task.data_lower/data_upper: AtomicUsize` + `set_data_region(lower,upper)/data_region()`（内核只存两个数字，不解释地址）。
+- `src/kernel/sched.rs`：`set_data_region(index,lo,hi)`、`current_data_region()`。
+- `src/arch/armv7m/mpu.rs`：`USER_FLASH_REGION=1`、`USER_STACK_REGION=4`、`USER_DATA_REGION=5`、`arm_region_for(index,lo,hi,ap,exec)`（大小取不小于长度的 2 的幂，基址不对齐则拒绝）。
+- `src/arch/armv7m/task.rs`：`TaskStack::prepare_raw(entry)`——初始帧直接进 `entry`，不经 `task_entry_capture`（那条包装会写栈外 `EntryRegs`，非特权模式会被 MPU 拦）。
+- `src/arch/armv7m/switch.rs::apply_thread_privilege`：非特权当前任务 → 区域 4 = 它 TCB 的 `[stack_lower, stack_upper)`（AP=0b011 读写、XN），区域 5 = 私有数据区（若有，同上）；特权任务运行期间撤销区域 4/5（不影响手工装的区域 1–3 自测/负向用例）。
+- `src/tasks.rs`：`UserStack1024`（4 KiB、4096 对齐）、`UserData256`（256 B、256 对齐、`UnsafeCell` 位于 `.bss`）、`task_create_unprivileged(entry,name,stack,prio,data)->bool`（先装 Flash 只读可执行区域 1）。
+- 断言 `m7.unprivileged_app_api`（T40，仅 ARM）diag：`unpriv_app created=true flagged=true ran=true magic=0x5a5aa5a5 second=0x12345678 state=READY faults=1 faddr=0x20000000 terminated=true retired=true ok=true`。
+- 证据：QEMU ARM debug **40/40** ×3、release **40/40** ×3、英文通过；RISC-V debug/release **32/32**；负向 8 项全过。**未做**：实机复测（F407 仍 SWD WAIT）；KI-001 余项（指针类 syscall 校验、用户态 IPC/同步封装、特权任务间隔离、RISC-V U 模式/PMP、故障恢复策略）。
+
 ## 2. 不在本清单（另见 roadmap）
 
 - HAL/驱动（SPI/DMA/UART/PWM/IWDG…）→ `docs/flight-controller-roadmap.md` M10/M11/M13
@@ -331,3 +342,4 @@
 | 2026-12-20 | K14（故障诊断处理器，KI-034） | 新 `src/arch/armv7m/fault.rs`（`UsageFault`/`BusFault`/`HardFault` 处理器，打 `FAIL-FAST:` + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后停机）；`mpu::init()` 开 `USGFAULTENA\|BUSFAULTENA`；新负向用例 `--neg usage-fault`（`udf #0`）+ `hw.sh --neg`；`console::halt()` 调试器感知忙等。实测：QEMU `--neg usage-fault`（debug/release/英文）通过，`CFSR=0x00010000`；负向 7 条全过；QEMU ARM 38/38、RISC-V 32/32；F407 实机 release/debug 38/38。**实机负向用例待复测**（板子当前 SWD WAIT，需手动复位）。KI-034 → 🟩 FIXED。 |
 | 2026-12-20 | K15（节拍热路径减负：最早截止缓存） | `sched.rs` 新 `EARLIEST_TIMEOUT` + `note_timeout(deadline)`（`block_current` 受限超时后取 min）+ `on_tick` 快路径（未到最早截止就跳过全表超时扫描，到点扫描后 `recompute_earliest_timeout()` 校准；事件唤醒只会让缓存偏早，不漏唤醒）+ 诊断 `earliest_timeout_hint()/refresh_timeout_hint()`。验证：QEMU ARM debug ×6 + release ×6 均 **38/38**、RISC-V debug **32/32**、负向 8 项全过；QEMU 无周期计数器，实机 `tickstat` 前后对比待 F407 复位后补。 |
 | 2026-12-20 | K16（终止其它任务，KI-032） | 新 `kernel/waitreg.rs` + `sched::terminate` + `syscall::release_user_mutexes_of` + `tasks::task_terminate` + 断言 `api.task_terminate_other`（T39，仅 ARM）。ARM QEMU debug **39/39** ×5、release **39/39** ×5、英文通过；RISC-V **32/32**；负向 7 条全过。实机待 F407 复位后复测。KI-032 → 🟩 FIXED。 |
+| 2026-12-20 | K17（KI-001 切片：非特权应用 API + 每任务数据区） | `Task.data_lower/upper` + `sched::set_data_region/current_data_region` + `mpu::{USER_FLASH_REGION,USER_STACK_REGION,USER_DATA_REGION,arm_region_for}` + `TaskStack::prepare_raw` + `apply_thread_privilege` 按任务装撤区域 4/5 + `tasks::{UserStack1024,UserData256,task_create_unprivileged}` + 断言 `m7.unprivileged_app_api`（T40，仅 ARM）。ARM QEMU debug **40/40** ×3、release **40/40** ×3、英文通过；RISC-V **32/32**；负向 8 项全过。实机待复位；KI-001 仍 OPEN（余项见登记册）。 |
