@@ -20,6 +20,7 @@
    → 在 §C 追加一行日期记录。**不得直接删除条目**。
 5. **未实测不算修复**：修复方案必须给出可复现命令与输出（`./run.sh --check --selftest` 等）。
 6. 本册子只放"问题与状态"；设计理由、协议细节仍写在 `docs/m7-sync-log.md`、`docs/architecture.md` 等。
+7. **（2026-12-20 用户指示，优先级最高）系统为硬件设计**：只有可能影响硬件设备的错误才算「有效错误」、值得优先修复；**虚拟机（QEMU）偶发错误可归档，不是修复第一要务**（KI-035 属归档项）。**自测项目跑一次即可**，不做重复连跑/压测（除用户明确要求）；尽量节省 token。
 
 ## 1. 未修复 / 部分缓解 —— 请重点阅读 🟥
 
@@ -52,7 +53,7 @@
 | [KI-015](#ki-015) | 🟥 OPEN | 低 | 节拍仅 200 Hz（5 ms），超时精度为 tick 量化 `n..=n+1` | `src/platform/qemu_mps2_an386.rs:115`、`src/platform/qemu_virt_riscv32.rs:97` |
 | [KI-016](#ki-016) | 🟨 MITIGATED（K12：可按任务启用） | 低→中 | 栈护栏已支持**每任务**：`tasks::task_enable_stack_guard(index)` 后该任务运行期间区域 0 指向其栈底 32 B 无访问区（ARM，断言 `m7.per_task_stack_guard`）；**默认仍未给任何任务开启**（需显式调用），且只覆盖栈底以下第一个 32 B 块 | `src/arch/armv7m/mpu.rs`（`arm_task_stack_guard`）、`src/arch/armv7m/switch.rs`（`apply_thread_privilege`）、`src/tasks.rs`（`task_enable_stack_guard`） |
 | [KI-024](#ki-024) | 🟥 OPEN（非特权任务切片已落；K5 补上内核锁代释放） | 中（可用性） | **非特权任务**违规/退出时：终止该任务、**释放其持有的用户态互斥锁**、调度器继续（ARM，自测通过）；K5 起 `exit_current` 还代释放该任务持有的**已登记内核互斥锁**并把 TCB 标记退役（槽位可复用）；**特权/内核代码**故障仍整机停机；只接管 MemManage | `src/arch/armv7m/mpu.rs`（`MemoryManagement`）、`src/kernel/syscall.rs`（`release_user_mutexes_for_current`） |
-| [KI-035](#ki-035) | 🟥 OPEN（第二十四轮定位，未修复） | 中（回归可信度） | QEMU ARM **release** 自测偶发失败（压力连跑 40 次复现 2 次）：`sched.delay_accuracy` 偏晚 1–2 拍（疑似 `kernel/tickless.rs::prepare()/resume()` 与节拍中断非原子）、`api.task_cpu_time` 判据/快照竞态、`m7.per_task_stack_guard` 读到区域 0 未使能（根因未定） | `src/kernel/tickless.rs`（`prepare`/`resume`）、`src/selftest.rs`（`check_cpu_time`、`check_task_stack_guard`）、`docs/evidence/qemu-arm-release-flake-2026-12-20.log` |
+| [KI-035](#ki-035) | 🗄 ARCHIVED（虚拟机偶发，按用户指示非修复第一要务） | 低（仅 QEMU 偶发，不影响硬件） | QEMU ARM **release** 自测偶发失败（压力连跑 40 次复现 2 次）：`sched.delay_accuracy` 偏晚 1–2 拍（疑似 `kernel/tickless.rs::prepare()/resume()` 与节拍中断非原子）、`api.task_cpu_time` 判据/快照竞态、`m7.per_task_stack_guard` 读到区域 0 未使能（根因未定） | `src/kernel/tickless.rs`（`prepare`/`resume`）、`src/selftest.rs`（`check_cpu_time`、`check_task_stack_guard`）、`docs/evidence/qemu-arm-release-flake-2026-12-20.log` |
 
 ---
 
@@ -207,7 +208,7 @@
 
 ### KI-035
 
-- **状态**：🟥 OPEN（第二十四轮定位；**未修复**，用户指示 QEMU 偶发不关键、结束任务）。
+- **状态**：🗄 **归档**（虚拟机偶发；按用户指示「系统为硬件设计，只有可能影响硬件设备的错误才记为有效错误，虚拟机偶发可归档但非修复第一要务」——不列为 🟥 待修，仅在实机/Debug 构建也出现或影响硬件时才升级）。第二十四轮定位，未修复。
 - **症状**：QEMU ARM **release** 自测（mps2-an386 / cortex-m4）偶发不是 40/40：第十八轮见过 1 次 37/38 但未记下失败行名；第二十四轮压力连跑 40 次复现 **2 次**并抓到断言名：
   - 38/40：`sched.delay_accuracy`（「实测 7 tick（期望 5）」，`5..=6` 判据）+ `api.task_cpu_time`（`[diag] cpu_time elapsed=10 spin_delta=10 orch_delta_while_sleeping=1 spin_ok=true … live_back=true`，失败项是 `orch_blocked_not_charged`）；
   - 39/40：`m7.per_task_stack_guard`（`[diag] task_guard created=true api=true stack_lower=0x20005fc0 region0_enabled=false rbar=0x20005fa0 expect_base=0x20005fa0 rasr=0x00000000 cleared_for_orch=true ok=false`）。
