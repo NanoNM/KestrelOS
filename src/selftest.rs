@@ -75,6 +75,11 @@
 //!     调度器继续运行其它任务（KI-024 第一切片）。
 //! 25. `api.task_create_with_param`：FreeRTOS 风格 `tasks::task_create(entry, name, stack_words, param, priority)`
 //!     自动分配槽位与静态栈、把 `param` 传给任务入口；`stack_words` 超容量被拒绝（两个 ISA 都跑）。
+//! 26. `api.set_self_priority_preempts`：运行时改优先级（K2）——把自己降到 1 后立刻被优先级 2 的助手抢占。
+//! 27. `api.delay_periodic_no_drift`：周期延时（K1）——4 tick × 5 轮不累积漂移。
+//! 28. `api.task_stats_snapshot`：运行时任务统计（K11 部分）——`tasks::task_stats/task_find` 快照。
+//! 29. `api.task_delete_reuse`：任务删除 + 槽位/栈池块复用（K5）——`tasks::task_delete_self()` 后内核代释放
+//!     它持有的互斥锁、TCB 退役；下一次 `task_create` 复用同一槽位与同一块栈且不泄漏。
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -280,6 +285,34 @@ extern "C" fn app_param_entry(param: *mut u8) -> ! {
         if PRIO_GO.take(Timeout::Forever).is_ok() {
             PRIO_HELPER_RAN.store(1, Ordering::Release);
         }
+    }
+}
+
+// ---- K5 任务删除与槽位/栈池复用用例（T29）资源 ----
+/// 自删除用例持有的内核互斥锁：任务删除时内核必须代它释放（owner 回到 None）。
+static DEL_LOCK: Mutex = Mutex::new();
+/// `DEL_LOCK` 是否确实被那个任务拿到过：1 = 拿到了，2 = 没拿到（用例无效），0 = 尚未尝试。
+static DEL_LOCK_TAKEN: AtomicU32 = AtomicU32::new(0);
+/// 存活对照任务（param=2）是否运行过。
+static DEL_SURVIVOR_SEEN: AtomicU32 = AtomicU32::new(0);
+/// 存活对照任务长期阻塞用（永远不给）。
+static DEL_PARK: Semaphore = Semaphore::new(0);
+
+/// K5 的两种任务共用入口，由 `param` 区分：
+///
+/// - `param == 1`：**自删除**任务——先拿住 `DEL_LOCK`（登记进内核锁表），把 `DEL_LOCK_TAKEN`
+///   置 1，然后 `tasks::task_delete_self()`：内核应代它释放 `DEL_LOCK` 并退役其 TCB；
+/// - `param == 2`：**存活对照**任务——置 `DEL_SURVIVOR_SEEN = 2` 后永久阻塞，用来证明
+///   删除后的槽位/栈块被新任务复用、且新任务真的能跑。
+extern "C" fn del_helper_entry(param: *mut u8) -> ! {
+    if param as usize == 1 {
+        let got = DEL_LOCK.try_lock();
+        DEL_LOCK_TAKEN.store(if got { 1 } else { 2 }, Ordering::Release);
+        crate::tasks::task_delete_self()
+    }
+    DEL_SURVIVOR_SEEN.store(param as u32, Ordering::Release);
+    loop {
+        let _ = DEL_PARK.take(Timeout::Forever);
     }
 }
 
@@ -824,6 +857,110 @@ fn check_task_stats(tally: &mut Tally) {
         );
     }
 
+}
+
+/// T29 的实现（独立栈帧）：任务删除 + 槽位/栈池块复用（K5）。
+///
+/// 场景（双 ISA 架构无关）：
+///
+/// 1. T25 创建的 `app_param`（阻塞在 `PRIO_GO` 上，已无用）没有删除接口可删，这里用一个
+///    **自删除**任务取代它的槽位：先记下它占的槽位下标与栈基址；
+/// 2. 创建 param=1 的助手任务 → 它拿住 `DEL_LOCK` 后调用 `tasks::task_delete_self()`：
+///    TCB 必须退役（`state=DORMANT`、`retired=true`、`tasks::live_task_count()` 下降），
+///    且内核代它释放 `DEL_LOCK`（`owner == None`）；栈池块被回收；
+/// 3. 创建 param=2 的存活对照任务：必须复用**同一个槽位**与**同一块栈**（地址相同），
+///    且真的能运行（置 `DEL_SURVIVOR_SEEN=2` 后阻塞）；
+/// 4. 对照任务驻留期间不能出现槽位/栈块泄漏：`pool_used_mask` 中只有 1 位被占。
+fn check_task_delete(tally: &mut Tally) {
+    // ---- 前置：注册锁进内核锁表（由首次成功获取自动登记），并校正基线 ----
+    DEL_LOCK_TAKEN.store(0, Ordering::Release);
+    DEL_SURVIVOR_SEEN.store(0, Ordering::Release);
+    let tracked0 = crate::kernel::sync::tracked_mutex_count();
+    let live0 = crate::tasks::live_task_count();
+    let used0 = crate::tasks::pool_used_mask();
+
+    // ---- 第一步：自删除任务 ----
+    let created = crate::tasks::task_create(del_helper_entry, "del_self", 1024, 1usize as *mut u8, 2);
+    let mut taken = false;
+    let mut exited = false;
+    let mut self_slot = usize::MAX;
+    for _ in 0..20 {
+        taken = DEL_LOCK_TAKEN.load(Ordering::Acquire) == 1;
+        if let Some(idx) = crate::tasks::task_find("del_self")
+            && let Some(st) = crate::tasks::task_stats(idx)
+            && st.state == "DORMANT"
+            && st.retired
+        {
+            exited = true;
+            self_slot = idx;
+            break;
+        }
+        sched::delay(1);
+    }
+    let lock_released = DEL_LOCK.owner().is_none();
+    let tracked1 = crate::kernel::sync::tracked_mutex_count();
+    let live_after_exit = crate::tasks::live_task_count();
+    let retired_stack = if self_slot != usize::MAX {
+        crate::tasks::task_stats(self_slot).map(|st| st.stack_lower).unwrap_or(0)
+    } else {
+        0
+    };
+
+    // ---- 第二步：新任务必须复用同一槽位与同一块栈 ----
+    let reused_create =
+        crate::tasks::task_create(del_helper_entry, "del_reuse", 1024, 2usize as *mut u8, 3);
+    let mut seen = 0u32;
+    for _ in 0..20 {
+        seen = DEL_SURVIVOR_SEEN.load(Ordering::Acquire);
+        if seen == 2 {
+            break;
+        }
+        sched::delay(1);
+    }
+    let reuse_slot = crate::tasks::task_find("del_reuse").unwrap_or(usize::MAX);
+    let reuse_stats = crate::tasks::task_stats(reuse_slot);
+    let slot_reused = reuse_slot == self_slot && self_slot != usize::MAX;
+    let stack_reused = reuse_stats.map(|st| st.stack_lower) == Some(retired_stack) && retired_stack != 0;
+
+    // ---- 第三步：驻留期间只有 1 块栈被占（无泄漏），在役任务数正确 ----
+    let used1 = crate::tasks::pool_used_mask().count_ones();
+    let live_now = crate::tasks::live_task_count();
+    // 基线 `used0` 是 T25 的 `app_param` 占用的块；删除的助手贡献 +1，复用后仍只多 1 块。
+    let no_leak = used1 == used0.count_ones() + 1;
+    let live_ok = live_after_exit == live0 && live_now == live0 + 1;
+
+    crate::kprintln!(
+        "  [diag] delete created={} lock_taken={} exited={} slot={} lock_released={} tracked={}->{} live={}->{} reuse_create={} reuse_slot={} slot_reused={} stack_reused={} pool_bits={} live_now={}",
+        created,
+        taken,
+        exited,
+        self_slot,
+        lock_released,
+        tracked0,
+        tracked1,
+        live0,
+        live_after_exit,
+        reused_create,
+        reuse_slot,
+        slot_reused,
+        stack_reused,
+        used1,
+        live_now
+    );
+    tally.check(
+        "api.task_delete_reuse",
+        created
+            && taken
+            && exited
+            && lock_released
+            && tracked1 == tracked0 + 1
+            && reused_create
+            && seen == 2
+            && slot_reused
+            && stack_reused
+            && no_leak
+            && live_ok,
+    );
 }
 
 /// 编排者（最高优先级）：顺序执行全部用例。
@@ -1587,6 +1724,10 @@ extern "C" fn orch_entry() -> ! {
     // 放在独立函数里执行：debug 构建下 orch_entry 的栈帧已经很大，把这一段的局部变量
     // 隔离到自己的帧里，避免主帧越界（K3 的栈哨兵检测就是这么发现过一次 4 KiB 溢出）。
     check_task_stats(&mut tally);
+
+    // ---------------- T29: 任务删除 + 槽位/栈池块复用（K5，`tasks::task_delete_self`）----------------
+    // 同样放进独立函数：这一段的局部变量与格式化打印开销不小。
+    check_task_delete(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

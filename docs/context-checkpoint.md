@@ -6,7 +6,30 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
-### 第十二轮（最新，2026-12-19）—— 内核补全 K4 部分（泛型栈）+ K11 部分（任务统计；自测 ARM 28 / RISC-V 26）
+### 第十三轮（最新，2026-12-19）—— 内核补全 K5：任务删除 + 槽位/栈池块复用（自测 ARM 29 / RISC-V 27）
+
+- 内核 `src/kernel/task.rs`：`Task.retired: AtomicBool` + `is_retired()/mark_retired()`；`Task.external_token: AtomicUsize`
+  （外部资源令牌，内核只保管不解释；门面记栈池块下标）+ `external_token()/set_external_token()/NO_TOKEN`；
+  `TaskTable::replace_at(index, Task)` / `TaskSlot::replace`——就地复用已退役 TCB（`installed` 不变、旧引用不悬垂；只在临界区内）。
+- `src/kernel/sched.rs`：`register(index, task)` 接受"追加（index == COUNT）"或"复用（index < COUNT 且槽位已退役）"；新就绪任务
+  优先级高于当前任务时立即抢占；新增 `vacant_slot() -> Option<usize>`（最低退役槽位，否则 COUNT；跳过 CURRENT）、
+  `live_task_count()`；`exit_current()` 现在在临界区内先 `sync::release_mutexes_owned_by(cur)` 再 `mark_dormant/clear_wait/mark_retired`。
+- `src/kernel/sync.rs`：`TRACKED: [AtomicUsize; 16]` 全局锁表（互斥锁首次成功获取时 `register_self` 自动登记）；`Mutex::handoff`
+  抽出；`release_mutexes_owned_by(owner) -> u32`（owner 匹配则移交/置空闲 + 重算继承）；`tracked_mutex_count()`。
+- `src/tasks.rs`：`POOL_USED` 栈池位图 + `pool_acquire/pool_release/pool_used_mask/reclaim_pool_blocks`（按退役 TCB 的外部令牌
+  惰性回收）；`task_create` 改为一次临界区内"回收→`vacant_slot`→取栈 `prepare`→`register`"；新增 `task_delete_self() -> !`、
+  `live_task_count()`；`TaskStats` 增 `stack_lower`、`retired`。
+- 新断言 `api.task_delete_reuse`（`check_task_delete`，独立栈帧）diag（ARM debug）：
+  `delete created=true lock_taken=true exited=true slot=17 lock_released=true tracked=8->9 live=17->17 reuse_create=true reuse_slot=17 slot_reused=true stack_reused=true pool_bits=2 live_now=18`；
+  RISC-V：`tracked=3->4`，其余行相同（slot 也是 17）。`slot=17` 正是被 T24 终止的 `unpriv_bad` 的槽位被回收再利用。
+- 实测：ARM debug/release **29/29**、英文 all checks passed；RISC-V debug/release **27/27**；负向 `recursive / unlock-not-owner /
+  mpu-guard / unpriv / stack-overflow` + RISC-V `mpu-guard / stack-overflow` 全 `OK: 负向测试通过`；0 warning；
+  F407 release 自测固件 `.bss 0x1d9c4`(121284 B) / `.data 0xa8` 链接通过；H743/F407 各 release 构建 0 warning。**实机未复测**（探针无响应）。
+- 未做：删除其它任务（`vTaskDelete(handle)`）→ 新登记 **KI-032**（被远程删除的 Blocked 任务在等待对象里的等待位没有回收路径）；
+  K4 剩余（`task_create` 按 `stack_words` 真实分配）；K11 剩余（每任务 CPU 时间）。下一步建议：K4 剩余（静态栈 arena 按尺寸切分）
+  或 K6 软件定时器 / K7 任务通知-事件组；K8 递归锁+超时；K9 FPU；K10 tickless；K12 按任务 MPU。
+
+### 第十二轮（2026-12-19）—— 内核补全 K4 部分（泛型栈）+ K11 部分（任务统计；自测 ARM 28 / RISC-V 26）
 
 - `TaskStack<const WORDS: usize = TASK_STACK_WORDS>` / `InitialStack<WORDS>` / `prepare() -> InitialStack<WORDS>` / `unsafe impl<const WORDS> Sync`；
   `runtime::spawn<const WORDS: usize>`。默认 `TaskStack` 仍是 1024 字（4 KiB）；自测 `ORCH_STACK: TaskStack<1536>`（6 KiB）。

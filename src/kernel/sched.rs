@@ -134,21 +134,67 @@ pub fn highest_ready_priority() -> Option<u8> {
 // 注册与启动
 // ---------------------------------------------------------------------------
 
-/// 把一个任务注册为就绪态。**必须从 0 开始连续注册**。
+/// 把一个任务注册为就绪态。
 ///
-/// 返回 `false` 表示越界、重复安装或下标不连续。注册期间屏蔽中断：SysTick
-/// 在此阶段已经运行，必须避免中断看到"位图已置位但状态还是 Dormant"的中间态。
+/// 允许两种安装方式（K5 起）：
+///
+/// 1. **追加**：`index == COUNT`（从 0 开始连续注册，启动阶段与首次 `task_create`）；
+/// 2. **复用**：`index < COUNT` 且该槽位的 TCB 已**退役**（`Task::is_retired`）——
+///    调用 [`TaskTable::replace_at`] 就地把新 TCB 写进旧槽位，`COUNT` 不变。
+///
+/// 返回 `false` 表示越界、留了空洞、试图覆盖在役任务，或追加时槽位已被占用。注册期间
+/// 屏蔽中断：SysTick 在此阶段已经运行，必须避免中断看到"位图已置位但状态还是 Dormant"
+/// 的中间态。新任务若比当前运行任务优先级更高，临界区退出时立即被抢占（`xTaskCreate`
+/// 的抢占语义）。
 pub fn register(index: usize, task: Task) -> bool {
     port::critical(|| {
-        debug_assert_eq!(index, COUNT.load(Ordering::Relaxed), "{}", crate::text::ASSERT_TASK_INDEX);
-        task.mark_ready();
-        // 先写状态、再置位图：任何看到位图置位的调度决策都能看到 Ready 状态。
-        if !TASKS.install_at(index, task) {
+        let count = COUNT.load(Ordering::Acquire);
+        if index > count {
             return false;
         }
-        COUNT.store(index + 1, Ordering::Release);
+        task.mark_ready();
+        if index == count {
+            // 先写状态、再置位图：任何看到位图置位的调度决策都能看到 Ready 状态。
+            if !TASKS.install_at(index, task) {
+                return false;
+            }
+            COUNT.store(index + 1, Ordering::Release);
+        } else {
+            // 槽位复用：replace_at 内部只接受已退役的 TCB（在役任务返回 false）。
+            if !TASKS.replace_at(index, task) {
+                return false;
+            }
+        }
         set_ready_bit(index);
+        // 新就绪任务优先级高于当前运行任务 ⇒ 立即抢占（与唤醒路径同一判据）。
+        if should_preempt() {
+            port::request_switch();
+        }
         true
+    })
+}
+
+/// 为新建任务挑一个槽位下标（K5）：优先复用**已退役**的槽位（下标最小者），否则
+/// 追加到 `COUNT`；任务表满（`COUNT == MAX_TASKS` 且无退役槽位）返回 `None`。
+///
+/// 跳过 `CURRENT`：正在 CPU 上执行的那个任务即使已标记退役，也要等它真正被换下
+/// （切换发生在下一个异常/陷阱边界）之后才能回收。本函数与随后的 [`register`] 都应在
+/// 同一个临界区内调用（`tasks::task_create` 就是这样做的），以免两个创建者选中同一槽位。
+pub fn vacant_slot() -> Option<usize> {
+    port::critical(|| {
+        let count = COUNT.load(Ordering::Acquire);
+        let cur = CURRENT.load(Ordering::Acquire);
+        let mut i = 0;
+        while i < count {
+            if i != cur
+                && let Some(t) = TASKS.get(i)
+                && t.is_retired()
+            {
+                return Some(i);
+            }
+            i += 1;
+        }
+        if count < MAX_TASKS { Some(count) } else { None }
     })
 }
 
@@ -555,21 +601,52 @@ pub fn is_unprivileged(index: usize) -> bool {
     TASKS.get(index).map(|t| t.unprivileged()).unwrap_or(false)
 }
 
-/// 当前任务主动退出（`SYS_EXIT` 的内核实现）。
+/// 当前任务永久退出（`SYS_EXIT` / 任务删除 / 违规任务终止的统一内核出口）。
 ///
-/// 置为 `Dormant` 并请求重新调度（`port::request_switch`）；**调用方必须正在异常
-/// 处理器中**（系统调用路径）：异常返回时挂起的那次切换会被尾链执行，把 CPU 交给
-/// 下一个就绪任务，本任务再也不会被选中。不在这里做锁/等待对象的清理 —— 那是
-/// "终止违规任务"（KI-024）的一部分，尚未实现；退出前调用者应已不持有任何对象。
+/// 动作（全部在一个临界区内原子完成）：
+///
+/// 1. **代释放持有的内核互斥锁**：`sync::release_mutexes_owned_by(cur)` 把当前任务
+///    名下的每把锁定向移交给有效优先级最高的等待者（无等待者则置空闲），并重算继承
+///    优先级（K5；此前只在系统调用门里对用户态锁做过，KI-024 的剩余部分）。
+/// 2. 置为 `Dormant` 并清除等待信息；
+/// 3. 标记 **退役**（[`Task::mark_retired`]）：调度器不再选中它，槽位可以由
+///    [`register`] 复用（K5）。
+///
+/// 随后 `port::request_switch()` 请求一次切换：在异常/陷阱边界上 CPU 被交给下一个
+/// 就绪任务，本任务再也不会被选中（它已不在就绪位图、也不是 `Running`）。切换请求是
+/// **惰性**的，本函数可能返回；调用者返回后不得再假定自己还在运行：应当立即进入不访问
+/// 共享状态的死循环（见 `tasks::task_delete_self`）。
 pub fn exit_current() {
     port::critical(|| {
         let cur = CURRENT.load(Ordering::Relaxed);
         if let Some(t) = TASKS.get(cur) {
+            // 先移交锁（此时本任务仍是这些锁的 owner 下标），再退役 TCB。
+            let _ = crate::kernel::sync::release_mutexes_owned_by(cur);
             t.mark_dormant();
             t.clear_wait();
+            t.mark_retired();
         }
     });
     port::request_switch();
+}
+
+/// 仍在役（未退役）的任务数（K5 诊断用）。与 [`task_count`] 的区别：后者是槽位
+/// 高水位（`COUNT`），任务删除后不会下降；本函数统计 `COUNT` 范围内未退役的 TCB。
+pub fn live_task_count() -> usize {
+    port::critical(|| {
+        let count = COUNT.load(Ordering::Acquire);
+        let mut live = 0;
+        let mut i = 0;
+        while i < count {
+            if let Some(t) = TASKS.get(i)
+                && !t.is_retired()
+            {
+                live += 1;
+            }
+            i += 1;
+        }
+        live
+    })
 }
 
 /// 把指定任务唤醒（置就绪）。仅对 `Blocked` 任务有效，返回是否真的唤醒。

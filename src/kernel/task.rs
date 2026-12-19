@@ -237,7 +237,21 @@ pub struct Task {
     app_param: AtomicUsize,
     /// 该任务被**换出**的次数（K11 运行时统计；只在 `sched::on_context_saved` 里自增）。
     switches_out: AtomicU32,
+    /// 该任务是否已经**退役**（K5 任务删除）。
+    ///
+    /// `true` 表示这个 TCB 还占着槽位，但它描述的任务已经终止：状态为 `Dormant`、不在
+    /// 就绪位图里、调度器永远不会再选中它。退役的槽位是"可回收"的：下一次任务创建可以
+    /// 用 [`TaskTable::replace_at`] 就地把新 TCB 写进这里（见 [`TaskSlot::replace`] 的
+    /// 内存序约定）。
+    retired: AtomicBool,
+    /// **外部资源令牌**：内核不理解它的含义，只保管与交出。门面层用它记录"这个任务占了
+    /// 哪一块静态栈池"（K5 栈池回收：任务退役后，下一次创建据此归还那一块）。
+    /// 默认 [`NO_TOKEN`]。
+    external_token: AtomicUsize,
 }
+
+/// 外部资源令牌的"无"值。
+pub const NO_TOKEN: usize = usize::MAX;
 
 impl Task {
     /// 创建一个处于 [`TaskState::Dormant`] 的任务。
@@ -289,6 +303,8 @@ impl Task {
             app_entry: AtomicUsize::new(0),
             app_param: AtomicUsize::new(0),
             switches_out: AtomicU32::new(0),
+            retired: AtomicBool::new(false),
+            external_token: AtomicUsize::new(NO_TOKEN),
         }
     }
 
@@ -411,6 +427,32 @@ impl Task {
     #[inline]
     pub fn bump_switches_out(&self) {
         self.switches_out.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 该任务是否已退役（已删除、等待槽位被复用）。
+    #[inline]
+    pub fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
+    }
+
+    /// 标记退役。**只应由调度器在临界区内、任务已经不会再被调度时调用**（K5：任务
+    /// 删除 / 退出）。退役是单向的：同一个 TCB 不会被"复活"，复用的是它占的槽位——
+    /// 由 `TaskTable::replace_at` 写入一张全新的 TCB。
+    #[inline]
+    pub fn mark_retired(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    /// 读外部资源令牌（见 [`Task::external_token`]）。
+    #[inline]
+    pub fn external_token(&self) -> usize {
+        self.external_token.load(Ordering::Relaxed)
+    }
+
+    /// 写外部资源令牌；[`NO_TOKEN`] 表示没有。
+    #[inline]
+    pub fn set_external_token(&self, token: usize) {
+        self.external_token.store(token, Ordering::Release);
     }
 
     /// 栈的历史峰值使用量（字，不含栈底哨兵字）。实现：从栈底第二个字向上做 **volatile 读**，
@@ -614,6 +656,34 @@ impl TaskSlot {
         // SAFETY: `installed != 0` 意味着 `Some(..)` 已写入且之后不再修改。
         unsafe { (*self.inner.get()).as_ref() }
     }
+
+    /// 就地替换一张**已退役**的 TCB（K5 槽位复用）。成功返回 `true`。
+    ///
+    /// # 内存序与别名约定（为什么可以"写回去"）
+    ///
+    /// - 只有 `old.is_retired()` 的槽位可被替换：退役任务状态为 `Dormant`、不在就绪
+    ///   位图里，调度器（包括节拍中断）不会碰它；替换方必须处于
+    ///   [`crate::kernel::port::critical`] 临界区内（由 [`crate::kernel::sched::attach`]
+    ///   保证），此刻单核上没有任何并发读者。
+    /// - `installed` 标志保持 1 不变：槽位的内存地址与 `Option<Task>` 的存储位置都不变，
+    ///   因此**旧引用不会悬垂**——它指向的仍是这块内存，只是内容换成了新任务的 TCB。
+    ///   调用方不得保留"旧任务的 TCB 内容"这类快照语义（需要快照请用
+    ///   `tasks::task_stats`）；任何持有旧 `&'static Task` 的代码在复用后读到的都是新任务。
+    fn replace(&'static self, task: Task) -> bool {
+        if self.installed.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        // SAFETY: 见函数文档。调用者在临界区内，且目标 TCB 已退役（无可观察的并发读者）。
+        unsafe {
+            let slot = &mut *self.inner.get();
+            let recyclable = matches!(slot.as_ref(), Some(old) if old.is_retired());
+            if !recyclable {
+                return false;
+            }
+            *slot = Some(task);
+            true
+        }
+    }
 }
 
 /// 一张静态任务表：N 个槽位，按安装顺序编号 `0..N`。
@@ -646,5 +716,16 @@ impl<const N: usize> TaskTable<N> {
     /// 读取第 `index` 个槽。空槽或越界返回 `None`。
     pub fn get(&'static self, index: usize) -> Option<&'static Task> {
         self.slots.get(index).and_then(|slot| slot.get())
+    }
+
+    /// 在 `index` 处就地写入新任务，前提是该槽位原先的 TCB 已退役（K5 槽位复用）。
+    ///
+    /// 调用者必须保证位于临界区内（见 [`TaskSlot::replace`]）。空槽、在役槽、越界都
+    /// 返回 `false` 且不改动任何内容。
+    pub fn replace_at(&'static self, index: usize, task: Task) -> bool {
+        match self.slots.get(index) {
+            Some(slot) => slot.replace(task),
+            None => false,
+        }
     }
 }

@@ -56,9 +56,43 @@
   需要一个按字节切分的静态栈 arena 或多种尺寸的池槽（把 `TaskStack<WORDS>` 用到 `tasks` 池上）。
 - 断言（本轮新增 `api.task_stats_snapshot`）：当前任务 `stack_capacity_words == 1536` 且 `used < capacity`、`guard=true`。
 
-### K5 — 任务删除与槽位/栈池复用（`vTaskDelete` 对应物）⬜
-- `tasks::task_delete_self() -> !`（清理内核对象/持有的锁、TCB 置 Dormant、归还栈槽与槽位）。
-- 断言：创建→退出→再创建复用同一槽位/栈块不泄漏；删除时仍持有的互斥锁被内核代释放（参考非特权任务终止路径）。
+### K5 — 任务删除与槽位/栈池复用（`vTaskDelete` 对应物）✅（自删除；删除其它任务见下）
+
+- **内核**（`src/kernel/task.rs`）：`Task.retired: AtomicBool` + `Task::is_retired()/mark_retired()`；
+  `Task.external_token: AtomicUsize`（外部资源令牌，内核只保管不解释；门面用来记"这个任务占了哪块栈池"）；
+  `TaskTable::replace_at(index, Task)` / `TaskSlot::replace`——**就地**把新 TCB 写进已退役槽位
+  （`installed` 标志与存储位置不变，旧引用不悬垂；只在临界区内、目标已退役时允许）。
+- **调度器**（`src/kernel/sched.rs`）：`register(index, task)` 现在接受两种安装——`index == COUNT` 追加，
+  或 `index < COUNT` 且该槽位 TCB 已退役（就地复用，`COUNT` 不变）；新就绪任务优先级高于当前任务时
+  立即抢占。新增 `vacant_slot() -> Option<usize>`（最低退役槽位，否则 `COUNT`；跳过 `CURRENT`）、
+  `live_task_count()`。`exit_current()`（`SYS_EXIT` / 违规非特权任务终止 / `task_delete_self` 的统一出口）
+  现在还会：① 调用 `sync::release_mutexes_owned_by(cur)` 代释放持有的内核互斥锁；② 标记退役。
+- **同步**（`src/kernel/sync.rs`）：互斥锁首次成功获取时自动登记进全局表 `TRACKED`（16 个槽位）；
+  `release_mutexes_owned_by(owner) -> u32` 对每把登记过且 `owner == 该任务` 的锁执行与正常解锁
+  相同的移交协议（有等待者 → 定向移交给有效优先级最高者并唤醒；无等待者 → 置空闲），随后重算
+  优先级继承（撤回死者的提升）。`Mutex::unlock` 的移交体抽出为 `Mutex::handoff`。诊断
+  `sync::tracked_mutex_count()`。
+- **门面**（`src/tasks.rs`）：`tasks::task_delete_self() -> !`；栈池改为**可回收**：
+  `POOL_USED` 位图（`pool_used_mask()`、`tasks::live_task_count()`）；`task_create` 在一次临界区内完成
+  "回收退役任务的栈块（按 TCB 上的外部令牌归还，归还后清令牌保证只还一次）→ `vacant_slot()` 选槽位
+  （优先复用退役槽位）→ 取空闲栈块并 `prepare` → `register`"；任何失败路径不泄漏栈块。
+  `TaskStats` 增加 `stack_lower`（验证栈块复用）与 `retired` 字段。
+- **断言 `api.task_delete_reuse`（双 ISA）**（`check_task_delete`，独立栈帧）：创建 param=1 助手 →
+  它 `try_lock(DEL_LOCK)` 后 `task_delete_self()` → 轮询到 `state=DORMANT && retired=true` →
+  校验 `DEL_LOCK.owner()==None`（内核代释放）、`sync::tracked_mutex_count()` +1、
+  `live_task_count()` 回到基线；再创建 param=2 存活任务 → 必须落在**同一槽位下标**、`stack_lower`
+  **同一地址**、且真的运行（`DEL_SURVIVOR_SEEN==2`）；`pool_used_mask().count_ones()` 只比基线多 1
+  （无泄漏）。实测 diag（ARM debug）：
+  `delete created=true lock_taken=true exited=true slot=17 lock_released=true tracked=8->9 live=17->17 reuse_create=true reuse_slot=17 slot_reused=true stack_reused=true pool_bits=2 live_now=18`；
+  RISC-V：`... tracked=3->4 ...`（其余相同）。ARM **29/29**、RISC-V **27/27**。
+- **顺带的语义增强**：`m7.fault_terminates_unprivileged_task` 终止的 `unpriv_bad`（槽位 17）现在也被标记退役，
+  因此上面的 `slot=17` 正是它的槽位被回收再利用的现场证据；在役任务数 `live=17→17→18` 自洽（创建助手 +1、自删除 −1、再创建 +1）。
+- ⬜ **未做（如实边界）**：只提供 `vTaskDelete(NULL)`（删除自己）。`vTaskDelete(handle)`（删除其它任务）
+  未提供：被远程删除的任务若处于 `Blocked`，它在信号量/队列/互斥锁等待位图里的位没有统一回收路径
+  （槽位复用后残留的等待位可能误唤醒新任务）——需要先给等待对象加"按任务下标清除等待位"的接口，见 KI-032。
+- 另：任务代码里局部变量的 `Drop` 不会运行（`-> !`），需要释放的资源请用内核对象。
+
+
 
 ### K6 — 软件定时器（守护定时器任务 + `Timer` API）⬜
 - `Timer::new(period, oneshot/reload)`、`start/stop/reset`；守护任务由 tick 驱动到期唤醒；回调在守护任务上下文执行。
@@ -102,6 +136,7 @@
 
 | 日期 | 项 | 结果 / 证据 |
 | --- | --- | --- |
+| 2026-12-19 | K5 | **任务删除 + 槽位/栈池块复用**。内核：`Task.retired`/`mark_retired`/`is_retired`、`Task.external_token`、`TaskTable::replace_at`（就地复用已退役 TCB）；`sched::register` 支持复用安装并在新任务更高优先级时立即抢占、`vacant_slot()`、`live_task_count()`、`exit_current()` 代释放内核互斥锁并标记退役；`sync` 全局锁表（首次获取自动登记，16 槽）+ `release_mutexes_owned_by(owner)`（定向移交/置空闲 + 重算继承）。门面：`tasks::task_delete_self()`、栈池位图 `POOL_USED`/`pool_used_mask()`、`live_task_count()`、`TaskStats.stack_lower/retired`，`task_create` 在一次临界区内"回收→选槽→取栈→注册"。新断言 `api.task_delete_reuse` → 自测数 ARM **29** / RISC-V **27**。实测：ARM debug/release 29/29、英文 all checks passed；RISC-V debug/release 27/27；负向 `recursive/unlock-not-owner/mpu-guard/unpriv/stack-overflow`（+RISC-V mpu-guard/stack-overflow）全过；0 warning；F407 release 自测固件 `.bss 0x1d9c4`、`.data 0xa8`（链接通过，实机未复测）；H743/F407 各构建 0 warning。未做：删除其它任务（KI-032）。 |
 | 2026-12-19 | 计划建立 | 定义 K1–K12 与"100%"判据。 |
 | 2026-12-19 | K4（部分）+ K11（部分） | `TaskStack<WORDS = 1024>`/`InitialStack<WORDS>` 参数化 + `runtime::spawn<WORDS>`；自测 orch 栈改为 `TaskStack<1536>`（debug 峰值 1116 字，原先会踩穿 4 KiB 栈底并被 K3 抓住）。内核上收 `STACK_PATTERN_WORD`；新 API `tasks::task_stats/task_find/TaskStats` + `Task::switches_out/stack_high_water_words/stack_capacity_words`。新断言 `api.task_stats_snapshot`。自测数 ARM **28** / RISC-V **26**：ARM debug/release 28/28、英文通过；RISC-V debug/release 26/26；负向 5 条（双 ISA）+ RISC-V mpu-guard 全过；F407 release 自测固件链接通过（0 warning）。实机未复测（探针无响应）。 |
 | 2026-12-19 | K3 | 栈底哨兵常量上收内核（`STACK_GUARD_WORD`）+ `Task::stack_guard_intact()` + `on_context_saved` 换出检查 → `fail_fast(ASSERT_STACK_OVERFLOW)`；新增负向用例 `--neg stack-overflow`（ARM debug 与 RISC-V QEMU 均 `OK: 负向测试通过`）；自测 27/27、25/25 与其余负向全部不回归。实机（F407）未复测（探针仍无响应）。 |

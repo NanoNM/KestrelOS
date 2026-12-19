@@ -295,6 +295,7 @@ impl Mutex {
             let owner = self.owner.load(Ordering::Relaxed);
             if owner == NO_TASK {
                 self.owner.store(me, Ordering::Release);
+                self.register_self();
                 return true;
             }
             if owner == me {
@@ -324,6 +325,7 @@ impl Mutex {
                 let owner = self.owner.load(Ordering::Relaxed);
                 if owner == NO_TASK {
                     self.owner.store(me, Ordering::Release);
+                    self.register_self();
                     return Some(());
                 }
                 if owner == me {
@@ -374,6 +376,7 @@ impl Mutex {
             let owner = self.owner.load(Ordering::Relaxed);
             if owner == NO_TASK {
                 self.owner.store(me, Ordering::Release);
+                self.register_self();
                 return;
             }
             if owner == me {
@@ -399,21 +402,62 @@ impl Mutex {
                 // 非持有者解锁若被忽略，锁会永远保持被占用（静默死锁）。快速失败。
                 crate::fail_fast(crate::text::ASSERT_MUTEX_UNLOCK_NOT_OWNER);
             }
-            let mask = self.waiters.load(Ordering::Relaxed);
-            if mask != 0
-                && let Some(index) = sched::select_highest_waiter(mask)
-            {
-                // 定向移交：先写 owner，再清等待位，再唤醒。顺序保证被唤醒者一定看到
-                // "自己已经是 owner"，不会重新阻塞。
-                self.owner.store(index, Ordering::Release);
-                self.waiters.fetch_and(!(1u32 << index), Ordering::AcqRel);
-                let _ = sched::wake(index);
-            } else {
-                self.owner.store(NO_TASK, Ordering::Release);
-            }
-            // 撤回本任务因继承获得的提升；链式等待靠不动点迭代处理。
-            sched::recompute_effective_priorities();
+            self.handoff();
         });
+    }
+
+    /// 把锁从当前记录的所有者手里交出去：有等待者则**定向移交**给有效优先级最高者
+    /// （先写 `owner`、再清等待位、再唤醒，顺序保证被唤醒者一定看到"自己已是 owner"），
+    /// 否则置为空闲；最后重算继承优先级（撤回原持有者的提升，链式等待靠不动点迭代）。
+    ///
+    /// 调用者必须已确认锁确实由某个任务持有，并处于临界区内。
+    fn handoff(&self) {
+        let mask = self.waiters.load(Ordering::Relaxed);
+        if mask != 0
+            && let Some(index) = sched::select_highest_waiter(mask)
+        {
+            self.owner.store(index, Ordering::Release);
+            self.waiters.fetch_and(!(1u32 << index), Ordering::AcqRel);
+            let _ = sched::wake(index);
+        } else {
+            self.owner.store(NO_TASK, Ordering::Release);
+        }
+        sched::recompute_effective_priorities();
+    }
+
+    /// 把本锁登记进全局表（K5：任务被删除时内核据此代释放它持有的锁）。
+    ///
+    /// 只在锁**成功获取**的那条路径上调用；幂等（表中已有本地址则直接返回）。表满时
+    /// 不登记 —— 该锁在持有者被删除时不会被代释放（当前内核与自测里的静态互斥锁数量
+    /// 远小于 [`TRACKED_MUTEXES`]，并把是否登记的可观测性留给诊断函数
+    /// [`tracked_mutex_count`]）。
+    fn register_self(&self) {
+        let me = self as *const Self as usize;
+        let mut i = 0;
+        while i < TRACKED_MUTEXES {
+            let cur = TRACKED[i].load(Ordering::Acquire);
+            if cur == me {
+                return;
+            }
+            if cur == 0 {
+                // 获取路径都在临界区内，单核下 CAS 不会失败；仍用 CAS 保持形式上的幂等。
+                let _ = TRACKED[i].compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire);
+                return;
+            }
+            i += 1;
+        }
+    }
+
+    /// 内核代任务 `owner` 释放本锁（K5）：仅当 `owner` 确实持有本锁时按正常解锁协议
+    /// 移交/置空并返回 `true`；否则不动它并返回 `false`。
+    fn release_owned_by(&self, owner: usize) -> bool {
+        port::critical(|| {
+            if self.owner.load(Ordering::Relaxed) != owner {
+                return false;
+            }
+            self.handoff();
+            true
+        })
     }
 }
 
@@ -421,4 +465,54 @@ impl Default for Mutex {
     fn default() -> Self {
         Self::new()
     }
+}
+
+// ---------------------------------------------------------------------------
+// K5：互斥锁登记表 —— 任务被删除时内核代它释放仍持有的锁
+// ---------------------------------------------------------------------------
+
+/// 能参与"任务删除时自动释放"的内核互斥锁上限（静态表、无堆）。
+pub const TRACKED_MUTEXES: usize = 16;
+
+/// 已登记互斥锁的地址表（0 = 空位）。只有 [`Mutex::register_self`] 写入。
+static TRACKED: [AtomicUsize; TRACKED_MUTEXES] = [const { AtomicUsize::new(0) }; TRACKED_MUTEXES];
+
+/// 已登记进全局表的互斥锁个数（诊断/自测用）。
+pub fn tracked_mutex_count() -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i < TRACKED_MUTEXES {
+        if TRACKED[i].load(Ordering::Acquire) != 0 {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+}
+
+/// 内核代替任务 `owner` 释放它持有的全部**已登记**内核互斥锁（K5 任务删除/退出路径）。
+///
+/// 对每把登记过的锁：若其 `owner` 字段等于 `owner`，按与正常解锁相同的协议处理——
+/// 有等待者则定向移交给有效优先级最高者并唤醒（等待者不会因为持有者被删除而永久阻塞），
+/// 无等待者则置为空闲；随后重算继承优先级，把已死任务曾携带的优先级提升撤回。
+///
+/// 返回实际释放的锁数。未登记过的锁（[`Mutex::register_self`] 表满或从未被获取过）
+/// 不在此列。调用方必须正处于该任务的上下文（或该任务已不会再运行），因为移交唤醒
+/// 依赖 `sched` 的当前状态一致。
+pub fn release_mutexes_owned_by(owner: usize) -> u32 {
+    let mut released = 0u32;
+    let mut i = 0;
+    while i < TRACKED_MUTEXES {
+        let ptr = TRACKED[i].load(Ordering::Acquire);
+        if ptr != 0 {
+            // SAFETY: 表中地址只由 `Mutex::register_self` 从 `&self` 取得，而参与登记的
+            // 互斥锁都是 `static`（活到程序结束），所以该地址始终指向一个有效的 `Mutex`。
+            let m = unsafe { &*(ptr as *const Mutex) };
+            if m.release_owned_by(owner) {
+                released += 1;
+            }
+        }
+        i += 1;
+    }
+    released
 }

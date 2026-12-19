@@ -29,7 +29,7 @@
 | 编号 | 状态 | 严重度 | 一句话 | goto 锚点 |
 | --- | --- | --- | --- | --- |
 | [KI-001](#ki-001) | 🟥 OPEN（ARM 已落"非特权任务 + SVC 门"） | 高（安全） | ARM 已有**非特权任务 + 最小 SVC 系统调用**并自证 `CONTROL.nPRIV=1`；仍无按任务的动态 MPU 区域、无指针类 syscall 校验、无用户态同步/IPC、捕获后停机（KI-024）、RISC-V 无 U 模式 | `src/kernel/syscall.rs`、`src/arch/armv7m/task.rs`（`SVCall`）、`src/arch/armv7m/switch.rs`（`apply_thread_privilege`）、`src/selftest.rs`（`unpriv_entry`） |
-| [KI-030](#ki-030) | 🟥 OPEN | 中（应用层边界） | `tasks::task_create` 的"FreeRTOS 风格"API 有硬边界：静态栈池 6 块、无任务删除/复用、无堆/动态加载、无软件定时器/事件组、无 C ABI 兼容层 | `src/tasks.rs`、`docs/app-writing-guide.md` |
+| [KI-030](#ki-030) | 🟥 OPEN（K5 已缩小边界） | 中（应用层边界） | `tasks::task_create` 的"FreeRTOS 风格"API 有硬边界：静态栈池 6 块且大小固定（`stack_words` 只校验不分配）、任务删除仅支持**自删除**（`task_delete_self`，槽位/栈块已可复用）、无堆/动态加载、无软件定时器/事件组、无 C ABI 兼容层 | `src/tasks.rs`、`docs/app-writing-guide.md` |
 | [KI-002](#ki-002) | 🟥 OPEN | 高（可用性） | 互斥锁无超时、不可递归、无死锁检测；优先级继承只治反转不防死锁 | `src/kernel/sync.rs:289`（`Mutex::lock`） |
 | [KI-004](#ki-004) | 🟥 OPEN | 中 | 优先级继承只沿"互斥锁等待链"传播，不覆盖信号量/队列/IPC 等待 | `src/kernel/sched.rs:388`（`recompute_effective_priorities`） |
 | [KI-006](#ki-006) | 🟥 OPEN | 中 | 内核不变式基本靠 `debug_assert!`，release 下其余 15 处断言仍全部消失（3 处调用方违约已改为始终生效） | `grep -rn debug_assert src/kernel` |
@@ -44,7 +44,7 @@
 | [KI-014](#ki-014) | 🟥 OPEN | 低 | 无看门狗 / 故障恢复：panic 或不变量违反即整机停机 | `src/lib.rs:97`（`panic_handler`）、`src/console.rs:130`（`halt`） |
 | [KI-015](#ki-015) | 🟥 OPEN | 低 | 节拍仅 200 Hz（5 ms），超时精度为 tick 量化 `n..=n+1` | `src/platform/qemu_mps2_an386.rs:115`、`src/platform/qemu_virt_riscv32.rs:97` |
 | [KI-016](#ki-016) | 🟨 MITIGATED（仅 ARM 最小切片） | 低→中 | 栈护栏能力已实现（`arm_no_access_guard`，32 B 无访问区），但默认固件没有给任何任务安装，只有负向测试显式使用 | `src/arch/armv7m/mpu.rs`（`arm_no_access_guard`）、`src/arch/armv7m/task.rs:61` |
-| [KI-024](#ki-024) | 🟥 OPEN（非特权任务切片已落） | 中（可用性） | **非特权任务**违规/退出时：终止该任务、**释放其持有的用户态互斥锁**、调度器继续（ARM，24 条自测）；**特权/内核代码**故障仍整机停机；只接管 MemManage | `src/arch/armv7m/mpu.rs`（`MemoryManagement`）、`src/kernel/syscall.rs`（`release_user_mutexes_for_current`） |
+| [KI-024](#ki-024) | 🟥 OPEN（非特权任务切片已落；K5 补上内核锁代释放） | 中（可用性） | **非特权任务**违规/退出时：终止该任务、**释放其持有的用户态互斥锁**、调度器继续（ARM，自测通过）；K5 起 `exit_current` 还代释放该任务持有的**已登记内核互斥锁**并把 TCB 标记退役（槽位可复用）；**特权/内核代码**故障仍整机停机；只接管 MemManage | `src/arch/armv7m/mpu.rs`（`MemoryManagement`）、`src/kernel/syscall.rs`（`release_user_mutexes_for_current`） |
 
 ---
 
@@ -192,15 +192,36 @@
 - **已提供**：FreeRTOS 风格的 `task_create(entry,name,stack_words,param,priority)` + `delay_ms/delay_ticks/
   ms_to_ticks/task_yield/ticks/tick_hz/start_scheduler`；任务函数 `extern "C" fn(*mut u8) -> !`；`start_scheduler`
   自动补 idle；`./run.sh --app` 一条命令跑应用固件（ARM 与 RISC-V 同一份应用代码，均已实测输出）。
+- **K5 起已提供**：`tasks::task_delete_self()`（`vTaskDelete(NULL)` 对应物）——内核代释放它仍持有的已登记内核互斥锁
+  （定向移交给等待者），TCB 置 Dormant 并退役；它占的栈池块与槽位在下一次 `task_create` 时被复用（不泄漏）。
+  断言 `api.task_delete_reuse`（双 ISA）。仍不能删除**其它**任务（见 KI-032）。
 - **未做（决定 OPEN）**：
   1. 静态栈池 6 块、每块固定 1024 字；`stack_words` 只校验不分配 → 想要更小/更大的栈做不到；
-  2. 无任务删除/复用（无 `vTaskDelete`），`Dormant` 仍占槽位；
+  2. 只能删除自己；`vTaskDelete(handle)` 未提供（KI-032）；
   3. 无堆、无 ELF 加载器、无动态加载；改应用要重新编译；
   4. 无 FreeRTOS 的软件定时器/任务通知/事件组/队列集；无 C 头文件级 ABI 兼容层（是 Rust 门面）；
   5. 应用任务默认特权级；非特权应用任务还没有通用创建 API（只有 `selftest` 的手工建模）；
   6. `MAX_TASKS = 19`，应用任务实际上限受栈池与就绪位图共同约束。
 - **缓解**：`docs/app-writing-guide.md` 已把边界、对照表与常见错误写清；示例应用与断言 `api.task_create_with_param`
   （两 ISA 都跑）保证 API 基本语义不回归。
+
+### KI-032
+- **状态**：🟥 **未实现（OPEN，功能缺口）** ｜ 严重度：中（内核机制完整性） ｜ 登记：2026-12-19 第十三轮（K5）
+- **goto**：`src/tasks.rs`（`task_delete_self`；无 `task_delete(index)`）、`src/kernel/sched.rs`（`exit_current` / `vacant_slot`）、
+  `src/kernel/ipc.rs`（`Queue::send_waiters/recv_waiters`）、`src/kernel/sync.rs`（`Semaphore.waiters` / `Mutex.waiters`）
+- **问题**：K5 只实现了 `vTaskDelete(NULL)`（任务删除自己）。`vTaskDelete(handle)`（删除其它任务）没有提供。
+  被远程删除的任务可能处于 `Blocked`：它在信号量/队列/互斥锁的等待位图里已经置了自己的位。若此时把它的
+  TCB 置 Dormant 并退役槽位，这些等待位没有统一回收路径；槽位被新任务复用后，残留的等待位可能让
+  `wake_highest_waiter(mask)` 在**新任务**正阻塞在别处时把它误唤醒（`select_highest_waiter` 只检查
+  `state == Blocked`，不检查"它是否正等在这个对象上"）。因此本轮**没有**暴露 `task_delete(index)`，
+  而不是提供一个带隐患的版本。
+- **为什么自删除安全**：调用者正在 CPU 上运行（`Running`），不可能同时是任何对象的等待者，所以不存在需清理的
+  等待位；`exit_current` 在临界区内一次完成"释放锁 → Dormant → retired"。
+- **修复方向**：给等待对象加"按任务下标清除等待位"的接口（`Queue::forget_waiter(index)` 清两个位图；
+  `Semaphore::forget_waiter` / `Mutex::forget_waiter`），在 `sched` 的"删除其它任务"路径里按 TCB 的
+  `wait_kind` + `wait_obj` 分派（此时才需要把 `wait_obj` 从"仅诊断"提升为可信的类型化引用）；
+  并限定不能删除 `CURRENT` 与 idle。完成后补断言：删除一个 Blocked 在信号量上的任务 → 信号量 `give`
+  不再唤醒它、其槽位可复用、继承优先级被撤回。
 
 ### KI-031
 - **状态**：🟥 **未修复（OPEN）** ｜ 严重度：高（实机自测证据） ｜ 登记：2026-12-19 第五轮（STM32H743 实机端口）
@@ -611,3 +632,4 @@
 | 2026-12-19 | 第十轮（内核补全 K1/K2） | 建立 **`docs/kernel-completion-plan.md`**（K1–K12 + "100%"判据）。实现 **K1 周期延时**：`tasks::delay_until(deadline)`、`tasks::delay_periodic(last, period) -> next`（`vTaskDelayUntil` 语义，固定周期不漂移）。实现 **K2 运行时改优先级**：`Task.priority` 改为 `AtomicU8` + `Task::set_priority`；`sched::set_priority(index, prio)`（临界区内改基础优先级→`recompute_effective_priorities()`→`should_preempt()` 则 `request_switch()`）；`tasks::set_self_priority(prio)`。新增两条双 ISA 断言：`api.set_self_priority_preempts`（diag `armed=true lowered=true preempted=true restored=true prio_ok=true`）、`api.delay_periodic_no_drift`（`rounds=5 period=4 total=20 expected=20 last_err=0`）→ 自测数 ARM **27**、RISC-V **25**。实测 QEMU：ARM debug/release 27/27、英文 all checks passed；RISC-V debug/release 25/25；warning 0。**F407 实机复测未完成**：`probe-rs reset/download` 报 `Target device did not respond`（板子/探针当时无响应）；H743 未测。README、hw.sh、architecture、roadmap、app-writing-guide、port-log 的数字与说明已同步。 |
 | 2026-12-19 | 第十一轮（内核补全 K3） | **运行时栈溢出检测**：`kernel::task::STACK_GUARD_WORD`（两架构端口 `TaskStack::prepare` 引用）+ `Task::stack_guard_intact()`；`sched::on_context_saved` 在换出任务时检查栈底哨兵，被破坏 → `fail_fast(ASSERT_STACK_OVERFLOW)`（新增中英文文案）。新增负向用例 `./run.sh --neg stack-overflow`（Cargo feature `neg-stack-overflow`，双 ISA；任务改写自身栈底哨兵后 `yield_now()` → 必须 `FAIL-FAST: 任务栈溢出：…`；检测失效则打印 `NEG_NOT_DETECTED` 退出码 3）。实测：ARM debug `OK: 负向测试通过`；RISC-V `OK: 负向测试通过`；`./run.sh --check --selftest` 27/27、release 27/27、英文 all checks passed、RISC-V 25/25（debug/release）、其余负向 `recursive/unlock-not-owner/mpu-guard/unpriv` 全过；0 warning。F407 实机仍未复测（`probe-rs` 无响应）。 |
 | 2026-12-19 | 第十二轮（内核补全 K4 部分 / K11 部分） | **栈参数化**：`TaskStack<const WORDS: usize = TASK_STACK_WORDS>`、`InitialStack<WORDS>`、`runtime::spawn<WORDS>`（两架构端口；`Sync`/`Default`/`prepare` 同步泛型化）；自测 `ORCH_STACK: TaskStack<1536>`（6 KiB）——原因：K11 的栈水位 API 量到 debug 下 orch 峰值 **1116 字 > 1024**（K3 的哨兵检查此前抓到的一次真实溢出），加到 1536 字后 `stack=1116/1536 guard=true`；F407 release 自测固件链接通过。**可观测性**：`STACK_PATTERN_WORD` 上收内核、`Task::switches_out/bump_switches_out/stack_high_water_words/stack_capacity_words`、`sched::on_context_saved` 记换出次数；门面 `tasks::TaskStats`、`tasks::task_stats(index)`、`tasks::task_find(name)`。新断言 `api.task_stats_snapshot` → 自测数 ARM **28** / RISC-V **26**。实测：ARM debug/release 28/28、英文 all checks passed；RISC-V debug/release 26/26；负向 `recursive/unlock-not-owner/mpu-guard/unpriv/stack-overflow`（+RISC-V mpu-guard）全过；0 warning。F407 实机仍未复测（探针无响应）。 |
+| 2026-12-19 | 第十三轮（内核补全 K5） | **任务删除 + 槽位/栈池块复用**：内核 `Task.retired`/`external_token`、`TaskTable::replace_at`（就地复用已退役 TCB）；`sched::register` 支持复用安装并在新任务更高优先级时立即抢占、`vacant_slot()`、`live_task_count()`、`exit_current()` 代释放内核互斥锁并标记退役；`sync` 全局锁表（首次获取自动登记，16 槽）+ `release_mutexes_owned_by(owner)`（定向移交/置空闲 + 重算继承）；门面 `tasks::task_delete_self()`、栈池位图 `POOL_USED`/`pool_used_mask()`/`live_task_count()`、`TaskStats.stack_lower/retired`。新断言 `api.task_delete_reuse` → 自测 ARM **29/29**、RISC-V **27/27**（debug/release/英文）；负向 6 条全过；0 warning；F407 release 自测固件 `.bss 0x1d9c4` 链接通过（实机未复测，探针无响应）。登记 **KI-032**（删除其它任务未实现）；KI-030 / KI-024 相应缩小边界。 |

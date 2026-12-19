@@ -82,6 +82,7 @@ RISC-V 同一份代码同样运行（`架构：RISC-V RV32IMAC / QEMU virt (M-mo
 | `taskYIELD()` | `task_yield()` | 同优先级轮转 |
 | `xTaskGetTickCount()` | `ticks()` | 累计节拍 |
 | `vTaskStartScheduler()` | `start_scheduler()` | 自动补一个 idle 任务（优先级 0）后启动，永不返回 |
+| `vTaskDelete(NULL)` | `task_delete_self()` | 删除自己，永不返回（K5）：内核代释放仍持有的（已登记的）互斥锁，槽位与栈块在下一次 `task_create` 时复用 |
 | `configTICK_RATE_HZ` | `tick_hz()` | 当前 200 Hz（QEMU 限制，见 KI-015） |
 | — | `task_count()` / `current_state_tag()` / `current_is_running()` | 诊断用 |
 
@@ -205,7 +206,7 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
 | 延时用 `delay_ms / delay_ticks`，让出用 `task_yield` | 不要忙等 `ticks()`，那会占满 CPU；节拍频率 `tick_hz()`（QEMU 200 Hz → 5 ms 量化；H743 1000 Hz → 1 ms） |
 | 打印用 `crate::kprintln!(...)` | 只在任务上下文用；**不要**在中断处理里打印。单行输出占约 256 B 栈缓冲，任务栈 4 KiB 足够 |
 | 不要用浮点 | 内核不保存 FPU 上下文（KI-007） |
-| 无堆、无 `malloc`、无任务删除 | 共享数据一律 `static`（`Queue<CAP, WORDS>`、`Semaphore`、`Mutex` 见 §2）；`Dormant` 任务不回收槽位 |
+| 无堆、无 `malloc`；结束任务是 `task_delete_self()` | 共享数据一律 `static`（`Queue<CAP, WORDS>`、`Semaphore`、`Mutex` 见 §2）；删除自己后槽位与栈块会被后续 `task_create` 复用（K5），但删除**其它**任务尚不提供 |
 | 别占用调试脚 | SWD 用 PA13(SWDIO)/PA14(SWCLK)、复位 NRST；调试期间把它们改成普通 GPIO 会让 J-Link 掉线。已知用户板 PC13 接 LED（`user/led.rs` 占用） |
 | 只有实机平台有 GPIO | STM32F407：`Port::A`…`Port::I`；STM32H743：`Port::A`…`Port::K`。QEMU 平台 `resolve` 返回 `None`，所有 `platform::gpio::*` 自动空操作；同一份用户代码三边都能编译运行 |
 | GPIO 归平台管理 | 寄存器级操作在 `src/platform/gpio.rs` + 各平台 `resolve` 映射里；用户代码不写地址、不写 volatile |
@@ -215,8 +216,12 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
 1. **静态栈池、固定数量**：应用任务的栈来自内核静态池 `tasks::APP_TASK_POOL = 6` 块，
    每块 `TASK_STACK_WORDS = 1024` 字（4 KiB）。`stack_words` 只做校验（必须 `1..=1024`，
    否则返回 `false`），**不会按需分配**。池用完 `task_create` 返回 `false`。
-2. **没有任务删除/复用**：没有 `vTaskDelete`；任务函数必须 `-> !`（意外返回会进
-   `task_exit_trap` panic）。`Dormant` 任务仍占槽位。
+2. **只能删除自己**：`tasks::task_delete_self()`（`vTaskDelete(NULL)` 对应物，K5）把当前任务
+   置为 Dormant 并退役其 TCB，内核代它释放仍持有的（已登记进 `sync` 锁表的）互斥锁，等待者
+   获得定向移交；它占的槽位与栈块在下一次 `task_create` 时被复用。删除**其它**任务
+   （`vTaskDelete(handle)`）尚未提供——被远程删除的任务若不处于运行态，其等待对象里的
+   等待位没有统一回收路径。任务函数仍必须 `-> !`：正常结束方式是最后调用
+   `task_delete_self()`（意外返回会进 `task_exit_trap` panic）。
 3. **单核、无堆、无动态加载**：没有 `malloc`，也没有 ELF 加载器；改 `user/` 里的应用代码要重新编译（`./run.sh --app` 会做）。
 4. **优先级是 0..=255 的数值**（越大越高），没有 `configMAX_PRIORITIES` 概念；
    同优先级才时间片轮转。
@@ -226,7 +231,7 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
    `Queue<CAP, WORDS>`（有界、异步、带超时与 ISR 安全）。
 7. **没有 C 头文件级别的二进制兼容**：这是 Rust 风格的等价门面，不是 FreeRTOS 移植层。
 8. **验证范围**：功能自测在 QEMU（mps2-an386 / virt）上全部通过；STM32H743 与 STM32F407 实机上演示固件与应用固件
-   已实测；**STM32F407 release 自测通过（25 条时 25/25；现 28 条待复测）**，STM32H743 release 22/25、实机 debug 自测停滞（KI-031）；时钟未用外部仪器校准（KI-008）。
+   已实测；**STM32F407 release 自测通过（25 条时 25/25；现 29 条待复测）**，STM32H743 release 22/25、实机 debug 自测停滞（KI-031）；时钟未用外部仪器校准（KI-008）。
 
 ## 5. 任务表容量
 
@@ -237,7 +242,8 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
 
 | 现象 | 原因 / 处理 |
 | --- | --- |
-| `task_create` 返回 `false` | 栈池耗尽（>6）、任务表满（19）、或 `stack_words` 为 0/超 1024 |
+| `task_create` 返回 `false` | 栈池 6 块全被**存活**任务占用、任务表满（19，且无已退役槽位可复用）、或 `stack_words` 为 0/超 1024 |
+| 任务结束后想再建一个却失败 | 先确认它用了 `task_delete_self()`（而非死循环）；删除后槽位/栈块才会被回收复用 |
 | 打印出现 `!! panic` 后停机 | 任务函数返回了（必须 `-> !`）或调用了会 `fail_fast` 的 MISUSE（见 KI-003/028） |
 | 任务不运行 | 忘了 `start_scheduler()`；或优先级被更高的忙任务长期占用 |
 | 队列消息丢失 | `try_send` 满时会丢弃（符合设计），要么增大容量、要么用阻塞 `send` |

@@ -35,6 +35,8 @@
 //! | `taskYIELD()` | `task_yield()` | 同优先级轮转 |
 //! | `xTaskGetTickCount()` | `ticks()` | 自启动起累计节拍 |
 //! | `vTaskStartScheduler()` | `start_scheduler()` | 永不返回 |
+//! | `vTaskDelete(NULL)` | `task_delete_self()` | 删除自己，永不返回；栈块与槽位被回收 |
+//! | `vTaskDelete(handle)` | （未提供） | 目前只支持任务删除**自己**；删除其它任务需先解决其等待对象里残留的等待位，属后续工作 |
 //! | 空闲任务 | 内核自动有一个 idle 任务 | 与 demo/selftest 一致 |
 //!
 //! # 这里**不是** FreeRTOS（边界，务必如实看）
@@ -42,8 +44,10 @@
 //! - **没有堆**：`task_create` 的栈来自内核静态栈池 [`APP_TASK_POOL`] 个任务（默认 6 个），
 //!   每个栈固定 `TASK_STACK_WORDS` 字（4 KiB）；`stack_words` 只用于检查（≤ 1024，
 //!   大于容量返回 `false`），不会按需分配更大/更小的栈。池用完返回 `false`。
-//! - **不能删除/复用任务**：没有 `vTaskDelete`；任务返回会进 `task_exit_trap` panic，
-//!   任务必须 `-> !` 永不返回。
+//! - **可以删除自己，但栈块大小固定**：`task_delete_self()` 会把任务置为 Dormant 并
+//!   **退役**其 TCB，栈块与槽位在下一次 `task_create` 时被复用（K5）；删除时内核代它
+//!   释放仍持有的（已登记的）内核互斥锁，等待者获得定向移交。删除**其它**任务尚未提供。
+//!   任务函数本身仍然必须 `-> !`：正常的结束方式是在最后调用 `task_delete_self()`。
 //! - **优先级是 0..=255 的数值**（越大越高），没有 FreeRTOS 的 `configMAX_PRIORITIES` 上限。
 //! - **任务函数运行在特权线程模式**（与 demo/selftest 一样）；非特权任务目前仍只能按
 //!   `selftest.rs` 里 `unpriv_entry` 的方式手工建模（见 `docs/known-issues.md` KI-001）。
@@ -53,7 +57,9 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::arch::TaskStack;
+use crate::kernel::port;
 use crate::kernel::sched;
+use crate::kernel::task::Task;
 use crate::kernel::time;
 use crate::kernel::task::TaskState;
 
@@ -65,15 +71,86 @@ pub const APP_TASK_POOL: usize = 6;
 
 /// 静态栈池：每块栈与 demo/selftest 的任务栈相同（`TASK_STACK_WORDS` 字）。
 static POOL: [TaskStack; APP_TASK_POOL] = [const { TaskStack::new() }; APP_TASK_POOL];
-static POOL_NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// 栈池占用位图：bit i 置位 ⇔ 第 i 块栈被某个存活任务持有（K5 起可回收复用）。
+static POOL_USED: AtomicUsize = AtomicUsize::new(0);
+
+/// 池块下标 → 抢占位掩码。
+#[inline]
+fn pool_bit(index: usize) -> usize {
+    1usize << index
+}
+
+/// 取一块空闲栈块的下标（调用者必须已持有整个创建的临界区）。
+fn pool_acquire() -> Option<usize> {
+    let used = POOL_USED.load(Ordering::Acquire);
+    let mut i = 0;
+    while i < APP_TASK_POOL {
+        if used & pool_bit(i) == 0 {
+            POOL_USED.fetch_or(pool_bit(i), Ordering::AcqRel);
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 归还一块栈块（只应由任务删除路径调用）。
+fn pool_release(index: usize) {
+    if index < APP_TASK_POOL {
+        POOL_USED.fetch_and(!pool_bit(index), Ordering::AcqRel);
+    }
+}
+
+/// 申请一块栈块的掩码（诊断/自测用）。
+#[inline]
+pub fn pool_used_mask() -> usize {
+    POOL_USED.load(Ordering::Acquire)
+}
+
+/// 回收已退役任务占用的栈池块（K5）。
+///
+/// 每个由 [`task_create`] 创建的任务在自己的 TCB 上记着栈池块下标（`Task::external_token`，
+/// 内核只保管不解释）。一个任务退出（[`task_delete_self`] / `syscall::SYS_EXIT`）后，它的
+/// TCB 仍留在槽位里并带 `retired` 标记，直到被下一次创建复用。这里扫描全部槽位：凡是
+/// 退役 TCB 还带着令牌，就归还那一块并把令牌清成 `NO_TOKEN`（保证同一块只归还一次 ——
+/// 退役 TCB 可能在槽位被复用之前被扫描多轮）。由 `task_create` 在分配前调用（"创建时
+/// 惰性回收"），因此不需要内核在退出路径里反向调用门面。
+fn reclaim_pool_blocks() {
+    let count = sched::task_count();
+    let mut slot = 0;
+    while slot < count {
+        if let Some(t) = sched::task_at(slot)
+            && t.is_retired()
+        {
+            let token = t.external_token();
+            if token != crate::kernel::task::NO_TOKEN {
+                pool_release(token);
+                t.set_external_token(crate::kernel::task::NO_TOKEN);
+            }
+        }
+        slot += 1;
+    }
+}
 
 /// 按 FreeRTOS `xTaskCreate` 的习惯创建一个任务（从静态栈池分配栈与槽位）。
 ///
 /// 参数顺序与 `xTaskCreate` 对齐：`entry, name, stack_words, param, priority`。
 /// 返回 `true` 表示已注册为就绪任务（**此时调度器还没启动也没关系**；调用
-/// [`start_scheduler`] 后才开始运行）。
+/// [`start_scheduler`] 后才开始运行）。新任务优先级高于当前运行任务时立即抢占。
 ///
-/// 失败条件（返回 `false`）：栈池耗尽、任务表已满、或 `stack_words` 超出单栈容量。
+/// # 槽位与栈块的复用（K5）
+///
+/// 整个创建过程在一个内核临界区内完成：
+///
+/// 1. 回收已退役任务（[`task_delete_self`]）占用的栈池块；
+/// 2. [`sched::vacant_slot`] 选槽位：优先复用**已退役**的槽位（下标最小者），否则追加；
+/// 3. 从栈池取一块空闲栈（[`APP_TASK_POOL`] 块之一，大小固定 `TASK_STACK_WORDS` 字），
+///    `prepare` 出初始上下文；
+/// 4. [`sched::register`] 装入 TCB 并置就绪。
+///
+/// 失败条件（返回 `false`）：`stack_words` 为 0 或超出单栈容量、栈池六块全被存活任务占用、
+/// 任务表满且无退役槽位可复用。任何失败路径都不会泄漏栈块。
 pub fn task_create(
     entry: TaskEntry,
     name: &'static str,
@@ -85,27 +162,59 @@ pub fn task_create(
     if stack_words == 0 || stack_words > crate::arch::current::task::TASK_STACK_WORDS {
         return false;
     }
-    let pool_index = POOL_NEXT.fetch_add(1, Ordering::AcqRel);
-    if pool_index >= APP_TASK_POOL {
-        // 回退计数，保持"已用数量"的语义准确（并发创建不在支持范围）。
-        POOL_NEXT.fetch_sub(1, Ordering::AcqRel);
-        return false;
-    }
-    let index = sched::task_count();
-    if index >= sched::capacity() {
-        POOL_NEXT.fetch_sub(1, Ordering::AcqRel);
-        return false;
-    }
-    if !crate::runtime::spawn(index, name, priority, &POOL[pool_index], app_trampoline) {
-        POOL_NEXT.fetch_sub(1, Ordering::AcqRel);
-        return false;
-    }
-    if let Some(t) = sched::task_at(index) {
+    port::critical(|| {
+        reclaim_pool_blocks();
+        let Some(slot) = sched::vacant_slot() else {
+            return false;
+        };
+        let Some(block) = pool_acquire() else {
+            return false;
+        };
+        let stack = &POOL[block];
+        let initial = stack.prepare(app_trampoline);
+        let task = Task::new(
+            slot as u16,
+            name,
+            priority,
+            initial.context(),
+            stack.lower_bound(),
+            stack.upper_bound(),
+        );
         // 记下真实入口与参数；任务第一次被调度时由 `app_trampoline` 读出并调用。
-        t.set_app_entry(entry as *const () as usize, param as usize);
+        task.set_app_entry(entry as *const () as usize, param as usize);
+        // 记下栈池块下标（K5：退役后由 `reclaim_pool_blocks` 归还）。
+        task.set_external_token(block);
+        if !sched::register(slot, task) {
+            pool_release(block);
+            return false;
+        }
         true
-    } else {
-        false
+    })
+}
+
+/// 删除**当前任务**（`vTaskDelete(NULL)` 的对应物），永不返回（K5）。
+///
+/// 内核在一个临界区内完成：
+///
+/// 1. 代当前任务释放它仍持有的内核互斥锁（已登记进 `sync` 全局表的那些）：有等待者则
+///    定向移交给有效优先级最高者并唤醒，无等待者则置空闲，并重算优先级继承；
+/// 2. TCB 置为 `Dormant` 并标记**退役**——调度器不再选中它；
+/// 3. 请求一次切换：CPU 在下一个异常/陷阱边界交给其它就绪任务，本任务不会恢复执行。
+///
+/// 它占用的栈池块与任务槽位在下一次 [`task_create`] 时被回收复用（不泄漏）。
+///
+/// # 约定
+///
+/// - 只应在任务函数里作为最后一步调用（类型是 `-> !`，任务不会返回）；
+/// - 任务代码里局部变量的析构不会运行（Rust 的 `Drop` 在 `-> !` 里被跳过）；需要释放的
+///   资源请用内核对象（互斥锁/信号量/队列）。
+pub fn task_delete_self() -> ! {
+    sched::exit_current();
+    // ARM：PendSV 是异步挂起的，exit_current 返回后可能还会执行几条指令才被换走。
+    // 此时本任务已退役（Dormant、不在就绪位图），永远不会再被调度器选中；这里只是
+    // 原地等待切换发生，不访问任何共享状态。RISC-V：request_switch 是同步陷入，不会到这里。
+    loop {
+        core::hint::spin_loop();
     }
 }
 
@@ -216,6 +325,15 @@ pub fn task_count() -> usize {
     sched::task_count()
 }
 
+/// **仍在役**的任务数（K5）：不含已删除/已退出但槽位尚未被复用的退役任务。
+///
+/// 与 [`task_count`] 的区别：后者是槽位**高水位**，任务删除后不会下降（槽位仍然存在，
+/// 只是可以被复用）；本函数统计其中仍未退役的 TCB 数量。
+#[inline]
+pub fn live_task_count() -> usize {
+    sched::live_task_count()
+}
+
 /// 当前任务的状态名（`"RUNNING"` / `"READY"` / `"BLOCKED"` / `"DORMANT"`），诊断用。
 #[inline]
 pub fn current_state_tag() -> &'static str {
@@ -247,10 +365,14 @@ pub struct TaskStats {
     pub stack_used_words: usize,
     /// 栈容量（字）。
     pub stack_capacity_words: usize,
+    /// 栈的最低地址（含），单位字节。用于验证栈池块的复用（同一地址 = 同一块栈）。
+    pub stack_lower: usize,
     /// 栈底哨兵是否完好（false = 发生过栈溢出式写入）。
     pub stack_guard_ok: bool,
     /// 被换出的次数（粗略活跃度指标，不等于运行时长）。
     pub switches_out: u32,
+    /// 是否已退役（已删除/已退出；槽位可以被下一次 `task_create` 复用）。
+    pub retired: bool,
 }
 
 /// 取任务 `index` 的运行时统计快照；下标越界返回 `None`。
@@ -267,8 +389,10 @@ pub fn task_stats(index: usize) -> Option<TaskStats> {
         effective_priority: t.effective_priority(),
         stack_used_words: t.stack_high_water_words(),
         stack_capacity_words: t.stack_capacity_words(),
+        stack_lower: t.stack_lower(),
         stack_guard_ok: t.stack_guard_intact(),
         switches_out: t.switches_out(),
+        retired: t.is_retired(),
     })
 }
 
