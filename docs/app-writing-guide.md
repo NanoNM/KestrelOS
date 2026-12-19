@@ -93,7 +93,8 @@ IPC / 同步对象的写法（与内核既有 API 一致，都是 `static` + 无
 ```rust
 static Q: Queue<4, 2> = Queue::new();          // 容量 4 条、每条 2 字
 static SEM: Semaphore = Semaphore::new(0);     // 计数信号量
-static M: Mutex = Mutex::new();                // 带优先级继承的互斥锁
+static M: Mutex = Mutex::new();                // 带优先级继承的互斥锁（可 lock_timeout）
+static REC: RecursiveMutex = RecursiveMutex::new(); // 递归互斥锁（同一任务可重复加锁）
 
 let _ = Q.try_send(&[1, 2]);                   // 非阻塞；满则丢弃并计数
 let _ = Q.send(&[1, 2], Timeout::Ticks(10));   // 阻塞发送，带超时
@@ -102,6 +103,10 @@ let _ = Q.receive(&mut m, Timeout::Forever);   // 阻塞接收
 let _ = SEM.take(Timeout::Forever);            // 等一个计数
 let _ = SEM.give();                            // 给一个计数
 M.lock(); /* 临界区 */ M.unlock();             // 互斥（支持优先级继承）
+let ok = M.lock_timeout(Timeout::Ticks(5));  // 限时加锁（K8）：Err(Timeout) 时不持有锁
+REC.lock(); REC.lock(); REC.unlock(); REC.unlock();  // 递归锁（K8）：RecursiveMutex，N 层需 N 次解锁
+let n = notify_take(true, Timeout::Ticks(10));       // 任务通知（K7）：计数型取走
+let bits = notify_wait_bits(0xFFFF_FFFF, 0b0011, Timeout::Forever); // 位掩码等待并清位
 ```
 
 ## 3. 自己定义引脚（GPIO）——只改 `user/`，不动内核与平台
