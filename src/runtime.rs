@@ -1,0 +1,174 @@
+//! 固件运行时：装配平台、做上电自检、启动调度器。
+//!
+//! 这个模块是两个 ISA 共用的"主程序"。固件入口（`src/bin/*.rs`）只负责把 CPU
+//! 带到 Rust 代码里，然后调用 [`boot`]；从那里开始的一切 —— 包括之后运行的是
+//! 演示还是自测套件 —— 对两个架构完全相同。
+//!
+//! # 启动顺序（不可颠倒）
+//!
+//! 1. 打印启动横幅（此时还没有任何中断依赖）；
+//! 2. [`crate::platform::current::init`]：注册内核对端口的钩子（请求切换/临界区），
+//!    配置并启动节拍定时器；
+//! 3. M2 上电自检：在两个真实时间点之间数 tick，与宿主参考时钟（若平台提供）
+//!    比对，抓"时钟源/重装值配错"这类 25 倍量级的错误；
+//! 4. 由 `selftest` 或 `demo` 准备静态任务并调用 [`start_scheduler`]；
+//!    从这一刻起 `boot` 永不返回，CPU 永远在某个任务的上下文里。
+
+use crate::arch::{TaskStack, current as arch};
+use crate::kernel::task::Task;
+use crate::kernel::{sched, time};
+use crate::text::*;
+
+/// 计时自检的采样窗口（tick）。
+const SAMPLE_TICKS: u32 = 200;
+
+/// 允许的相对偏差，单位万分之一（200 bp = 2%）。
+const MAX_DEVIATION_BP: u32 = 200;
+
+/// 启动固件：初始化平台、做上电自检、进入所选运行模式。永不返回。
+pub fn boot() -> ! {
+    crate::kprintln!("{}", RULE_HEAVY);
+    crate::kprintln!("{}", TITLE);
+    crate::kprintln!("{}", ArchName { name: crate::platform::ARCH_DESCRIPTION });
+    crate::kprintln!("{}", M1_BOOT_OK);
+    crate::kprintln!("{}", RULE_HEAVY);
+
+    // 平台初始化：注册钩子、配置优先级、启动节拍源。
+    crate::platform::current::init();
+    crate::kprintln!("{}", TickSourceStarted { hz: time::ticks_per_second() });
+
+    timing_check();
+
+    // 运行模式互斥：app > selftest > realtime > demo。
+    #[cfg(feature = "app")]
+    {
+        crate::application::main()
+    }
+    #[cfg(all(not(feature = "app"), feature = "selftest"))]
+    {
+        crate::selftest::start()
+    }
+    #[cfg(all(not(feature = "app"), not(feature = "selftest"), feature = "realtime"))]
+    {
+        crate::realtime::start()
+    }
+    #[cfg(all(
+        not(feature = "app"),
+        not(feature = "selftest"),
+        not(feature = "realtime")
+    ))]
+    {
+        crate::demo::start()
+    }
+}
+
+/// M2 回归自检：tick 周期是否与平台声明的频率一致。
+///
+/// 只有平台提供宿主参考时钟时才做数值比对（ARM 半主机 `SYS_ELAPSED`）。
+/// RISC-V QEMU `virt` 没有可用的同类接口，于是**明确跳过**而不是伪造通过。
+fn timing_check() {
+    let Some(t0_ns) = crate::platform::host_nanoseconds() else {
+        crate::kprintln!("{}", M2_HOST_CLOCK_UNAVAILABLE);
+        return;
+    };
+    let t0_ticks = time::ticks();
+    // 忙等而不是 wfi：测的是定时器本身的真实周期，不让睡眠推迟观测。
+    while time::elapsed_ticks(t0_ticks) < SAMPLE_TICKS {
+        core::hint::spin_loop();
+    }
+    let t1_ns = crate::platform::host_nanoseconds().unwrap_or(t0_ns);
+    let elapsed_ticks = time::elapsed_ticks(t0_ticks);
+    let elapsed_ns = t1_ns.wrapping_sub(t0_ns);
+
+    crate::kprintln!("{}", RULE_LIGHT);
+    crate::kprintln!("{}", M2_CHECK_TITLE);
+    crate::kprintln!("{}", SampleTicks { ticks: elapsed_ticks });
+    crate::kprintln!("{}", HostNanos { ns: elapsed_ns });
+
+    let period_ns = if elapsed_ticks == 0 {
+        0
+    } else {
+        elapsed_ns / elapsed_ticks as u64
+    };
+    let target_ns = 1_000_000_000u64 / time::ticks_per_second().max(1) as u64;
+    crate::kprintln!("{}", Period { period_ns, target_ns: target_ns as u32 });
+
+    let deviation_bp = if elapsed_ticks == 0 {
+        u32::MAX
+    } else {
+        let diff = period_ns.abs_diff(target_ns);
+        ((diff * 10_000) / target_ns) as u32
+    };
+    crate::kprintln!("{}", Deviation { whole: deviation_bp / 100, frac: deviation_bp % 100 });
+
+    let total_ticks = time::ticks();
+    let pendsv = arch::switch::entered_count();
+    crate::kprintln!("{}", TotalTicks { ticks: total_ticks });
+    crate::kprintln!("{}", PendsvCount { pendsv });
+
+    if deviation_bp <= MAX_DEVIATION_BP {
+        crate::kprintln!("{}", TimingOk { percent: MAX_DEVIATION_BP / 100 });
+    } else {
+        crate::kprintln!("{}", TimingSuspect { percent: MAX_DEVIATION_BP / 100 });
+        crate::kprintln!("{}", SuspectHintHz { hz: time::ticks_per_second() });
+        crate::kprintln!("{}", HINT_TICK_HZ_MERGED);
+        crate::kprintln!("{}", HINT_RETEST_200HZ);
+        crate::kprintln!("{}", HINT_CHECK_CLOCK);
+    }
+
+    // 中断入口计数与 tick 的差距来自"置位型请求"的合并：下界 tick-1、上界 tick+1。
+    let lower = total_ticks.saturating_sub(1);
+    let upper = total_ticks.saturating_add(1);
+    if total_ticks > 0 && pendsv >= lower && pendsv <= upper {
+        crate::kprintln!("{}", ReschedOk { tick: total_ticks, pendsv });
+    } else {
+        crate::kprintln!("{}", ReschedSuspect { tick: total_ticks, pendsv });
+        crate::kprintln!("{}", HINT_CHECK_PENDSV);
+    }
+}
+
+/// 把一块静态栈 + 一个入口 + 一个固定优先级注册成就绪任务。
+///
+/// 返回 `false` 表示任务表已满/槽位被占用（结构性错误，调用方应在启动日志里
+/// 体现出来，而不是静默继续）。
+pub fn spawn(
+    index: usize,
+    name: &'static str,
+    priority: u8,
+    stack: &'static TaskStack,
+    entry: extern "C" fn() -> !,
+) -> bool {
+    let initial = stack.prepare(entry);
+    let task = Task::new(
+        index as u16,
+        name,
+        priority,
+        initial.context(),
+        stack.lower_bound(),
+        stack.upper_bound(),
+    );
+    sched::register(index, task)
+}
+
+/// 空闲任务的入口：没有其他就绪任务时执行 `wfi`，等待下一个中断。
+///
+/// 空闲任务优先级恒为 0，永远就绪 —— 它保证就绪位图不会为空，调度器总有人可跑。
+pub extern "C" fn idle_entry() -> ! {
+    loop {
+        arch::cpu::idle();
+    }
+}
+
+/// 选定最高优先级就绪任务并进入调度；永不返回。
+///
+/// # Safety
+///
+/// 由 [`spawn`] 注册的每个上下文都必须指向对应端口的合法初始帧；`start_first`
+/// 只会选中已注册任务中的一个。
+pub fn start_scheduler() -> ! {
+    let (index, context) = sched::start_first();
+    debug_assert!(context != 0, "{}", ASSERT_FRAME_BOTTOM);
+    let _ = index;
+    // SAFETY: 见函数文档；`context` 来自端口 `prepare` 产生的合法初始上下文。
+    unsafe { arch::task::start_first_task(context) }
+}

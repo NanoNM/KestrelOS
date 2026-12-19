@@ -1,0 +1,244 @@
+# 应用代码编写指南（FreeRTOS 风格）
+
+> 目标：让"写任务"像 FreeRTOS 一样简单 —— 只写任务函数 + 一次创建调用。
+> 现状与边界以本文件为准；缺陷与已知风险见 `docs/known-issues.md`（KI-030 记录本模块的边界）。
+
+## 1. 三步写完一个应用
+
+编辑 **`user/`** 目录（与内核源码 `src/` 分开）：入口是 `user/mod.rs` 的 `main()`，文件尾部 `pub fn main() -> !`；自带的三个示例任务在 `user/example.rs`，可直接改成你自己的或删掉。然后运行 `./run.sh --app`：
+
+```rust
+use crate::kernel::ipc::{Queue, Timeout};
+use crate::tasks::*;                       // task_create / delay_ms / ticks / start_scheduler …
+
+static APP_QUEUE: Queue<4, 2> = Queue::new();
+
+extern "C" fn producer(param: *mut u8) -> ! {
+    let mut seq = param as u32;             // param 就是创建时传进来的 void*
+    loop {
+        let _ = APP_QUEUE.try_send(&[seq, ticks()]);
+        seq = seq.wrapping_add(1);
+        delay_ms(200);                      // 相当于 vTaskDelay(pdMS_TO_TICKS(200))
+    }
+}
+
+extern "C" fn consumer(_param: *mut u8) -> ! {
+    let mut msg = [0u32; 2];
+    loop {
+        if APP_QUEUE.receive(&mut msg, Timeout::Forever).is_ok() {
+            crate::kprintln!("seq={} tick={}", msg[0], msg[1]);
+        }
+    }
+}
+
+pub fn main() -> ! {
+    // 对应 xTaskCreate(producer, "producer", 1024, (void*)1000, 3, NULL)
+    task_create(producer, "producer", 1024, 1000usize as *mut u8, 3);
+    task_create(consumer, "consumer", 1024, core::ptr::null_mut(), 2);
+    start_scheduler()                       // 相当于 vTaskStartScheduler()，永不返回
+}
+```
+
+`user/` 目录结构：
+
+```text
+user/
+├── README.md     本目录说明（写任务三步走）
+├── mod.rs        应用入口 main()：mod example; + 创建任务 + start_scheduler()
+└── example.rs    示例三任务（producer/consumer/heartbeat）
+```
+
+新增文件（例如 `user/led.rs`）后在 `user/mod.rs` 顶部写 `mod led;` 即可。`src/lib.rs` 以
+`#[path = "../user/mod.rs"] pub mod application;`（仅 `app` feature）把本目录挂进 `kestrel` 库 —— 所以用户代码用
+`crate::...` 引用内核 API，**不是独立 crate**，也不需要在 `Cargo.toml` 增加 `[[bin]]`。内核 `src/` 不需要为写应用而改动。
+
+仓库里自带的示例（生产者/消费者/心跳三任务，`user/example.rs`）就是上面这段的完整版本，可直接跑：
+
+```bash
+./run.sh --app --timeout 3            # ARM Cortex-M4 / QEMU mps2-an386
+./run.sh --arch riscv --app --timeout 3   # RISC-V RV32 / QEMU virt（同一份应用代码）
+```
+
+实测输出（ARM，2026-12-18）：
+
+```text
+用户代码目录：user/
+示例任务创建结果: producer=true consumer=true heartbeat=true；已注册 3 个任务（start_scheduler 会自动补 idle）
+[consumer@202] msg seq=1000 sent_at_tick=202 (name ptr=0xcbec)
+[heartbeat] id=1 tick=203 hz=200 tasks=4 state=RUNNING
+...
+```
+
+RISC-V 同一份代码同样运行（`架构：RISC-V RV32IMAC / QEMU virt (M-mode)`、`tasks=4`）。
+
+## 2. API 对照表
+
+| FreeRTOS | Kestrel (`kestrel::tasks`) | 说明 |
+| --- | --- | --- |
+| `xTaskCreate(fn, name, depth, param, prio, handle)` | `task_create(entry, name, stack_words, param, priority) -> bool` | 参数顺序一致；返回是否成功；`handle` 省略 |
+| `void f(void *pvParameters)` | `extern "C" fn(*mut u8) -> !` | 必须永不返回 |
+| `vTaskDelay(n)` | `delay_ticks(n)` | 睡 n 个节拍 |
+| `vTaskDelay(pdMS_TO_TICKS(ms))` | `delay_ms(ms)` / `ms_to_ticks(ms)` | 按当前节拍频率换算（200 Hz → 1 tick = 5 ms） |
+| `taskYIELD()` | `task_yield()` | 同优先级轮转 |
+| `xTaskGetTickCount()` | `ticks()` | 累计节拍 |
+| `vTaskStartScheduler()` | `start_scheduler()` | 自动补一个 idle 任务（优先级 0）后启动，永不返回 |
+| `configTICK_RATE_HZ` | `tick_hz()` | 当前 200 Hz（QEMU 限制，见 KI-015） |
+| — | `task_count()` / `current_state_tag()` / `current_is_running()` | 诊断用 |
+
+IPC / 同步对象的写法（与内核既有 API 一致，都是 `static` + 无堆）：
+
+```rust
+static Q: Queue<4, 2> = Queue::new();          // 容量 4 条、每条 2 字
+static SEM: Semaphore = Semaphore::new(0);     // 计数信号量
+static M: Mutex = Mutex::new();                // 带优先级继承的互斥锁
+
+let _ = Q.try_send(&[1, 2]);                   // 非阻塞；满则丢弃并计数
+let _ = Q.send(&[1, 2], Timeout::Ticks(10));   // 阻塞发送，带超时
+let mut m = [0u32; 2];
+let _ = Q.receive(&mut m, Timeout::Forever);   // 阻塞接收
+let _ = SEM.take(Timeout::Forever);            // 等一个计数
+let _ = SEM.give();                            // 给一个计数
+M.lock(); /* 临界区 */ M.unlock();             // 互斥（支持优先级继承）
+```
+
+## 3. 自己定义引脚（GPIO）——只改 `user/`，不动内核与平台
+
+**规则**：用户代码里只写**抽象引脚标号** `Pin::new(Port::X, n)`（例如 `Pin::new(Port::C, 13)` 就是 PC13），
+由平台函数 `platform::resolve(pin)` 把它翻译成具体寄存器地址与位号（`PinMap`）。用户代码**不写任何寄存器地址**，
+也**不需要改 `src/` 或 `Cargo.toml`**。
+
+| 平台 | 可用引脚标号 | `resolve` 结果 |
+| --- | --- | --- |
+| STM32F407 实机 | `Port::A`…`Port::I`（PA…PI），引脚号 `0..=15` | `Some(PinMap)`（`RCC_AHB1ENR=0x40023830` 位 `1<<端口序号`；GPIOx 基址 `0x40020000+序号*0x400`） |
+| STM32H743 实机 | `Port::A`…`Port::K`（PA…PK），引脚号 `0..=15` | `Some(PinMap)`：`moder / otyper / pupdr / idr / odr / bsrr / rcc_en / rcc_en_mask / pin` |
+| QEMU ARM / RISC-V | 无 GPIO | `None`（用户代码自动空操作，同一份代码可编译可运行） |
+
+寄存器级操作**由平台层负责**：[`src/platform/gpio.rs`](../src/platform/gpio.rs) 是平台提供的 GPIO 驱动，
+用户代码只声明引脚并调用它（用户目录里不出现任何寄存器地址，也不直接读写 volatile 寄存器）：
+
+| 函数（`crate::platform::gpio`） | 作用 |
+| --- | --- |
+| `init_output(pin) -> bool` | 配置为推挽输出（MODER=01、OTYPER=0、PUPDR=00），打开端口时钟；返回 `false` = 平台无此脚 |
+| `init_input(pin, Pull::Up/Down/None) -> bool` | 配置为输入并设置上下拉 |
+| `write(pin, high: bool)` | 输出高/低（写 BSRR，单周期） |
+| `toggle(pin)` | 翻转输出电平 |
+| `read(pin) -> Option<bool>` | 读引脚实际电平（IDR；QEMU 返回 `None`） |
+| `read_output(pin) -> Option<bool>` | 读输出锁存值（ODR） |
+
+写引脚时只用这几行；`user/led.rs` 是最小的真实例子（声明 PC13 + 调用上面 3 个函数）。
+
+### 3.1 完整示例：自己声明两个引脚并各写一个任务
+
+新建 `user/my_app.rs`：
+
+```rust
+//! 用户自己的应用：一个引脚闪灯 + 一个引脚读按键。
+use crate::platform::gpio;                    // 平台提供的 GPIO 驱动
+use crate::platform::{Pin, Port};
+use crate::tasks::*;                          // task_create / delay_ms / ticks / start_scheduler …
+
+// ---- 自己声明引脚（只改这两行就能换脚；不知道接线的脚请对照板子原理图选）----
+const LED_YELLOW: Pin = Pin::new(Port::B, 5);  // 例：PB5 接一颗高电平点亮的 LED
+const BUTTON: Pin = Pin::new(Port::A, 0);      // 例：PA0 接按键，另一端到 GND（内部上拉，按下为低）
+
+// ---- 任务 1：每 500 ms 翻转一次 LED ----
+extern "C" fn blinker(_param: *mut u8) -> ! {  // 必须是 extern "C" fn(*mut u8) -> !，永不返回
+    gpio::init_output(LED_YELLOW);
+    loop {
+        gpio::toggle(LED_YELLOW);
+        delay_ms(500);
+    }
+}
+
+// ---- 任务 2：轮询按键，按下就打印 ----
+extern "C" fn button_watch(_param: *mut u8) -> ! {
+    gpio::init_input(BUTTON, gpio::Pull::Up);
+    loop {
+        if gpio::read(BUTTON) == Some(false) {  // 读到低电平 = 按下（QEMU 上 read 返回 None）
+            crate::kprintln!("[button] pressed at tick={}", ticks());
+            delay_ms(200);                      // 简单消抖 / 防连发
+        }
+        delay_ms(10);
+    }
+}
+
+/// 创建本文件的任务；返回 false 说明栈池或任务表满了。
+pub fn start() -> bool {
+    let ok1 = task_create(blinker, "blinker", 512, core::ptr::null_mut(), 2);
+    let ok2 = task_create(button_watch, "button", 512, core::ptr::null_mut(), 3);
+    ok1 && ok2
+}
+```
+
+然后在 `user/mod.rs` 里挂上它（只改用户目录）：
+
+```rust
+mod my_app;           // 在文件顶部，和 mod led; 并列
+
+// 在 main() 里，led::init(); led::on(); 之后：
+let ok = my_app::start();   // 也可以保留 example::start()，换掉即可；不要就删掉 mod example;
+if !ok { crate::kprintln!("!! 任务创建失败"); crate::console::halt() }
+start_scheduler()           // 永不返回；自动补 idle 任务
+```
+
+运行（不用改任何内核/平台源码，也不用改 `run.sh` 的调用方式）：
+
+```bash
+./run.sh --app --timeout 3                                              # QEMU ARM（引脚空操作，看日志）
+./run.sh --arch riscv --app --timeout 3                                 # QEMU RISC-V（同一份用户代码）
+cargo +stable build --release --no-default-features --features platform-stm32f407,app   # F407 实机（Cortex-M4F，HSI 16 MHz）
+cargo +stable build --release --no-default-features --features platform-stm32h743,app   # H743 实机
+# F407 的 probe-rs 芯片名是 STM32F407VE（其余命令同上）：download / reset / attach --protocol swd
+# 实机烧录（详见 docs/stm32h743-port-log.md §3）：
+#   probe-rs download --chip STM32H743ZI --protocol swd target/thumbv7em-none-eabi/release/KestrelOS
+#   probe-rs reset    --chip STM32H743ZI
+#   probe-rs attach --chip STM32H743ZI --protocol swd target/thumbv7em-none-eabi/release/KestrelOS
+```
+
+### 3.2 自己写任务时必须遵守的规则
+
+| 规则 | 说明 |
+| --- | --- |
+| 签名 `extern "C" fn 名字(param: *mut u8) -> !` | 必须**永不返回**（`loop {}`）；返回会进陷阱 panic。`param` 就是 `task_create` 的第 4 个参数（整数传 `n as *mut u8`；静态数据传 `&X as *const _ as *mut u8`） |
+| `task_create(entry, name, stack_words, param, priority)` | `stack_words` 取 `1..=1024`（校验用，实际总是给整块 4 KiB 静态栈）；应用最多 **6** 个任务（`tasks::APP_TASK_POOL`）；总任务数上限 19（含 idle） |
+| 优先级 `0..=255` | 数值越大越高；同优先级才时间片轮转 |
+| 延时用 `delay_ms / delay_ticks`，让出用 `task_yield` | 不要忙等 `ticks()`，那会占满 CPU；节拍频率 `tick_hz()`（QEMU 200 Hz → 5 ms 量化；H743 1000 Hz → 1 ms） |
+| 打印用 `crate::kprintln!(...)` | 只在任务上下文用；**不要**在中断处理里打印。单行输出占约 256 B 栈缓冲，任务栈 4 KiB 足够 |
+| 不要用浮点 | 内核不保存 FPU 上下文（KI-007） |
+| 无堆、无 `malloc`、无任务删除 | 共享数据一律 `static`（`Queue<CAP, WORDS>`、`Semaphore`、`Mutex` 见 §2）；`Dormant` 任务不回收槽位 |
+| 别占用调试脚 | SWD 用 PA13(SWDIO)/PA14(SWCLK)、复位 NRST；调试期间把它们改成普通 GPIO 会让 J-Link 掉线。已知用户板 PC13 接 LED（`user/led.rs` 占用） |
+| 只有实机平台有 GPIO | STM32F407：`Port::A`…`Port::I`；STM32H743：`Port::A`…`Port::K`。QEMU 平台 `resolve` 返回 `None`，所有 `platform::gpio::*` 自动空操作；同一份用户代码三边都能编译运行 |
+| GPIO 归平台管理 | 寄存器级操作在 `src/platform/gpio.rs` + 各平台 `resolve` 映射里；用户代码不写地址、不写 volatile |
+
+## 4. 硬边界（务必按这个口径描述能力）
+
+1. **静态栈池、固定数量**：应用任务的栈来自内核静态池 `tasks::APP_TASK_POOL = 6` 块，
+   每块 `TASK_STACK_WORDS = 1024` 字（4 KiB）。`stack_words` 只做校验（必须 `1..=1024`，
+   否则返回 `false`），**不会按需分配**。池用完 `task_create` 返回 `false`。
+2. **没有任务删除/复用**：没有 `vTaskDelete`；任务函数必须 `-> !`（意外返回会进
+   `task_exit_trap` panic）。`Dormant` 任务仍占槽位。
+3. **单核、无堆、无动态加载**：没有 `malloc`，也没有 ELF 加载器；改 `user/` 里的应用代码要重新编译（`./run.sh --app` 会做）。
+4. **优先级是 0..=255 的数值**（越大越高），没有 `configMAX_PRIORITIES` 概念；
+   同优先级才时间片轮转。
+5. **任务默认以特权线程模式运行**。非特权（用户态）任务目前只有 `src/selftest.rs` 的
+   `unpriv_entry` 手工建模（ARM 专属，经 `svc` 只能用 10 个系统调用），见 KI-001。
+6. **没有 FreeRTOS 的软件定时器、任务通知、事件组、队列集**；IPC 是本项目的
+   `Queue<CAP, WORDS>`（有界、异步、带超时与 ISR 安全）。
+7. **没有 C 头文件级别的二进制兼容**：这是 Rust 风格的等价门面，不是 FreeRTOS 移植层。
+8. **验证范围**：功能自测在 QEMU（mps2-an386 / virt）上全部通过；STM32H743 与 STM32F407 实机上演示固件与应用固件
+   已实测；**STM32F407 release 自测 25/25 通过**，STM32H743 release 22/25、实机 debug 自测停滞（KI-031）；时钟未用外部仪器校准（KI-008）。
+
+## 5. 任务表容量
+
+`sched::MAX_TASKS = 19`（u32 就绪位图上限 32）。示例固件用 3 个应用任务 + 1 个 idle = 4；
+自测固件用满 19 个槽位（其中 18 个静态任务 + `task_create` 再创建 1 个）。
+
+## 6. 常见错误
+
+| 现象 | 原因 / 处理 |
+| --- | --- |
+| `task_create` 返回 `false` | 栈池耗尽（>6）、任务表满（19）、或 `stack_words` 为 0/超 1024 |
+| 打印出现 `!! panic` 后停机 | 任务函数返回了（必须 `-> !`）或调用了会 `fail_fast` 的 MISUSE（见 KI-003/028） |
+| 任务不运行 | 忘了 `start_scheduler()`；或优先级被更高的忙任务长期占用 |
+| 队列消息丢失 | `try_send` 满时会丢弃（符合设计），要么增大容量、要么用阻塞 `send` |
+| 时间不准 | 节拍 200 Hz → 5 ms 量化：`delay_ms(200)` 实际 200–205 ms（KI-015） |

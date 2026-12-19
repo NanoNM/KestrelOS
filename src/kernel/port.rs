@@ -1,0 +1,157 @@
+//! 内核与架构端口之间的唯一契约：**函数指针**，不是类型或寄存器。
+//!
+//! # 为什么用钩子而不是直接调用 `arch`
+//!
+//! 依赖方向是 `arch → kernel`：内核不得知道自己跑在什么 CPU 上。但内核有两件事
+//! 必须"请求"端口去做：
+//!
+//! 1. **请求一次重调度**（在安全的异常/陷阱边界真正切换任务）；
+//! 2. **进入/退出临界区**（屏蔽/恢复中断）。
+//!
+//! 若内核直接 `use crate::arch::...`，这个依赖就反了，跨 ISA 复用会立刻失效。
+//! 因此改为：**端口在初始化时把自己的函数注册进来**，内核只持有函数指针。
+//! 内核代码里因此不出现任何架构标识符，`./run.sh --check` 能机械证明这一点。
+//!
+//! # 为什么"请求重调度"是惰性的
+//!
+//! 内核在调度决策点（任务阻塞、让出、唤醒、节拍到达）只需要表达"该重新决策了"。
+//! 真正切换必须发生在异常/陷阱上下文的**安全边界**上：
+//!
+//! - Cortex-M：置 `ICSR.PENDSVSET`，PendSV 会在所有其他中断返回之后再执行；
+//! - RISC-V：`ecall` 陷入机器模式陷阱，陷阱处理器完成保存/恢复。
+//!
+//! 这条"请求 → 边界 → 切换"的纪律，是上下文切换不出错的根本原因。
+//! **永远不要在临界区内或中断里直接切换。**
+//!
+//! # 安装时机
+//!
+//! 平台初始化（`platform::current::init`）在启动任何任务之前调用 [`install`]。
+//! 安装之前内核的调度 API 不可用；`debug_assert` 会让这类顺序错误在开发期
+//! 立刻显形，而不是表现为"任务永远不让出"。
+
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+
+/// 一次"请在本安全边界重新调度"的请求。
+type SwitchHook = fn();
+
+/// 关中断并返回之前的状态（用于嵌套恢复）。
+type IrqSaveHook = fn() -> u32;
+
+/// 按保存的状态恢复中断屏蔽。
+type IrqRestoreHook = fn(u32);
+
+static SWITCH_HOOK: AtomicUsize = AtomicUsize::new(0);
+static IRQ_SAVE_HOOK: AtomicUsize = AtomicUsize::new(0);
+static IRQ_RESTORE_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// 由端口在启动阶段注册三个钩子。
+///
+/// # 参数
+///
+/// - `switch`：请求切换。**不允许**在其中直接切换（见模块文档）；
+/// - `irq_save`：关中断并返回"之前是否已屏蔽"之类的令牌；
+/// - `irq_restore`：按令牌恢复。必须与 `irq_save` 成对，能被嵌套调用。
+///
+/// # 为什么允许重复安装
+///
+/// 同一份代码在多平台热身/自测时可能重复初始化。**后装覆盖先装**是这里唯一的
+/// 语义：钩子只是"当前端口的实现"，不是资源。重复安装不会泄漏，也不会让旧钩子
+/// 继续被调用。
+pub fn install(switch: SwitchHook, irq_save: IrqSaveHook, irq_restore: IrqRestoreHook) {
+    IRQ_RESTORE_HOOK.store(irq_restore as usize, Ordering::Release);
+    IRQ_SAVE_HOOK.store(irq_save as usize, Ordering::Release);
+    SWITCH_HOOK.store(switch as usize, Ordering::Release);
+}
+
+/// 端口是否已注册钩子。
+#[inline]
+pub fn is_installed() -> bool {
+    SWITCH_HOOK.load(Ordering::Acquire) != 0
+}
+
+/// 当前嵌套临界区深度。只有最外层退出时才允许真正请求切换。
+static CRITICAL_DEPTH: AtomicU32 = AtomicU32::new(0);
+
+/// 在临界区内被请求、尚未提交给端口的切换。
+static SWITCH_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// 直接调用端口注册的切换钩子（不做延迟）。
+fn invoke_switch_hook() {
+    let hook = SWITCH_HOOK.load(Ordering::Acquire);
+    if hook == 0 {
+        // 启动早期（尚未安装端口）不切换：此时还不存在第二个任务。
+        // 用 debug 断言把"忘了装钩子"变成开发期可见的错误。
+        debug_assert!(false, "{}", crate::text::ASSERT_PORT_NOT_INSTALLED);
+        return;
+    }
+    // SAFETY: 该地址只可能来自 `install` 存入的 `SwitchHook`（同一进程内）。
+    let f: SwitchHook = unsafe { core::mem::transmute::<usize, SwitchHook>(hook) };
+    f();
+}
+
+/// 请求一次重新调度。
+///
+/// 可以从中断或任务上下文调用，也可以在"刚刚唤醒了更高优先级任务"之后调用。
+/// 重复调用必须是无害的（惰性请求语义），各端口自行保证。
+///
+/// # 临界区内的调用会被延迟
+///
+/// 若当前正处于 [`critical`] 之内（包括嵌套调用），本函数只记录一个待处理标志，
+/// 等**最外层**临界区恢复中断之后再真正调用端口钩子。原因：
+///
+/// - 上下文切换绝不能发生在中断被屏蔽的状态下，否则新任务会继承屏蔽状态；
+/// - RISC-V 的切换钩子是 `ecall`（同步陷入陷阱），在屏蔽中断的临界区里陷入会
+///   让后续任务在 `MIE = 0` 下运行 —— 表现为"一切正常，但定时器再也不触发"。
+#[inline]
+pub fn request_switch() {
+    if CRITICAL_DEPTH.load(Ordering::Acquire) > 0 {
+        SWITCH_PENDING.store(true, Ordering::Release);
+        return;
+    }
+    invoke_switch_hook();
+}
+
+/// 进入临界区：屏蔽中断，执行 `f`，退出时恢复之前的中断状态。
+///
+/// # 为什么临界区要"保存并恢复"而不是"无条件开中断"
+///
+/// 嵌套临界区在调度器里很常见（队列操作里唤醒任务，唤醒里改就绪位图）。
+/// 若退出时无条件 `enable()`，内层退出就会把外层仍需要的屏蔽提前打开 —— 表现为
+/// 极少见的竞态。令牌化恢复是零成本的正确做法。
+///
+/// # 边界
+///
+/// 临界区必须短、必须有界、不得调用未知时长的代码（尤其不得打印）。
+/// 当前取值：改几个原子量、往固定环形缓冲拷一条消息。**没有循环等待**。
+#[inline]
+pub fn critical<T>(f: impl FnOnce() -> T) -> T {
+    let save = IRQ_SAVE_HOOK.load(Ordering::Acquire);
+    let restore = IRQ_RESTORE_HOOK.load(Ordering::Acquire);
+    if save == 0 || restore == 0 {
+        debug_assert!(false, "{}", crate::text::ASSERT_PORT_NOT_INSTALLED);
+        return f();
+    }
+    // SAFETY: 地址来自 `install` 存入的同签名函数指针。
+    let save_fn: IrqSaveHook = unsafe { core::mem::transmute::<usize, IrqSaveHook>(save) };
+    let restore_fn: IrqRestoreHook =
+        unsafe { core::mem::transmute::<usize, IrqRestoreHook>(restore) };
+    // 嵌套安全的关键：只有**最外层**临界区负责保存并恢复中断状态。
+    //
+    // 早期实现每一层都保存/恢复自己的令牌：内层 `irq_save()` 返回的是"已被屏蔽"的
+    // 状态，内层退出时 `irq_restore()` 却把它当成"之前未屏蔽"，于是提前开了中断 ——
+    // 外层仍在修改多字段调度状态，恰好被节拍中断打断就会破坏不变式。现在内层只
+    // 增减深度，不碰中断寄存器；从中断里调用 `critical` 时 `save_fn()` 读到的本来就是
+    // 屏蔽态，忽略其令牌也是正确的。
+    let token = save_fn();
+    let prev_depth = CRITICAL_DEPTH.fetch_add(1, Ordering::AcqRel);
+    let result = f();
+    let depth = CRITICAL_DEPTH.fetch_sub(1, Ordering::AcqRel) - 1;
+    if prev_depth == 0 {
+        restore_fn(token);
+        if depth == 0 && SWITCH_PENDING.swap(false, Ordering::AcqRel) {
+            // 最外层临界区已退出、中断已恢复：此刻才是安全的切换点。
+            invoke_switch_hook();
+        }
+    }
+    result
+}

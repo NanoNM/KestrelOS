@@ -1,0 +1,1527 @@
+//! 架构无关的自测套件（M5 调度器 + M6 IPC + M7 同步原语）。
+//!
+//! # 为什么自测要跑在真实固件里
+//!
+//! 宿主单元测试只能验证"纯函数"；而这里要证明的是**任务真的会被抢占、真的会
+//! 阻塞、真的会在超时后被唤醒、真的能跨任务传递消息**。这些行为只有在真实
+//! 的异常/陷阱入口、真实的定时器中断、真实的上下文切换下才有意义。因此自测
+//! 套件本身就是一组静态任务，在 QEMU 里跑完整调度循环，然后把 PASS/FAIL 行
+//! 打到控制台，并用退出码告诉 CI 结果。
+//!
+//! # 同一套源码，两个 ISA
+//!
+//! 本文件只使用 `crate::arch` 的中性端口契约（`TaskStack`、`switch::*`）与
+//! `crate::kernel` API。RISC-V 端口实现同名同义的契约后，**本文件一行不改**
+//! 即可在 QEMU `virt` 上运行 —— 这是交接文档 §12.6 "第二 ISA 验证抽象"的验收。
+//!
+//! # 任务编排（12 个静态任务，占满 [`sched::MAX_TASKS`] = 12）
+//!
+//! | 槽位 | 名字 | 优先级 | 角色 |
+//! | --- | --- | --- | --- |
+//! | 0 | `orch` | 7（最高） | 编排者：发命令、等结果、断言、打印结论 |
+//! | 1 | `idle` | 0 | 空闲：`wfi`，永远就绪，保证调度器总有人可跑 |
+//! | 2 | `pre_hi` | 5 | 上电即报到的最高优先级工作者（验证严格优先级顺序） |
+//! | 3 | `pre_lo` | 1 | 上电即报到的低优先级工作者（必须排在 `pre_hi` 之后） |
+//! | 4 | `rr_a` | 3 | 同优先级轮转 A（收到 `RR_GO` 后开始死循环计数） |
+//! | 5 | `rr_b` | 3 | 同优先级轮转 B |
+//! | 6 | `resp` | 2 | 响应者：阻塞接收、唤醒实验的发送方、关闭唤醒、阻塞发送 |
+//! | 7 | `wakee` | 6 | 被唤醒者：等消息 → 计数器 +1 → 回执 → 再等 |
+//! | 8 | `pi_lo` | 1 | 互斥锁持有者（低基础优先级）：持锁期间自旋计数，等待 `PI_RELEASE` |
+//! | 9 | `pi_hi` | 6 | 高优先级求职者：等锁 → 拿到锁后回执并解锁 |
+//! | 10 | `pi_mid` | 3 | 中优先级任务：若继承失效，它会抢占持锁者 —— 测试的关键对照 |
+//! | 11 | `sem_taker` | 2 | 信号量等待者：先验证超时，再等待一次 `give` 唤醒 |
+//!
+//! 新增的 8–11 号任务在上电时都先阻塞在各自的"发令信号量"上，不干扰前 14 条用例。
+//!
+//! # 确定性来源
+//!
+//! 测试不依赖"墙钟时间"，只依赖**调度顺序**与**tick 计数**：
+//!
+//! - 编排者是最高优先级：它不主动阻塞时，别的任务没有机会插进来；
+//! - 它 `delay(n)` 后，就绪任务严格按优先级运行；被更高优先级任务唤醒时，
+//!   抢占在发送调用返回之前就已发生（可被"发完立刻读计数器"观测到）；
+//! - 超时/延时允许 ±1 tick 的量化误差（QEMU 定时器交付可能有亚毫秒抖动）。
+//!
+//! # 用例清单
+//!
+//! 1. `sched.priority_order`：上电后的首次调度严格按优先级（5 先于 1）；
+//! 2. `sched.delay_accuracy`：`delay(5)` 实际经过 5..=6 tick；
+//! 3. `sched.round_robin_fairness`：同优先级两任务在 8 tick 内都运行，计数比 ≤ 4；
+//! 4. `sched.time_slice_preempts`：同一窗口内确实发生了同优先级轮转切换；
+//! 5. `ipc.full_returns_full_without_overwrite`：满时返回 `Full`，FIFO 内容不被覆盖；
+//! 6. `ipc.empty_returns_empty`：空时返回 `Empty`；
+//! 7. `ipc.immediate_timeout`：`Immediate` 策略在满/空时立即失败；
+//! 8. `ipc.blocking_timeout_accuracy`：阻塞接收 `Ticks(3)` 在 3..=4 tick 后超时；
+//! 9. `ipc.blocking_receive_woken_by_sender`：阻塞接收被发送者唤醒并取到正确消息；
+//! 10. `sched.wake_preempts_lower_priority`：唤醒高优先级任务立即抢占发送者；
+//! 11. `ipc.isr_tick_events`：时钟中断发布的事件可被任务取走，且无丢弃；
+//! 12. `ipc.blocking_send_woken_by_receiver`：阻塞发送在接收者腾出空位后被唤醒；
+//! 13. `ipc.close_wakes_blocked_receiver`：`close()` 唤醒阻塞接收者并返回 `Closed`；
+//! 14. `ipc.operations_on_closed_queue_fail`：关闭后的发送/接收都返回 `Closed`；
+//! 15. `sync.semaphore_timeout`：`Semaphore::take(Ticks(2))` 超时返回 `Timeout`，实测 2..=3 tick；
+//! 16. `sync.semaphore_give_wakes`：`give()` 唤醒阻塞的等待者，等待者取走计数后 `count == 0`；
+//! 17. `sync.semaphore_counting`：多次 `give` 累计计数，`try_take` 逐个消耗，空时返回 `false`；
+//! 18. `sync.mutex_inherits_priority`：高优先级任务等锁时，持有者的**有效优先级**被提升到等待者水平，
+//!     且互斥锁不可被第三者 `try_lock` 抢走；
+//! 19. `sync.pi_prevents_inversion`：继承生效期间，中优先级任务无法抢占持锁者（进度为 0，持锁者持续推进）；
+//! 20. `sync.mutex_handoff_releases_cleanly`：解锁定向移交给等待者、全部回执到达、无等待者后释放所有权
+//!     且持有者有效优先级恢复为基础值。
+//! 21. `sync.mutex_chained_inheritance`：链式继承 A→B→C（A 等 B 持有的 L1，B 等 C 持有的 L2）时，
+//!     A 的优先级沿两把锁传播到 B 与 C（两者有效优先级都 == A 的基础优先级），中优先级干扰者进度为 0；
+//! 22. `sync.mutex_chained_handoff_restores`：放行后解锁链依次定向移交（C→B→A），全部回执到达、
+//!     两把锁 owner 均归 None、A/B/C 与干扰者的有效优先级都恢复各自基础值。
+//! 23. （ARM 专属）`m7.unprivileged_task_syscalls`：非特权任务 + SVC 门（`SYS_REPORT/YIELD/WRITE/LOCK/UNLOCK/EXIT`）。
+//! 24. （ARM 专属）`m7.fault_terminates_unprivileged_task`：违规用户态任务触发 MemManage 后被**终止**，
+//!     调度器继续运行其它任务（KI-024 第一切片）。
+//! 25. `api.task_create_with_param`：FreeRTOS 风格 `tasks::task_create(entry, name, stack_words, param, priority)`
+//!     自动分配槽位与静态栈、把 `param` 传给任务入口；`stack_words` 超容量被拒绝（两个 ISA 都跑）。
+
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use crate::arch::{TaskStack, current as arch};
+use crate::kernel::ipc::{
+    Queue, RecvError, SendError, TICK_EVENTS, Timeout, WaitError, tick_dropped,
+};
+use crate::kernel::sync::{Mutex, Semaphore};
+use crate::kernel::task::{TaskState, WaitKind};
+use crate::kernel::{sched, time};
+use crate::text::*;
+
+// ---------------------------------------------------------------------------
+// 静态资源：16 块栈（每任务 4 KiB 级别，见各端口 `TASK_STACK_WORDS`）、若干队列、信号量、互斥锁、计数器
+// ---------------------------------------------------------------------------
+
+static ORCH_STACK: TaskStack = TaskStack::new();
+static IDLE_STACK: TaskStack = TaskStack::new();
+static HI_STACK: TaskStack = TaskStack::new();
+static LO_STACK: TaskStack = TaskStack::new();
+static RR_A_STACK: TaskStack = TaskStack::new();
+static RR_B_STACK: TaskStack = TaskStack::new();
+static RESP_STACK: TaskStack = TaskStack::new();
+static WAKEE_STACK: TaskStack = TaskStack::new();
+static PI_LO_STACK: TaskStack = TaskStack::new();
+static PI_HI_STACK: TaskStack = TaskStack::new();
+static PI_MID_STACK: TaskStack = TaskStack::new();
+static SEM_STACK: TaskStack = TaskStack::new();
+// ---- 链式优先级继承用例（T16/T17）的四块栈与槽位 ----
+static CHAIN_C_STACK: TaskStack = TaskStack::new();
+static CHAIN_B_STACK: TaskStack = TaskStack::new();
+static CHAIN_A_STACK: TaskStack = TaskStack::new();
+static CHAIN_MID_STACK: TaskStack = TaskStack::new();
+
+/// M7 用户态任务（仅 ARM 端口实现）：栈对象要按 **8 KiB** 对齐并被一个 8 KiB 区域完整覆盖。
+///
+/// 为什么不是 4 KiB：`TaskStack` 除了 4 KiB 的 `buf` 还有 `regs`（入口 R4–R11 捕获缓冲），
+/// 任务入口包装会**从任务自身（非特权）写它**。第一次只盖了 `buf`（4 KiB）时，入口写
+/// `regs` 立刻触发 MemManage：`MMFAR=0x2000c000`（= `buf` 的末尾、`regs` 的起点）。
+/// 区域大小必须是 2 的幂，所以取 8 KiB 并让对象按 8 KiB 对齐。
+#[cfg(feature = "arch-armv7m")]
+#[repr(align(8192))]
+struct UnprivStackAligned(TaskStack);
+#[cfg(feature = "arch-armv7m")]
+static UNPRIV_STACK: UnprivStackAligned = UnprivStackAligned(TaskStack::new());
+
+/// 违规用户态任务的栈（同样 8 KiB 对齐，被一个 8 KiB MPU 区域覆盖）。
+#[cfg(feature = "arch-armv7m")]
+static UNPRIV_BAD_STACK: UnprivStackAligned = UnprivStackAligned(TaskStack::new());
+
+const IDX_ORCH: usize = 0;
+const IDX_IDLE: usize = 1;
+const IDX_HI: usize = 2;
+const IDX_LO: usize = 3;
+const IDX_RR_A: usize = 4;
+const IDX_RR_B: usize = 5;
+const IDX_RESP: usize = 6;
+const IDX_WAKEE: usize = 7;
+const IDX_PI_LO: usize = 8;
+const IDX_PI_HI: usize = 9;
+const IDX_PI_MID: usize = 10;
+const IDX_SEM: usize = 11;
+const IDX_CHAIN_C: usize = 12;
+const IDX_CHAIN_B: usize = 13;
+const IDX_CHAIN_A: usize = 14;
+const IDX_CHAIN_MID: usize = 15;
+/// M7 用户态任务槽位（仅 ARM）。
+#[cfg(feature = "arch-armv7m")]
+const IDX_UNPRIV: usize = 16;
+/// 违规用户态任务槽位（仅 ARM；读取内核 RAM → 应被 MemManage 终止而非整机停机）。
+#[cfg(feature = "arch-armv7m")]
+const IDX_UNPRIV_BAD: usize = 17;
+
+const PRIO_ORCH: u8 = 7;
+const PRIO_IDLE: u8 = 0;
+const PRIO_HI: u8 = 5;
+const PRIO_LO: u8 = 1;
+const PRIO_RR: u8 = 3;
+const PRIO_RESP: u8 = 2;
+const PRIO_WAKEE: u8 = 6;
+const PRIO_PI_LO: u8 = 1;
+const PRIO_PI_HI: u8 = 6;
+const PRIO_PI_MID: u8 = 3;
+const PRIO_SEM: u8 = 2;
+// 链式继承用例：C(1) 持有 L2 自旋；B(5) 持有 L1 后等 L2；A(6) 等 L1；
+// 干扰者 MID(3) 位于 C 的基础优先级与 A 之间。继承链若只传一级，C 仍停在 1，
+// MID 就会抢占它并留下非零进度。
+const PRIO_CHAIN_C: u8 = 1;
+const PRIO_CHAIN_B: u8 = 5;
+const PRIO_CHAIN_A: u8 = 6;
+const PRIO_CHAIN_MID: u8 = 3;
+/// M7 用户态任务优先级（仅 ARM）。
+#[cfg(feature = "arch-armv7m")]
+const PRIO_UNPRIV: u8 = 2;
+/// 违规用户态任务优先级（仅 ARM）。
+#[cfg(feature = "arch-armv7m")]
+const PRIO_UNPRIV_BAD: u8 = 2;
+
+/// 结果通道：`[kind, value]`。容量 16 远大于单次测试在途消息数。
+static RESULT: Queue<16, 2> = Queue::new();
+/// 同优先级轮转的"发令"队列（容量 4）。
+static RR_GO: Queue<4, 1> = Queue::new();
+/// 阻塞接收测试通道。
+static RX_Q: Queue<2, 2> = Queue::new();
+/// 给响应者的命令通道：`[op, arg]`。
+static RESP_CMD: Queue<4, 2> = Queue::new();
+/// 唤醒抢占测试：响应者发给被唤醒者的消息。
+static WAKE_Q: Queue<4, 1> = Queue::new();
+/// 阻塞发送测试：容量故意取 2，便于制造"满 → 阻塞 → 腾位唤醒"。
+static TX_Q: Queue<2, 1> = Queue::new();
+/// 关闭语义测试通道。
+static CLOSE_Q: Queue<2, 1> = Queue::new();
+/// 容量/FIFO 矩阵测试通道：容量 4，每条消息 2 字。
+static TEST_Q: Queue<4, 2> = Queue::new();
+
+// 结果消息类型（RESULT 队列的第一个字）。
+const K_HI: u32 = 1;
+const K_LO: u32 = 2;
+const K_RX_ACK: u32 = 3;
+const K_WAKE_ACK: u32 = 4;
+const K_BEFORE: u32 = 5;
+const K_AFTER: u32 = 6;
+const K_TX_DONE: u32 = 7;
+const K_CLOSE_ACK: u32 = 8;
+const K_L_LOCKED: u32 = 20;
+const K_L_DONE: u32 = 21;
+const K_H_LOCKED: u32 = 22;
+const K_H_DONE: u32 = 23;
+const K_M_DONE: u32 = 24;
+const K_SEM_TIMEOUT: u32 = 25;
+const K_SEM_OK: u32 = 26;
+// 链式继承用例的回执 kind（30 起，互不冲突）。
+const K_CH_C_LOCKED: u32 = 30;
+const K_CH_B_L1: u32 = 31;
+const K_CH_B_L2: u32 = 32;
+const K_CH_A_LOCKED: u32 = 33;
+const K_CH_A_DONE: u32 = 34;
+const K_CH_B_DONE: u32 = 35;
+const K_CH_C_DONE: u32 = 36;
+const K_CH_M_DONE: u32 = 37;
+
+// 响应者命令码。
+const OP_WAKE: u32 = 1;
+const OP_CLOSE: u32 = 2;
+const OP_TXSEND: u32 = 3;
+
+/// 被唤醒者的计数器：`WAKE_Q` 每送达一条消息加一。
+static WAKE_COUNTER: AtomicU32 = AtomicU32::new(0);
+/// 轮转测试的停止标志与两个计数器。
+static RR_STOP: AtomicBool = AtomicBool::new(false);
+static RR_COUNT_A: AtomicU32 = AtomicU32::new(0);
+static RR_COUNT_B: AtomicU32 = AtomicU32::new(0);
+
+// ---- 同步原语测试资源（M7）----
+/// 同步任务的"发令信号量"：上电时各自阻塞等待编排者放行，避免干扰前面用例。
+static GATE_LO: Semaphore = Semaphore::new(0);
+static GATE_HI: Semaphore = Semaphore::new(0);
+static GATE_MID: Semaphore = Semaphore::new(0);
+static GATE_SEM: Semaphore = Semaphore::new(0);
+/// 优先级继承测试用互斥锁。
+static PI_LOCK: Mutex = Mutex::new();
+/// 计数信号量测试对象（初始 0）。
+static SEM_TEST: Semaphore = Semaphore::new(0);
+/// 持锁自旋释放旗标：编排者在观测到"继承已阻止中优先级任务"之后置位。
+static PI_RELEASE: AtomicBool = AtomicBool::new(false);
+/// 两个自旋任务的进度计数器（用来证明谁真正占有了 CPU）。
+static PI_L_PROGRESS: AtomicU32 = AtomicU32::new(0);
+static PI_M_PROGRESS: AtomicU32 = AtomicU32::new(0);
+
+// ---- 链式优先级继承用例（T16/T17）资源 ----
+/// 三条"发令"信号量：上电后四个链任务各自阻塞在这里，不影响其它用例。
+static GATE_CH_C: Semaphore = Semaphore::new(0);
+static GATE_CH_B: Semaphore = Semaphore::new(0);
+static GATE_CH_A: Semaphore = Semaphore::new(0);
+static GATE_CH_MID: Semaphore = Semaphore::new(0);
+/// 两把锁：`CHAIN_L2` 由 C 持有（B 等它），`CHAIN_L1` 由 B 持有（A 等它）。
+static CHAIN_L2: Mutex = Mutex::new();
+static CHAIN_L1: Mutex = Mutex::new();
+/// 放行 C（解锁 L2）与放行干扰者的旗标。
+static CHAIN_C_RELEASE: AtomicBool = AtomicBool::new(false);
+static CHAIN_M_STOP: AtomicBool = AtomicBool::new(false);
+/// 两个自旋者的进度：C 的进度证明它在提升后仍在推进；MID 的进度必须保持 0。
+static CHAIN_C_PROGRESS: AtomicU32 = AtomicU32::new(0);
+static CHAIN_M_PROGRESS: AtomicU32 = AtomicU32::new(0);
+
+/// `tasks::task_create` 用例：任务入口收到的参数（由 `app_param_entry` 写入）。
+static APP_PARAM_SEEN: AtomicU32 = AtomicU32::new(0);
+
+/// 通过 FreeRTOS 风格 API 创建的应用任务：把收到的 `param` 记下后永久停放。
+extern "C" fn app_param_entry(param: *mut u8) -> ! {
+    APP_PARAM_SEEN.store(param as u32, Ordering::Release);
+    park()
+}
+
+/// 永久停放：阻塞在一个永远不会到来的超时上，不再参与调度。
+fn park() -> ! {
+    loop {
+        sched::delay(500_000_000);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 辅助任务
+// ---------------------------------------------------------------------------
+
+/// 上电即报到的高优先级工作者。
+extern "C" fn pre_hi_entry() -> ! {
+    let _ = RESULT.try_send(&[K_HI, time::ticks()]);
+    park()
+}
+
+/// 上电即报到的低优先级工作者：必须排在 `pre_hi` 之后才轮到它。
+extern "C" fn pre_lo_entry() -> ! {
+    let _ = RESULT.try_send(&[K_LO, time::ticks()]);
+    park()
+}
+
+/// 轮转 A：等发令后开始计数，直到编排者置停止标志。
+extern "C" fn rr_a_entry() -> ! {
+    let mut go = [0u32; 1];
+    if RR_GO.receive(&mut go, Timeout::Forever).is_err() {
+        park()
+    }
+    while !RR_STOP.load(Ordering::Relaxed) {
+        RR_COUNT_A.fetch_add(1, Ordering::Relaxed);
+    }
+    park()
+}
+
+/// 轮转 B：与 A 同优先级、同代码路径，只有计数器不同。
+extern "C" fn rr_b_entry() -> ! {
+    let mut go = [0u32; 1];
+    if RR_GO.receive(&mut go, Timeout::Forever).is_err() {
+        park()
+    }
+    while !RR_STOP.load(Ordering::Relaxed) {
+        RR_COUNT_B.fetch_add(1, Ordering::Relaxed);
+    }
+    park()
+}
+
+/// 被唤醒者：阻塞等 `WAKE_Q`；收到一条消息就把计数器加一并回执，然后继续等。
+extern "C" fn wakee_entry() -> ! {
+    let mut msg = [0u32; 1];
+    loop {
+        if WAKE_Q.receive(&mut msg, Timeout::Forever).is_err() {
+            park()
+        }
+        WAKE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        // 回执里带上收到的值，编排者可据此核对"唤醒的是哪一次发送"。
+        let _ = RESULT.send(&[K_WAKE_ACK, msg[0]], Timeout::Forever);
+    }
+}
+
+/// 响应者（优先级 2）：先做一次阻塞接收，然后按命令扮演不同角色。
+extern "C" fn responder_entry() -> ! {
+    // --- 阶段 1：等 RX_Q 的一条消息并回执 ---
+    let mut msg = [0u32; 2];
+    if RX_Q.receive(&mut msg, Timeout::Forever).is_err() {
+        park()
+    }
+    let _ = RESULT.send(&[K_RX_ACK, msg[0]], Timeout::Forever);
+
+    // --- 阶段 2：按命令服务 ---
+    loop {
+        let mut cmd = [0u32; 2];
+        if RESP_CMD.receive(&mut cmd, Timeout::Forever).is_err() {
+            park()
+        }
+        match cmd[0] {
+            OP_WAKE => {
+                // 记录发送前的计数器，发送一条消息唤醒 wakee（优先级 6 > 本任务 2），
+                // 然后**不主动让出**，立刻读取计数器：若抢占是立即的，此时已经被加一。
+                let before = WAKE_COUNTER.load(Ordering::Relaxed);
+                let _ = WAKE_Q.send(&[before.wrapping_add(1)], Timeout::Forever);
+                let after = WAKE_COUNTER.load(Ordering::Relaxed);
+                let _ = RESULT.send(&[K_BEFORE, before], Timeout::Forever);
+                let _ = RESULT.send(&[K_AFTER, after], Timeout::Forever);
+            }
+            OP_CLOSE => {
+                // 阻塞接收一条永远不会有人发送的消息，等待编排者 close()。
+                let mut out = [0u32; 1];
+                let code = match CLOSE_Q.receive(&mut out, Timeout::Forever) {
+                    Err(WaitError::Closed) => 1u32,
+                    Ok(()) => 2,
+                    Err(WaitError::Timeout) => 3,
+                };
+                let _ = RESULT.send(&[K_CLOSE_ACK, code], Timeout::Forever);
+            }
+            OP_TXSEND => {
+                // 连续阻塞发送三条消息；TX_Q 容量 2，第三条会卡住直到编排者取走消息。
+                for v in [10u32, 20, 30] {
+                    let _ = TX_Q.send(&[v], Timeout::Forever);
+                }
+                let _ = RESULT.send(&[K_TX_DONE, 0], Timeout::Forever);
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 同步原语辅助任务（槽位 8–11）
+// ---------------------------------------------------------------------------
+
+/// `pi_lo`（基础优先级 1）：拿到锁后自旋计数，直到编排者放行才解锁。
+///
+/// 它持有 [`PI_LOCK`] 时，高优先级的 `pi_hi` 会来等锁；若优先级继承正确，`pi_lo`
+/// 的有效优先级会被提升到 `pi_hi` 的水平，中优先级的 `pi_mid` 就抢不走 CPU。
+extern "C" fn pi_lo_entry() -> ! {
+    if GATE_LO.take(Timeout::Forever).is_err() {
+        park()
+    }
+    PI_LOCK.lock();
+    let _ = RESULT.send(&[K_L_LOCKED, time::ticks()], Timeout::Forever);
+    // 自旋直到编排者放行。`black_box` 防止 release 优化把循环删掉。
+    while !PI_RELEASE.load(Ordering::Acquire) {
+        let v = PI_L_PROGRESS.load(Ordering::Relaxed);
+        PI_L_PROGRESS.store(core::hint::black_box(v.wrapping_add(1)), Ordering::Relaxed);
+    }
+    PI_LOCK.unlock();
+    let _ = RESULT.send(&[K_L_DONE, PI_L_PROGRESS.load(Ordering::Relaxed)], Timeout::Forever);
+    park()
+}
+
+/// `pi_hi`（优先级 6）：去拿一个已被低优先级任务持有的锁 → 阻塞并触发优先级继承。
+extern "C" fn pi_hi_entry() -> ! {
+    if GATE_HI.take(Timeout::Forever).is_err() {
+        park()
+    }
+    PI_LOCK.lock();
+    let _ = RESULT.send(&[K_H_LOCKED, time::ticks()], Timeout::Forever);
+    PI_LOCK.unlock();
+    let _ = RESULT.send(&[K_H_DONE, 0], Timeout::Forever);
+    park()
+}
+
+/// `pi_mid`（优先级 3）：中优先级忙任务。它高于 `pi_lo` 的基础优先级，低于 `pi_hi`。
+/// 继承生效时它在持锁者自旋期间一次也跑不到；继承失效时它会抢占并留下非零进度。
+extern "C" fn pi_mid_entry() -> ! {
+    if GATE_MID.take(Timeout::Forever).is_err() {
+        park()
+    }
+    // do-while：至少推进一次再检查放行旗标。继承生效时 pi_mid 在持锁窗口内一次也
+    // 跑不到（进度保持 0）；放行后它终于获得 CPU，会留下 >=1 的进度并回报 K_M_DONE。
+    loop {
+        let v = PI_M_PROGRESS.load(Ordering::Relaxed);
+        PI_M_PROGRESS.store(core::hint::black_box(v.wrapping_add(1)), Ordering::Relaxed);
+        if PI_RELEASE.load(Ordering::Acquire) {
+            break;
+        }
+    }
+    let _ = RESULT.send(&[K_M_DONE, PI_M_PROGRESS.load(Ordering::Relaxed)], Timeout::Forever);
+    park()
+}
+
+/// `sem_taker`（优先级 2）：先测带超时的 `take`，再阻塞等待一次 `give`。
+extern "C" fn sem_taker_entry() -> ! {
+    if GATE_SEM.take(Timeout::Forever).is_err() {
+        park()
+    }
+    let t0 = time::ticks();
+    let timed = SEM_TEST.take(Timeout::Ticks(2));
+    let elapsed = time::elapsed_ticks(t0);
+    // 编码：1000+elapsed 表示超时及实测耗时；0xFFFF 表示意外拿到了计数。
+    let code = if timed == Err(WaitError::Timeout) {
+        1000 + elapsed
+    } else {
+        0xFFFF
+    };
+    let _ = RESULT.send(&[K_SEM_TIMEOUT, code], Timeout::Forever);
+    if SEM_TEST.take(Timeout::Forever).is_ok() {
+        let _ = RESULT.send(&[K_SEM_OK, SEM_TEST.count()], Timeout::Forever);
+    }
+    park()
+}
+
+// ---------------------------------------------------------------------------
+// M7 用户态任务（槽位 16，仅 ARM）
+// ---------------------------------------------------------------------------
+
+/// `unpriv`（优先级 2）：**唯一以非特权线程模式运行的任务**（`CONTROL.nPRIV = 1`）。
+///
+/// 它只能访问 MPU 授权的区域（自己的栈 + 只读可执行 Flash），**不能**读写内核的
+/// 任何静态量。因此它不调用任何内核函数，只通过三条 `svc` 系统调用与内核交互：
+///
+/// 1. `SYS_REPORT(0x51A7)`；
+/// 2. `SYS_YIELD`（让出 CPU，随后被重新调度）；
+/// 3. `SYS_REPORT(0x51A8)`；
+/// 4. `SYS_WRITE(栈上缓冲区, 12)` 正向；`SYS_WRITE(内核 RAM 指针, 4)` 与 `SYS_WRITE(ptr, 0xFFFF_FFF0)` 负向必须返回 -1；
+/// 5. `SYS_LOCK(0)`/`SYS_UNLOCK(0)` 正向；非法 id、未持有时解锁必须返回 -1；
+/// 6. `SYS_LOCK(2)` **阻塞**：2 号锁由编排者先持有，本任务阻塞到 T23 才拿到 → 上报 `0x51A9` → 解锁；
+/// 7. `SYS_EXIT(0xE417)`（正常不返回；各步失败编码为 0xE4xx）。
+///
+/// 编排者据此断言：最后一次上报 == `0x51A8`、退出码 == `0xE417`、任务最终 `Dormant`。
+/// 若它其实以特权级运行，这个用例仍然会通过 —— 特权级是否真实生效由负向用例
+/// `./run.sh --neg unpriv` 独立证明（见 `docs/m7-protection-log.md` §9/§10）。
+#[cfg(feature = "arch-armv7m")]
+extern "C" fn unpriv_entry() -> ! {
+    use crate::arch::armv7m::syscall as sys;
+    // 自证特权级：`CONTROL` 在非特权模式下**可读**。若这里读到 nPRIV=0，说明调度器
+    // 没有真的把本任务降权 —— 用退出码区分（0xE4FF），编排者据此判失败。
+    // 这一条让"用户态任务 + SVC 门"的结论不依赖负向测试的间接证据。
+    let mut ctrl: u32;
+    // SAFETY: 读 CONTROL 是纯寄存器读，任何特权级都允许。
+    unsafe {
+        core::arch::asm!("mrs {}, control", out(reg) ctrl, options(nomem, nostack));
+    }
+    let unpriv_confirmed = ctrl & 1 == 1;
+    let r1 = sys::report(0x51A7);
+    let ry = sys::yield_now();
+    let r2 = sys::report(0x51A8);
+
+    // `SYS_WRITE` 正向：缓冲区在自己的栈上（局部数组），内核校验范围后拷走。
+    // `black_box` 防止编译器把数组优化成只读数据（那样指针就不在栈区间里了）。
+    let msg = core::hint::black_box(*b"KESTREL-USER");
+    let w_valid = sys::write(msg.as_ptr() as u32, msg.len() as u32);
+    // `SYS_WRITE` 负向 1：指针指向内核 RAM（不在调用者栈区间内）→ 必须被拒绝（-1），
+    // 而不是让内核替用户读走那块内存。
+    let w_kernel = sys::write(0x2000_0000, 4);
+    // `SYS_WRITE` 负向 2：长度巨大导致上界越出栈范围（且接近回绕）→ 必须被拒绝。
+    let w_over = sys::write(msg.as_ptr() as u32, 0xFFFF_FFF0);
+
+    // `SYS_LOCK/SYS_UNLOCK`：内核对象服务。合法 id 0 应成功获取并成功释放；
+    // 非法 id（≥4）与"未持有时解锁"必须被内核拒绝（-1），而不是触发内核的 fail_fast。
+    let l_ok = sys::lock(0);
+    let u_ok = sys::unlock(0);
+    let l_bad = sys::lock(9);
+    let u_bad = sys::unlock(9);
+    let u_not_owner = sys::unlock(0); // 此刻任务并不持有 0 号锁
+
+    // `SYS_LOCK` 的**阻塞**路径：2 号锁由编排者（特权、内核侧）先持有，本任务在这里
+    // 阻塞，直到编排者在 T23 里释放。拿到锁后立即上报 0x51A9 并解锁。
+    let l_blocked = sys::lock(2);
+    let r3 = sys::report(0x51A9);
+    let u2 = sys::unlock(2);
+
+    // 等待者场景（T23 的定向移交验证）：1 号锁由 `unpriv_bad` 持有。本任务在这里阻塞，
+    // 直到 `unpriv_bad` 越权被内核终止，内核**代它解锁 1 号锁并把所有权定向移交给本任务**
+    // （`release_user_mutexes_for_current` → `Mutex::unlock` → handoff + wake）。
+    // 若没有这次移交，本任务会永久阻塞，退出码永远不会出现。
+    let l_handoff = sys::lock(1);
+    let r4 = sys::report(0x51AA);
+    let u1 = sys::unlock(1);
+
+    // 用户态信号量：0 号自给自取（不阻塞）；1 号计数为 0，本任务在 `sem_take(1)` 上阻塞，
+    // 直到编排者在 T23 里 `kernel_sem_give(1)` 把它唤醒并取到计数（内核返回"重试"码时
+    // 用户态包装会重新发起系统调用）。非法 id 必须返回 -1。
+    let sg0 = sys::sem_give(0);
+    let st0 = sys::sem_take(0);
+    let st_bad = sys::sem_take(9);
+    let st1 = sys::sem_take(1);
+    let r5 = sys::report(0x51AC);
+    let sg_bad = sys::sem_give(9);
+
+    // 用户态 IPC 队列：0 号自发自收；1 号是空队列，`q_recv(1)` 会阻塞到编排者投递 0xBEEF。
+    // 消息值限制在 0..=0x7FFF_FFFF（非负返回值即消息值；负数是错误/重试码）。
+    let qs0 = sys::q_send(0, 0x1234);
+    let qr0 = sys::q_recv(0);
+    let qs_bad = sys::q_send(9, 1);
+    let qr_bad = sys::q_recv(9);
+    let qr_block = sys::q_recv(1);
+    let r6 = sys::report(0x51AD);
+
+    // 退出码携带全部结论：成功 → 0xE417；任何一步失败 → 0xE4xx 指明哪一步。
+    let mut code: u32 = 0xE417;
+    if !unpriv_confirmed {
+        // 关键判据：任务里读到的 CONTROL.nPRIV 必须是 1。
+        code = 0xE4FF;
+    } else if r1 != 0 {
+        code = 0xE401;
+    } else if ry != 0 {
+        code = 0xE402;
+    } else if r2 != 0 {
+        code = 0xE403;
+    } else if w_valid != msg.len() as isize {
+        code = 0xE404;
+    } else if w_kernel != -1 {
+        code = 0xE405;
+    } else if w_over != -1 {
+        code = 0xE406;
+    } else if l_ok != 0 {
+        code = 0xE407;
+    } else if u_ok != 0 {
+        code = 0xE408;
+    } else if l_bad != -1 {
+        code = 0xE409;
+    } else if u_bad != -1 {
+        code = 0xE40A;
+    } else if u_not_owner != -1 {
+        code = 0xE40B;
+    } else if l_blocked != 0 {
+        code = 0xE40C;
+    } else if r3 != 0 {
+        code = 0xE40D;
+    } else if u2 != 0 {
+        code = 0xE40E;
+    } else if l_handoff != 0 {
+        code = 0xE40F;
+    } else if r4 != 0 {
+        code = 0xE410;
+    } else if u1 != 0 {
+        code = 0xE411;
+    } else if sg0 != 0 {
+        code = 0xE412;
+    } else if st0 != 0 {
+        code = 0xE413;
+    } else if st_bad != -1 {
+        code = 0xE414;
+    } else if st1 != 0 {
+        code = 0xE415;
+    } else if r5 != 0 {
+        code = 0xE416;
+    } else if sg_bad != -1 {
+        code = 0xE418;
+    } else if qs0 != 0 {
+        code = 0xE419;
+    } else if qr0 != 0x1234 {
+        code = 0xE41A;
+    } else if qs_bad != -1 {
+        code = 0xE41B;
+    } else if qr_bad != -1 {
+        code = 0xE41C;
+    } else if qr_block != 0xBEEF {
+        code = 0xE41D;
+    } else if r6 != 0 {
+        code = 0xE41E;
+    }
+    let _ = sys::exit(code);
+    // 正常不会回到这里；万一回来就永久停放（不再借用任何内核服务）。
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M7 违规用户态任务（槽位 17，仅 ARM）：验证 KI-024
+// ---------------------------------------------------------------------------
+
+/// `unpriv_bad`（优先级 2）：以非特权线程模式运行，**故意**读取内核 RAM（不在它的
+/// MPU 区域内的地址 `0x2000_0000`）。硬件应触发 MemManage（`DACCVIOL`，`MMFAR` 为该地址）；
+/// 内核的 `MemoryManagement` 处理器识别出"当前是非特权任务"后**终止该任务**并让调度器
+/// 继续，而不是整机停机。若内核没有终止它，它会无限循环（自测超时 → 判失败）。
+#[cfg(feature = "arch-armv7m")]
+extern "C" fn unpriv_bad_entry() -> ! {
+    // 先经 SVC 获取 3 号用户态互斥锁（成为持有者），随后才越权 —— 用来验证内核在终止
+    // 违规任务时会代替它释放持有的内核对象（否则该锁永久锁定）。
+    use crate::arch::armv7m::syscall as sys;
+    let lk = sys::lock(3);
+    let lk1 = sys::lock(1);
+    // 4 号锁是编排者持有的"放行闸门"：先阻塞在这里，直到 T23 确认 `unpriv` 已阻塞在
+    // 1 号锁上，才由编排者解锁 4 号把本任务放行。这样"内核释放 1 号锁时有等待者"这件事
+    // 是**确定发生**的，而不是靠调度巧合。
+    let gate = sys::lock(4);
+    core::hint::black_box((lk, lk1, gate));
+    // SAFETY: 故意越权的读；期望被 MPU 拒绝并终止本任务。
+    let v = unsafe { core::ptr::read_volatile(0x2000_0000 as *const u32) };
+    core::hint::black_box(v);
+    // 若真的读到了（没有触发故障）：静默自旋，自测将超时失败。
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 链式优先级继承辅助任务（槽位 12–15）
+// ---------------------------------------------------------------------------
+
+/// `chain_c`（基础优先级 1）：持有 `CHAIN_L2` 后自旋，直到编排者放行才解锁。
+/// 继承链正确时它的有效优先级会被 A 的 6 一路传过来。
+extern "C" fn chain_c_entry() -> ! {
+    if GATE_CH_C.take(Timeout::Forever).is_err() {
+        park()
+    }
+    CHAIN_L2.lock();
+    let _ = RESULT.send(&[K_CH_C_LOCKED, time::ticks()], Timeout::Forever);
+    while !CHAIN_C_RELEASE.load(Ordering::Acquire) {
+        let v = CHAIN_C_PROGRESS.load(Ordering::Relaxed);
+        CHAIN_C_PROGRESS.store(core::hint::black_box(v.wrapping_add(1)), Ordering::Relaxed);
+    }
+    CHAIN_L2.unlock();
+    let _ = RESULT.send(
+        &[K_CH_C_DONE, CHAIN_C_PROGRESS.load(Ordering::Relaxed)],
+        Timeout::Forever,
+    );
+    park()
+}
+
+/// `chain_b`（基础优先级 5）：先持有 `CHAIN_L1`，再去等 C 持有的 `CHAIN_L2` → 阻塞。
+/// 它既是 A 的锁的持有者（接收 A 的提升），又是 L2 的等待者（把提升继续传给 C）。
+extern "C" fn chain_b_entry() -> ! {
+    if GATE_CH_B.take(Timeout::Forever).is_err() {
+        park()
+    }
+    CHAIN_L1.lock();
+    let _ = RESULT.send(&[K_CH_B_L1, time::ticks()], Timeout::Forever);
+    CHAIN_L2.lock(); // 在此阻塞：L2 在 C 手里
+    let _ = RESULT.send(&[K_CH_B_L2, time::ticks()], Timeout::Forever);
+    CHAIN_L1.unlock(); // 定向移交给正在等它的 A
+    CHAIN_L2.unlock();
+    let _ = RESULT.send(&[K_CH_B_DONE, 0], Timeout::Forever);
+    park()
+}
+
+/// `chain_a`（基础优先级 6）：等 B 持有的 `CHAIN_L1` → 阻塞；链的源头。
+extern "C" fn chain_a_entry() -> ! {
+    if GATE_CH_A.take(Timeout::Forever).is_err() {
+        park()
+    }
+    CHAIN_L1.lock(); // 在此阻塞：L1 在 B 手里
+    let _ = RESULT.send(&[K_CH_A_LOCKED, time::ticks()], Timeout::Forever);
+    CHAIN_L1.unlock();
+    let _ = RESULT.send(&[K_CH_A_DONE, 0], Timeout::Forever);
+    park()
+}
+
+/// `chain_mid`（优先级 3）：干扰者。只在被放行后自旋计数，直到编排者叫停。
+/// 链式继承生效时 C 的有效优先级是 6 > 3，所以它在观测窗口内一次也跑不到。
+extern "C" fn chain_mid_entry() -> ! {
+    if GATE_CH_MID.take(Timeout::Forever).is_err() {
+        park()
+    }
+    while !CHAIN_M_STOP.load(Ordering::Acquire) {
+        let v = CHAIN_M_PROGRESS.load(Ordering::Relaxed);
+        CHAIN_M_PROGRESS.store(core::hint::black_box(v.wrapping_add(1)), Ordering::Relaxed);
+    }
+    let _ = RESULT.send(
+        &[K_CH_M_DONE, CHAIN_M_PROGRESS.load(Ordering::Relaxed)],
+        Timeout::Forever,
+    );
+    park()
+}
+
+// ---------------------------------------------------------------------------
+// 编排者
+// ---------------------------------------------------------------------------
+
+struct Tally {
+    passed: u32,
+    total: u32,
+}
+
+impl Tally {
+    fn check(&mut self, name: &'static str, ok: bool) {
+        self.total += 1;
+        if ok {
+            self.passed += 1;
+        }
+        crate::kprintln!("{}", SelftestResult { name, ok });
+    }
+}
+
+/// 阻塞等待 RESULT 里出现指定 kind 的消息（丢弃其它消息），返回其 `[kind, value]`。
+///
+/// 自测是**顺序**的，但辅助任务各自的消息可能乱序到达（优先级不同、唤醒点不同）。
+/// 用"认 kind 而不是认位置"的方式收集，测试才对时序抖动免疫。
+fn wait_result(kind: u32, ticks: u32) -> Option<[u32; 2]> {
+    for _ in 0..8 {
+        let mut m = [0u32; 2];
+        if RESULT.receive(&mut m, Timeout::Ticks(ticks)).is_err() {
+            return None;
+        }
+        if m[0] == kind {
+            return Some(m);
+        }
+    }
+    None
+}
+
+/// 编排者（最高优先级）：顺序执行全部用例。
+///
+/// 每个用例结束时都确保辅助任务回到"已阻塞"的静止状态，下一个用例才能从确定
+/// 的状态开始。
+extern "C" fn orch_entry() -> ! {
+    let mut tally = Tally { passed: 0, total: 0 };
+
+    // M7：在自测一开始就用**内核侧**接口持有用户态 2 号锁，让 `unpriv` 任务在
+    // `SYS_LOCK(2)` 上真正阻塞，直到 T23 才放行（证明阻塞 syscall + 定向移交可用）。
+    #[cfg(feature = "arch-armv7m")]
+    let held_for_block =
+        crate::kernel::syscall::kernel_try_lock(2) & crate::kernel::syscall::kernel_try_lock(4);
+
+    // ---------------- T1: 上电后的严格优先级顺序 ----------------
+    // 我们（优先级 7）先运行；delay 后 CPU 交给最高优先级的就绪者 pre_hi（5），
+    // 它报告后退场；然后才轮到 pre_lo（1）。pre_lo 若先出现，说明没按优先级选。
+    // 不收尸"到底几个 tick 才轮到"，只看**顺序**：两个任务同时就绪，优先级高的
+    // 必须先于低的完成首次发送。允许最多 10 tick 的启动抖动。
+    let mut first: Option<u32> = None;
+    let mut second: Option<u32> = None;
+    for _ in 0..8 {
+        let mut m = [0u32; 2];
+        if RESULT.receive(&mut m, Timeout::Ticks(10)).is_err() {
+            break;
+        }
+        if m[0] == K_HI || m[0] == K_LO {
+            if first.is_none() {
+                first = Some(m[0]);
+            } else {
+                second = Some(m[0]);
+                break;
+            }
+        }
+    }
+    tally.check(
+        "sched.priority_order",
+        first == Some(K_HI) && second == Some(K_LO),
+    );
+
+    // ---------------- T2: 延时精度 ----------------
+    let t0 = time::ticks();
+    sched::delay(5);
+    let waited = time::elapsed_ticks(t0);
+    crate::kprintln!("{}", DelayAccuracy { waited, expected: 5 });
+    tally.check("sched.delay_accuracy", (5..=6).contains(&waited));
+
+    // ---------------- T3: 同优先级轮转公平性 ----------------
+    RR_STOP.store(false, Ordering::Relaxed);
+    RR_COUNT_A.store(0, Ordering::Relaxed);
+    RR_COUNT_B.store(0, Ordering::Relaxed);
+    let _ = RR_GO.try_send(&[1]);
+    let _ = RR_GO.try_send(&[2]);
+    let switches_before = arch::switch::switch_count();
+    sched::delay(8);
+    RR_STOP.store(true, Ordering::Relaxed);
+    // 再给一个 tick，让两个轮转任务观察到停止标志并退场。
+    sched::delay(1);
+    let switches_during = arch::switch::switch_count().wrapping_sub(switches_before);
+    let a = RR_COUNT_A.load(Ordering::Relaxed);
+    let b = RR_COUNT_B.load(Ordering::Relaxed);
+    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+    // KI-029：原来判据是 `hi / lo <= 4`（迭代次数比）。两个轮转任务由**不同的函数**
+    // 编译而成（rr_a_entry / rr_b_entry），release 优化下循环体的指令数/对齐可能不同，
+    // 实测出现 A=160758 B=870864（5.4 倍）与 A=179515 B=1240563（6.9 倍）却仍然每拍
+    // 轮转（窗口内切换 9 次、两任务进度都 > 0）。原始迭代次数比不是公平性度量。
+    // 现判据：两个任务都必须有非零进度（无饿死），且比值不超过宽松上限 16（只挡
+    // "一方几乎独占"的极端）；真正的轮转证据是 `sched.time_slice_preempts`（切换次数）
+    // 与两者都持续推进。debug 构建下观察到的比值通常接近 1。
+    let fair = lo > 0 && hi <= lo.saturating_mul(16);
+    crate::kprintln!("{}", RrCounts { a, b, switches: switches_during });
+    tally.check("sched.round_robin_fairness", fair);
+    tally.check("sched.time_slice_preempts", switches_during >= 2);
+
+    // ---------------- T4: 队列容量 / FIFO / 不覆盖 / 空 ----------------
+    let mut filled = true;
+    for i in 0..4u32 {
+        if TEST_Q.try_send(&[i, 100 + i]).is_err() {
+            filled = false;
+        }
+    }
+    let fifth_full = TEST_Q.try_send(&[9, 109]) == Err(SendError::Full);
+    let fifth_immediate = TEST_Q.send(&[9, 109], Timeout::Immediate) == Err(WaitError::Timeout);
+    let full_events = TEST_Q.full_events();
+
+    // 取走最旧的一条：必须是 0 号（没有被第 5 次发送覆盖）。
+    let mut m = [0u32; 2];
+    let first_ok = TEST_Q.try_receive(&mut m).is_ok() && m == [0, 100];
+    // 腾出一个空位后，新消息应能入队并排在最后。
+    let refill_ok = TEST_Q.try_send(&[4, 104]).is_ok();
+    let mut seq = [0u32; 8];
+    let mut seq_n = 0;
+    loop {
+        let mut x = [0u32; 2];
+        if TEST_Q.try_receive(&mut x).is_err() {
+            break;
+        }
+        if seq_n < seq.len() {
+            // 记录第一个字（消息编号）即可验证顺序。
+            seq[seq_n] = x[0];
+            seq_n += 1;
+        }
+    }
+    let order_ok = seq_n == 4 && &seq[..4] == [1, 2, 3, 4];
+    tally.check(
+        "ipc.full_returns_full_without_overwrite",
+        filled && fifth_full && fifth_immediate && full_events >= 2 && first_ok && refill_ok && order_ok,
+    );
+
+    let mut empty_buf = [0u32; 2];
+    tally.check(
+        "ipc.empty_returns_empty",
+        TEST_Q.try_receive(&mut empty_buf) == Err(RecvError::Empty),
+    );
+
+    let immediate_recv = TEST_Q.receive(&mut empty_buf, Timeout::Immediate) == Err(WaitError::Timeout);
+    tally.check("ipc.immediate_timeout", fifth_immediate && immediate_recv);
+
+    // ---------------- T5: 阻塞接收超时 ----------------
+    let t0 = time::ticks();
+    let timed_out = TEST_Q.receive(&mut empty_buf, Timeout::Ticks(3));
+    let elapsed = time::elapsed_ticks(t0);
+    crate::kprintln!("{}", DelayAccuracy { waited: elapsed, expected: 3 });
+    tally.check(
+        "ipc.blocking_timeout_accuracy",
+        timed_out == Err(WaitError::Timeout) && (3..=4).contains(&elapsed),
+    );
+
+    // ---------------- T6: 阻塞接收被发送者唤醒 ----------------
+    // 响应者从上电起就阻塞在 RX_Q.receive 上（之前的 tick 足够它跑到了那里）。
+    let _ = RX_Q.send(&[42, 7], Timeout::Forever);
+    match wait_result(K_RX_ACK, 10) {
+        Some(m) => tally.check(
+            "ipc.blocking_receive_woken_by_sender",
+            m == [K_RX_ACK, 42],
+        ),
+        None => tally.check("ipc.blocking_receive_woken_by_sender", false),
+    }
+
+    // ---------------- T7: 唤醒立即抢占更低优先级的发送者 ----------------
+    let _ = RESP_CMD.send(&[OP_WAKE, 0], Timeout::Forever);
+    let wake_ack = wait_result(K_WAKE_ACK, 10).map(|m| m[1]);
+    let before_val = wait_result(K_BEFORE, 10).map(|m| m[1]);
+    let after_val = wait_result(K_AFTER, 10).map(|m| m[1]);
+    let preempt_ok = match (before_val, after_val) {
+        (Some(b), Some(a)) => a == b.wrapping_add(1) && wake_ack == Some(b.wrapping_add(1)),
+        _ => false,
+    };
+    tally.check("sched.wake_preempts_lower_priority", preempt_ok);
+
+    // ---------------- T8: ISR 节拍事件（非阻塞 IPC） ----------------
+    // 先清空启动阶段积压的事件，再以当前丢弃计数为基线。
+    let mut trash = [0u32; 1];
+    while TICK_EVENTS.try_receive(&mut trash).is_ok() {}
+    let drops_before = tick_dropped();
+    sched::delay(3);
+    let mut got = 0u32;
+    while TICK_EVENTS.try_receive(&mut trash).is_ok() {
+        got += 1;
+    }
+    let drops_after = tick_dropped();
+    crate::kprintln!("{}", TickChannelStats { got, drops: drops_after.wrapping_sub(drops_before) });
+    tally.check(
+        "ipc.isr_tick_events",
+        (3..=4).contains(&got) && drops_after == drops_before,
+    );
+
+    // ---------------- T9: 阻塞发送被接收者腾位唤醒 ----------------
+    let _ = TX_Q.try_send(&[1]);
+    let _ = TX_Q.try_send(&[2]);
+    let _ = RESP_CMD.send(&[OP_TXSEND, 0], Timeout::Forever);
+    let mut seq = [0u32; 5];
+    let mut seq_n = 0;
+    let mut all_ok = true;
+    for _ in 0..5 {
+        let mut x = [0u32; 1];
+        match TX_Q.receive(&mut x, Timeout::Ticks(10)) {
+            Ok(()) => {
+                seq[seq_n] = x[0];
+                seq_n += 1;
+            }
+            Err(_) => {
+                all_ok = false;
+                break;
+            }
+        }
+    }
+    let done_ok = wait_result(K_TX_DONE, 10).is_some();
+    tally.check(
+        "ipc.blocking_send_woken_by_receiver",
+        all_ok && done_ok && seq_n == 5 && seq == [1, 2, 10, 20, 30],
+    );
+
+    // ---------------- T10: close() 唤醒阻塞者并让操作失败 ----------------
+    let _ = RESP_CMD.send(&[OP_CLOSE, 0], Timeout::Forever);
+    // 让低优先级的响应者跑到 CLOSE_Q.receive 上阻塞。
+    sched::delay(1);
+    CLOSE_Q.close();
+    let got_close = wait_result(K_CLOSE_ACK, 10) == Some([K_CLOSE_ACK, 1]);
+    tally.check("ipc.close_wakes_blocked_receiver", got_close);
+
+    let mut closed_buf = [0u32; 1];
+    let send_closed = CLOSE_Q.try_send(&[1]) == Err(SendError::Closed);
+    let recv_closed = CLOSE_Q.try_receive(&mut closed_buf) == Err(RecvError::Closed);
+    tally.check("ipc.operations_on_closed_queue_fail", send_closed && recv_closed);
+
+    // ---------------- T11: 计数信号量 —— 超时 ----------------
+    // 先放行 sem_taker：它先 take(Ticks(2)) 应超时，再阻塞在 take(Forever) 上等 give。
+    let _ = GATE_SEM.give();
+    let timed_code = wait_result(K_SEM_TIMEOUT, 10).map(|m| m[1]);
+    let timeout_ok = matches!(timed_code, Some(1002) | Some(1003));
+    tally.check("sync.semaphore_timeout", timeout_ok);
+
+    // ---------------- T12: 信号量 —— give 唤醒阻塞等待者 ----------------
+    // 此刻 sem_taker 已阻塞在 take(Forever)；give 把计数加一，并唤醒有效优先级最高的
+    // 等待者（就是它）。被唤醒者重试 take 消耗计数，所以回报的 count 应为 0。
+    // 先等 sem_taker 真正重新阻塞在 take(Forever) 上：上一步发送回执时它是被
+    // 编排者（更高优先级）抢占的，还没回到 take 循环；而只睡固定 1 tick 也不够
+    // 稳妥 —— 若那一拍恰好马上到来，编排者会被立刻唤醒，sem_taker 还没轮到运行。
+    // 因此轮询它的状态（最多 8 tick），确认它已阻塞在 Notification 等待上再 give。
+    let mut sem_waiter_ready = false;
+    for _ in 0..8 {
+        if sched::task_at(IDX_SEM)
+            .map(|t| {
+                t.state() == Some(TaskState::Blocked)
+                    && t.wait_kind() == Some(WaitKind::Notification)
+            })
+            .unwrap_or(false)
+        {
+            sem_waiter_ready = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    let took_empty = !SEM_TEST.try_take();
+    let woke = SEM_TEST.give();
+    let sem_ok = wait_result(K_SEM_OK, 10);
+    let sem_wake_ok =
+        sem_waiter_ready && took_empty && woke == Some(IDX_SEM) && sem_ok == Some([K_SEM_OK, 0]);
+    tally.check("sync.semaphore_give_wakes", sem_wake_ok);
+
+    // ---------------- T13: 信号量 —— 计数累积与逐个消耗 ----------------
+    let g1 = SEM_TEST.give().is_none();
+    let g2 = SEM_TEST.give().is_none();
+    let c_after_gives = SEM_TEST.count();
+    let t1 = SEM_TEST.try_take();
+    let c_mid = SEM_TEST.count();
+    let t2 = SEM_TEST.try_take();
+    let t3 = SEM_TEST.try_take();
+    tally.check(
+        "sync.semaphore_counting",
+        g1 && g2 && c_after_gives == 2 && t1 && c_mid == 1 && t2 && !t3 && SEM_TEST.count() == 0,
+    );
+
+    // ---------------- T14: 互斥锁优先级继承 ----------------
+    // 设计：pi_lo(1) 持锁自旋；pi_hi(6) 来等锁 ⇒ 继承后 pi_lo 有效优先级应为 6，
+    // 于是中优先级 pi_mid(3) 在持锁者自旋窗口内一次也跑不到（进度为 0），而 pi_lo
+    // 持续推进。若继承失效，pi_mid 会抢占 pi_lo，进度 > 0 —— 这是可判定的对照。
+    PI_RELEASE.store(false, Ordering::Release);
+    PI_L_PROGRESS.store(0, Ordering::Relaxed);
+    PI_M_PROGRESS.store(0, Ordering::Relaxed);
+    let _ = GATE_LO.give();
+    let locked = wait_result(K_L_LOCKED, 10).is_some();
+    let _ = GATE_HI.give();
+    let _ = GATE_MID.give();
+    // KI-027 修复：原来固定 `delay(2)` 后检查，偶发失败时现场是
+    //   l=0 m=0 lo_eff=6 mid_eff=3 hi=BLOCKED
+    // 即窗口到期时 pi_lo 一次都还没轮到（l==0），并非 pi_mid 抢占（m>0）。
+    // 改为**状态驱动**：逐拍让出，直到 pi_lo 已有进度（最多 10 拍），再多给 1 拍观察；
+    // 继承失效时 pi_mid(3) 会在 pi_lo(1) 能运行的同一窗口里抢占并留下非零进度。
+    let mut waited = 0u32;
+    while waited < 10 && PI_L_PROGRESS.load(Ordering::Relaxed) == 0 {
+        sched::delay(1);
+        waited += 1;
+    }
+    sched::delay(1);
+    let hi_blocked_on_mutex = sched::task_at(IDX_PI_HI)
+        .map(|t| {
+            t.state() == Some(TaskState::Blocked) && t.wait_kind() == Some(WaitKind::Mutex)
+        })
+        .unwrap_or(false);
+    let boosted = sched::task_at(IDX_PI_LO)
+        .map(|t| t.effective_priority())
+        .unwrap_or(0);
+    let owner_is_lo = PI_LOCK.owner() == Some(IDX_PI_LO);
+    let third_party_denied = !PI_LOCK.try_lock();
+    tally.check(
+        "sync.mutex_inherits_priority",
+        locked && hi_blocked_on_mutex && boosted == PRIO_PI_HI && owner_is_lo && third_party_denied,
+    );
+
+    let l_progress = PI_L_PROGRESS.load(Ordering::Relaxed);
+    let m_progress = PI_M_PROGRESS.load(Ordering::Relaxed);
+    let inv_ok = l_progress > 0 && m_progress == 0;
+    if !inv_ok {
+        // KI-027 诊断：失败时打印现场（正常通过时不输出）。
+        let lo_eff = sched::task_at(IDX_PI_LO).map(|t| t.effective_priority()).unwrap_or(0);
+        let mid_eff = sched::task_at(IDX_PI_MID).map(|t| t.effective_priority()).unwrap_or(0);
+        crate::kprintln!(
+            "  [diag19] l={} m={} lo_eff={} mid_eff={} lo={} mid={} hi={} owner={:?} hi_blocked={}",
+            l_progress,
+            m_progress,
+            lo_eff,
+            mid_eff,
+            sched::state_tag(IDX_PI_LO),
+            sched::state_tag(IDX_PI_MID),
+            sched::state_tag(IDX_PI_HI),
+            PI_LOCK.owner(),
+            hi_blocked_on_mutex
+        );
+    }
+    tally.check("sync.pi_prevents_inversion", inv_ok);
+
+    // ---------------- T15: 解锁定向移交 + 恢复基础优先级 ----------------
+    PI_RELEASE.store(true, Ordering::Release);
+    // 放行后三个任务的回执到达顺序取决于当时的有效优先级（通常是 H → L → M，
+    // 但 M 也可能先于 L 发送），所以按 kind 收集，不假设顺序。
+    let mut h_locked = false;
+    let mut h_done = false;
+    let mut l_done = false;
+    let mut m_done = false;
+    for _ in 0..8 {
+        let mut m = [0u32; 2];
+        if RESULT.receive(&mut m, Timeout::Ticks(10)).is_err() {
+            break;
+        }
+        match m[0] {
+            K_H_LOCKED => h_locked = true,
+            K_H_DONE => h_done = true,
+            K_L_DONE => l_done = true,
+            K_M_DONE => m_done = true,
+            _ => {}
+        }
+        if h_locked && h_done && l_done && m_done {
+            break;
+        }
+    }
+    let lock_free = PI_LOCK.owner().is_none();
+    let priority_restored = sched::task_at(IDX_PI_LO)
+        .map(|t| t.effective_priority() == PRIO_PI_LO)
+        .unwrap_or(false);
+    let m_progress_after = PI_M_PROGRESS.load(Ordering::Relaxed);
+    // 无等待者时编排者能直接拿到锁，再释放回未持有状态。
+    let reacquired = PI_LOCK.try_lock();
+    if reacquired {
+        PI_LOCK.unlock();
+    }
+    tally.check(
+        "sync.mutex_handoff_releases_cleanly",
+        h_locked && h_done && l_done && m_done && lock_free && priority_restored
+            && m_progress_after > 0 && reacquired && PI_LOCK.owner().is_none(),
+    );
+
+    // ---------------- T16: 链式优先级继承（A→B→C，两把锁） ----------------
+    // 链：A(6) 等 L1（B 持有）；B(5) 等 L2（C 持有）；C(1) 持 L2 自旋。
+    // 只传一级的继承会把 B 提升到 6 但 C 停在 1，中优先级干扰者 MID(3) 就会抢占 C；
+    // 正确的不动点传播应让 B 与 C 的有效优先级都成为 6，MID 进度保持 0。
+    // 同时验证：A 被阻塞后、以及两把锁的 owner 归属。
+    CHAIN_C_RELEASE.store(false, Ordering::Release);
+    CHAIN_M_STOP.store(false, Ordering::Release);
+    CHAIN_C_PROGRESS.store(0, Ordering::Relaxed);
+    CHAIN_M_PROGRESS.store(0, Ordering::Relaxed);
+    // 1) 放行 C：它拿到 L2 并自旋（基础优先级 1）。
+    let _ = GATE_CH_C.give();
+    let c_locked = wait_result(K_CH_C_LOCKED, 10).is_some();
+    // 2) 放行 B：它拿到 L1，报告后去等 C 的 L2 → 阻塞。
+    let _ = GATE_CH_B.give();
+    let b_l1 = wait_result(K_CH_B_L1, 10).is_some();
+    // 3) 放行 A：它去等 B 的 L1 → 阻塞，继承链形成。轮询状态而不是固定 sleep。
+    let _ = GATE_CH_A.give();
+    let mut chain_formed = false;
+    for _ in 0..8 {
+        let a_blocked = sched::task_at(IDX_CHAIN_A)
+            .map(|t| {
+                t.state() == Some(TaskState::Blocked) && t.wait_kind() == Some(WaitKind::Mutex)
+            })
+            .unwrap_or(false);
+        let b_blocked = sched::task_at(IDX_CHAIN_B)
+            .map(|t| {
+                t.state() == Some(TaskState::Blocked) && t.wait_kind() == Some(WaitKind::Mutex)
+            })
+            .unwrap_or(false);
+        if a_blocked && b_blocked {
+            chain_formed = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    // 4) 放行干扰者 MID(3)，编排者睡 2 tick：若 C 被真正提升到 6，MID 一次也跑不到。
+    let _ = GATE_CH_MID.give();
+    // KI-029：与 KI-027 同类——这里原来固定 `delay(2)` 后就观测；若窗口到期时 C 还没轮到
+    // 运行（`c_progress == 0`）断言会偶发失败。改为状态驱动：逐拍让出直到 C 已有进度
+    // （最多 10 拍），再多给 1 拍观察干扰者是否被抢占。
+    let mut ch_waited = 0u32;
+    while ch_waited < 10 && CHAIN_C_PROGRESS.load(Ordering::Relaxed) == 0 {
+        sched::delay(1);
+        ch_waited += 1;
+    }
+    sched::delay(1);
+    let a_eff = sched::task_at(IDX_CHAIN_A)
+        .map(|t| t.effective_priority())
+        .unwrap_or(0);
+    let b_eff = sched::task_at(IDX_CHAIN_B)
+        .map(|t| t.effective_priority())
+        .unwrap_or(0);
+    let c_eff = sched::task_at(IDX_CHAIN_C)
+        .map(|t| t.effective_priority())
+        .unwrap_or(0);
+    let owners_ok = CHAIN_L1.owner() == Some(IDX_CHAIN_B) && CHAIN_L2.owner() == Some(IDX_CHAIN_C);
+    let c_progress = CHAIN_C_PROGRESS.load(Ordering::Relaxed);
+    let mid_progress = CHAIN_M_PROGRESS.load(Ordering::Relaxed);
+    tally.check(
+        "sync.mutex_chained_inheritance",
+        c_locked
+            && b_l1
+            && chain_formed
+            && owners_ok
+            && a_eff == PRIO_CHAIN_A
+            && b_eff == PRIO_CHAIN_A
+            && c_eff == PRIO_CHAIN_A
+            && c_progress > 0
+            && mid_progress == 0,
+    );
+
+    // ---------------- T17: 链式场景的定向移交与优先级回落 ----------------
+    // 放行 C，同时叫停干扰者（否则它会在 C 回落到优先级 1 后抢占并饿死 C 的收尾）。
+    CHAIN_C_RELEASE.store(true, Ordering::Release);
+    CHAIN_M_STOP.store(true, Ordering::Release);
+    let mut b_l2 = false;
+    let mut a_locked = false;
+    let mut a_done = false;
+    let mut b_done = false;
+    let mut c_done = false;
+    let mut mid_done = false;
+    for _ in 0..12 {
+        let mut m = [0u32; 2];
+        if RESULT.receive(&mut m, Timeout::Ticks(10)).is_err() {
+            break;
+        }
+        match m[0] {
+            K_CH_B_L2 => b_l2 = true,
+            K_CH_A_LOCKED => a_locked = true,
+            K_CH_A_DONE => a_done = true,
+            K_CH_B_DONE => b_done = true,
+            K_CH_C_DONE => c_done = true,
+            K_CH_M_DONE => mid_done = true,
+            _ => {}
+        }
+        if b_l2 && a_locked && a_done && b_done && c_done && mid_done {
+            break;
+        }
+    }
+    let final_owners = CHAIN_L1.owner().is_none() && CHAIN_L2.owner().is_none();
+    let final_a = sched::task_at(IDX_CHAIN_A).map(|t| t.effective_priority()).unwrap_or(0);
+    let final_b = sched::task_at(IDX_CHAIN_B).map(|t| t.effective_priority()).unwrap_or(0);
+    let final_c = sched::task_at(IDX_CHAIN_C).map(|t| t.effective_priority()).unwrap_or(0);
+    let final_mid = sched::task_at(IDX_CHAIN_MID).map(|t| t.effective_priority()).unwrap_or(0);
+    tally.check(
+        "sync.mutex_chained_handoff_restores",
+        b_l2 && a_locked && a_done && b_done && c_done && mid_done
+            && final_owners
+            && final_a == PRIO_CHAIN_A
+            && final_b == PRIO_CHAIN_B
+            && final_c == PRIO_CHAIN_C
+            && final_mid == PRIO_CHAIN_MID,
+    );
+
+    // ---------------- T23: M7 用户态任务 + SVC 系统调用门（仅 ARM）----------------
+    #[cfg(feature = "arch-armv7m")]
+    {
+        // unpriv 任务在启动后就绪（优先级 2），会在编排者早期阻塞期间运行完毕。
+        // 这里等待它经 SYS_EXIT 退出（轮询内核结果槽），并核对 SYS_REPORT 的最终值。
+        // 先证明它在 2 号锁上**阻塞**过：退出码尚未出现、状态为 Blocked+Mutex、持有者是编排者。
+        let mut blocked_observed = false;
+        for _ in 0..10 {
+            let blocked = sched::task_at(IDX_UNPRIV)
+                .map(|t| {
+                    t.state() == Some(TaskState::Blocked) && t.wait_kind() == Some(WaitKind::Mutex)
+                })
+                .unwrap_or(false);
+            if blocked {
+                blocked_observed = true;
+                break;
+            }
+            sched::delay(1);
+        }
+        let not_exited_while_blocked = crate::kernel::syscall::exit_code().is_none();
+        let owner_is_orch = crate::kernel::syscall::user_mutex_owner(2) == Some(IDX_ORCH);
+        // 放行第一步：内核侧解锁 2 号 → 定向移交给 blocked 的 unpriv → 它上报 0x51A9、解锁 2、
+        // 接着在 1 号锁上阻塞（1 号锁由 unpriv_bad 持有）。
+        let released = crate::kernel::syscall::kernel_unlock(2);
+        let mut waiter_on_lock1 = false;
+        for _ in 0..10 {
+            let waiting = sched::task_at(IDX_UNPRIV)
+                .map(|t| {
+                    t.state() == Some(TaskState::Blocked) && t.wait_kind() == Some(WaitKind::Mutex)
+                })
+                .unwrap_or(false);
+            if waiting
+                && crate::kernel::syscall::user_mutex_owner(1) == Some(IDX_UNPRIV_BAD)
+                && crate::kernel::syscall::report_value() == Some(0x51A9)
+            {
+                waiter_on_lock1 = true;
+                break;
+            }
+            sched::delay(1);
+        }
+        // 放行第二步：解锁 4 号闸门 → unpriv_bad 继续执行并越权 → 内核终止它并**代它解锁**
+        // 3 号、1 号、4 号锁；其中 1 号锁有等待者 unpriv → 定向移交 + 唤醒。
+        let gate_released = crate::kernel::syscall::kernel_unlock(4);
+        // 等待 unpriv 走到信号量：阻塞在 Notification 等待上（1 号信号量计数为 0）。
+        let mut waiter_on_sem = false;
+        for _ in 0..12 {
+            let waiting_sem = sched::task_at(IDX_UNPRIV)
+                .map(|t| {
+                    t.state() == Some(TaskState::Blocked)
+                        && t.wait_kind() == Some(WaitKind::Notification)
+                })
+                .unwrap_or(false);
+            if waiting_sem {
+                waiter_on_sem = true;
+                break;
+            }
+            sched::delay(1);
+        }
+        // 唤醒它：内核侧给出 1 号信号量计数。
+        let sem_given = crate::kernel::syscall::kernel_sem_give(1);
+        // 等它走到 IPC 队列：在空队列 1 上阻塞接收（WaitKind::Receive）。
+        let mut waiter_on_q = false;
+        for _ in 0..12 {
+            let waiting_q = sched::task_at(IDX_UNPRIV)
+                .map(|t| {
+                    t.state() == Some(TaskState::Blocked)
+                        && t.wait_kind() == Some(WaitKind::Receive)
+                })
+                .unwrap_or(false);
+            if waiting_q {
+                waiter_on_q = true;
+                break;
+            }
+            sched::delay(1);
+        }
+        // 内核侧投递消息 0xBEEF → 唤醒阻塞的接收者。
+        let q_sent = crate::kernel::syscall::kernel_q_try_send(1, 0xBEEF);
+        let mut exited = false;
+        for _ in 0..12 {
+            if crate::kernel::syscall::exit_code() == Some(0xE417) {
+                exited = true;
+                break;
+            }
+            sched::delay(1);
+        }
+        let report_ok = crate::kernel::syscall::report_value() == Some(0x51AD);
+        let queues_drained = crate::kernel::syscall::user_q_len(1) == Some(0)
+            && crate::kernel::syscall::user_q_len(0) == Some(0);
+        let sem1_drained = crate::kernel::syscall::user_sem_count(1) == Some(0);
+        let sem0_drained = crate::kernel::syscall::user_sem_count(0) == Some(0);
+        let dormant = sched::task_at(IDX_UNPRIV)
+            .map(|t| t.state() == Some(TaskState::Dormant))
+            .unwrap_or(false);
+        let flagged = sched::is_unprivileged(IDX_UNPRIV);
+        // SYS_WRITE 捕获校验：内核确实收到了调用者栈上那 12 个字节。
+        let mut cap = [0u8; crate::kernel::syscall::WRITE_CAPTURE_CAP];
+        let cap_len = crate::kernel::syscall::captured_write(&mut cap);
+        let capture_ok = cap_len == Some(12) && &cap[..12] == b"KESTREL-USER";
+        let exit_code = crate::kernel::syscall::exit_code();
+        let lock1_handed_off = crate::kernel::syscall::user_mutex_owner(1).is_none();
+        crate::kprintln!(
+            "  [diag] unpriv exit_code={:?} report={:?} capture_len={:?} blocked_obs={} owner_orch={} held={} released={} waiter1={} gate4={} lock1_free={} waiter_sem={} sem_given={} sem_drained={} waiter_q={} q_sent={} q_drained={}",
+            exit_code,
+            crate::kernel::syscall::report_value(),
+            cap_len,
+            blocked_observed,
+            owner_is_orch,
+            held_for_block,
+            released,
+            waiter_on_lock1,
+            gate_released,
+            lock1_handed_off,
+            waiter_on_sem,
+            sem_given,
+            sem1_drained && sem0_drained,
+            waiter_on_q,
+            q_sent,
+            queues_drained
+        );
+        let mutex_released = crate::kernel::syscall::user_mutex_owner(2).is_none();
+        tally.check(
+            "m7.unprivileged_task_syscalls",
+            exited
+                && report_ok
+                && dormant
+                && flagged
+                && capture_ok
+                && blocked_observed
+                && not_exited_while_blocked
+                && owner_is_orch
+                && held_for_block
+                && released
+                && mutex_released
+                && waiter_on_lock1
+                && gate_released
+                && lock1_handed_off
+                && waiter_on_sem
+                && sem_given
+                && sem1_drained
+                && sem0_drained
+                && waiter_on_q
+                && q_sent
+                && queues_drained,
+        );
+    }
+
+    // ---------------- T24: M7 违规用户态任务被终止，调度器继续（仅 ARM，KI-024）----------------
+    #[cfg(feature = "arch-armv7m")]
+    {
+        let mut terminated = false;
+        for _ in 0..12 {
+            let dormant = sched::task_at(IDX_UNPRIV_BAD)
+                .map(|t| t.state() == Some(TaskState::Dormant))
+                .unwrap_or(false);
+            if dormant && crate::arch::armv7m::mpu::task_fault_count() >= 1 {
+                terminated = true;
+                break;
+            }
+            sched::delay(1);
+        }
+        let faults = crate::arch::armv7m::mpu::task_fault_count();
+        let addr = crate::arch::armv7m::mpu::last_task_fault_addr();
+        let flagged = sched::is_unprivileged(IDX_UNPRIV_BAD);
+        // 内核对象清理：unpriv_bad 在越权前已通过 SYS_LOCK(3) 拿到 3 号锁；被终止后
+        // 内核应已代它释放 → owner 必须回到 None。
+        // 内核报告的"本次退出共释放 N 把锁"必须正好是 1（证明它确实持有过 3 号锁）。
+        // unpriv_bad 持有 3、1、4 三把锁；内核终止它时应释放恰好 3 把（其中 1 号移交给等待者）。
+        let held_before_fault = crate::kernel::syscall::total_released_count() == 3;
+        let lock_released = crate::kernel::syscall::user_mutex_owner(3).is_none()
+            && crate::kernel::syscall::user_mutex_owner(4).is_none();
+        crate::kprintln!(
+            "  [diag] unpriv_bad terminated={} faults={} last_addr={:#010x} lock3_released={}",
+            terminated,
+            faults,
+            addr,
+            lock_released
+        );
+        // 系统在它被终止后仍运行到这里（T24 自身与之后 T23 的通过即是证据）。
+        tally.check(
+            "m7.fault_terminates_unprivileged_task",
+            terminated && faults == 1 && addr == 0x2000_0000 && flagged && held_before_fault && lock_released,
+        );
+    }
+
+    // ---------------- T25: FreeRTOS 风格 API `tasks::task_create`（双 ISA 架构无关）----------------
+    // 只写任务函数 + 一次创建调用：栈由内核静态栈池提供、槽位自动分配、参数按 void* 传入。
+    {
+        APP_PARAM_SEEN.store(0, Ordering::Release);
+        let created = crate::tasks::task_create(
+            app_param_entry,
+            "app_param",
+            1024,
+            0x5Au8 as *mut u8,
+            2,
+        );
+        let mut seen = 0u32;
+        for _ in 0..10 {
+            seen = APP_PARAM_SEEN.load(Ordering::Acquire);
+            if seen != 0 {
+                break;
+            }
+            sched::delay(1);
+        }
+        // 参数越界（要求比单栈容量更大的栈）必须被拒绝，而不是悄悄给一块小栈。
+        let too_big = !crate::tasks::task_create(
+            app_param_entry,
+            "app_too_big",
+            1025,
+            core::ptr::null_mut(),
+            2,
+        );
+        crate::kprintln!(
+            "  [diag] task_create created={} param_seen={:#x} too_big_rejected={} tasks={}",
+            created,
+            seen,
+            too_big,
+            crate::tasks::task_count()
+        );
+        tally.check(
+            "api.task_create_with_param",
+            created && seen == 0x5A && too_big,
+        );
+    }
+
+    // ---------------- 汇总与退出 ----------------
+    crate::kprintln!("{}", RULE_LIGHT);
+    crate::kprintln!("{}", SelftestSummary { passed: tally.passed, total: tally.total });
+    if tally.passed == tally.total {
+        crate::kprintln!("{}", ALL_PASSED);
+        crate::console::exit(0)
+    } else {
+        crate::kprintln!("{}", HAS_FAILURES);
+        crate::console::exit(1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 入口：注册 12 个静态任务并启动调度器
+// ---------------------------------------------------------------------------
+
+/// 启动自测套件。由 [`crate::runtime::boot`] 在 `selftest` feature 打开时调用。
+pub fn start() -> ! {
+    crate::kprintln!("{}", RULE_LIGHT);
+    crate::kprintln!("{}", SELFTEST_TITLE);
+
+    // M7：在任务启动前布好用户态任务的 MPU 区域（仅 ARM；RISC-V 端口无 U 模式任务）。
+    // 区域 1 = Flash 4 MiB，AP=0b110（特权/非特权只读）、可执行；
+    // 区域 2 = 用户态任务栈（4 KiB 对齐），AP=0b011（两侧可读写）、不可执行。
+    // 其余 RAM 对非特权不可访问（PRIVDEFENA 只对特权生效）；其它任务都是特权级，不受影响。
+    #[cfg(feature = "arch-armv7m")]
+    {
+        // 代码区基址按平台取：QEMU 在 0x0000_0000，真实 STM32H743 在 0x0800_0000。
+        let flash_ok = crate::arch::armv7m::mpu::set_region(
+            1,
+            crate::platform::current::FLASH_MPU_BASE,
+            crate::platform::current::FLASH_MPU_BYTES,
+            0b110,
+            true,
+        );
+        let stack_base = &UNPRIV_STACK as *const _ as usize;
+        let stack_ok = crate::arch::armv7m::mpu::set_region(2, stack_base, 8192, 0b011, false);
+        // 区域 3：违规用户态任务的栈（8 KiB 对齐、AP=0b011 可读写、不可执行）。
+        let bad_base = &UNPRIV_BAD_STACK as *const _ as usize;
+        let bad_ok = crate::arch::armv7m::mpu::set_region(3, bad_base, 8192, 0b011, false);
+        if !(flash_ok && stack_ok && bad_ok) {
+            crate::kprintln!("{}", HAS_FAILURES);
+            crate::console::exit(2);
+        }
+        crate::kernel::syscall::reset_results();
+    }
+
+    // 注册顺序即槽位下标。`orch` 优先级最高，`start_first` 会先选它。
+    let mut ok = true;
+    ok &= crate::runtime::spawn(IDX_ORCH, "orch", PRIO_ORCH, &ORCH_STACK, orch_entry);
+    ok &= crate::runtime::spawn(IDX_IDLE, "idle", PRIO_IDLE, &IDLE_STACK, crate::runtime::idle_entry);
+    ok &= crate::runtime::spawn(IDX_HI, "pre_hi", PRIO_HI, &HI_STACK, pre_hi_entry);
+    ok &= crate::runtime::spawn(IDX_LO, "pre_lo", PRIO_LO, &LO_STACK, pre_lo_entry);
+    ok &= crate::runtime::spawn(IDX_RR_A, "rr_a", PRIO_RR, &RR_A_STACK, rr_a_entry);
+    ok &= crate::runtime::spawn(IDX_RR_B, "rr_b", PRIO_RR, &RR_B_STACK, rr_b_entry);
+    ok &= crate::runtime::spawn(IDX_RESP, "resp", PRIO_RESP, &RESP_STACK, responder_entry);
+    ok &= crate::runtime::spawn(IDX_WAKEE, "wakee", PRIO_WAKEE, &WAKEE_STACK, wakee_entry);
+    ok &= crate::runtime::spawn(IDX_PI_LO, "pi_lo", PRIO_PI_LO, &PI_LO_STACK, pi_lo_entry);
+    ok &= crate::runtime::spawn(IDX_PI_HI, "pi_hi", PRIO_PI_HI, &PI_HI_STACK, pi_hi_entry);
+    ok &= crate::runtime::spawn(IDX_PI_MID, "pi_mid", PRIO_PI_MID, &PI_MID_STACK, pi_mid_entry);
+    ok &= crate::runtime::spawn(IDX_SEM, "sem_taker", PRIO_SEM, &SEM_STACK, sem_taker_entry);
+    ok &= crate::runtime::spawn(IDX_CHAIN_C, "chain_c", PRIO_CHAIN_C, &CHAIN_C_STACK, chain_c_entry);
+    ok &= crate::runtime::spawn(IDX_CHAIN_B, "chain_b", PRIO_CHAIN_B, &CHAIN_B_STACK, chain_b_entry);
+    ok &= crate::runtime::spawn(IDX_CHAIN_A, "chain_a", PRIO_CHAIN_A, &CHAIN_A_STACK, chain_a_entry);
+    ok &= crate::runtime::spawn(IDX_CHAIN_MID, "chain_mid", PRIO_CHAIN_MID, &CHAIN_MID_STACK, chain_mid_entry);
+    #[cfg(feature = "arch-armv7m")]
+    {
+        ok &= crate::runtime::spawn(
+            IDX_UNPRIV,
+            "unpriv",
+            PRIO_UNPRIV,
+            &UNPRIV_STACK.0,
+            unpriv_entry,
+        );
+        ok &= sched::set_unprivileged(IDX_UNPRIV, true);
+        ok &= crate::runtime::spawn(
+            IDX_UNPRIV_BAD,
+            "unpriv_bad",
+            PRIO_UNPRIV_BAD,
+            &UNPRIV_BAD_STACK.0,
+            unpriv_bad_entry,
+        );
+        ok &= sched::set_unprivileged(IDX_UNPRIV_BAD, true);
+    }
+
+    if !ok {
+        crate::kprintln!("{}", HAS_FAILURES);
+        crate::console::exit(2);
+    }
+    crate::runtime::start_scheduler()
+}

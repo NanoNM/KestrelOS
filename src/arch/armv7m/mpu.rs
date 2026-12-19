@@ -1,0 +1,265 @@
+//! Cortex-M4 MPU（Memory Protection Unit）—— M7 保护域的第一块硬件基石。
+//!
+//! # 实测事实（不是假设）
+//!
+//! 2026-12-18 在 QEMU 11.1.0 `mps2-an386` / `-cpu cortex-m4` 上读 `MPU_TYPE`
+//! （`0xE000_ED90`）得到 **`0x0000_0800` → `DREGION = 8` 个区域**，`CPUID = 0x410F_C240`。
+//! 所以"QEMU 不实现 MPU"的常见说法在这个 machine 上**不成立**：可以写真实硬件隔离。
+//! 证据与探针记录见 `docs/m7-protection-log.md`。
+//!
+//! # 本轮做到哪一步（诚实边界）
+//!
+//! 本模块只做**栈护栏**这一最小切片，**不是**完整的任务隔离：
+//!
+//! - ✅ 打开 MPU（`PRIVDEFENA = 1`：特权模式未被区域覆盖的地址仍走默认内存映射，
+//!   因此打开 MPU 对内核/驱动的既有访问是行为中性的）；
+//! - ✅ 打开 `SHCSR.MEMFAULTENA`，让越权访问进入 **MemManage** 而不是升级为 HardFault；
+//! - ✅ 提供 [`arm_no_access_guard`]：在指定地址放一个"任何特权级都不许读写执行"的区域；
+//! - ✅ `MemoryManagement`（MemManage）handler：打印 `FAIL-FAST` 标记 + 原因 + `MMFAR` 后停机（不恢复）。
+//! - ❌ **没有**把任务降到非特权级（`CONTROL.nPRIV`），**没有**按任务切换 MPU 区域，
+//!   所以任务之间仍然可以互相读写 —— 那部分见 `docs/known-issues.md` KI-001（仍未关闭）。
+//!
+//! # 为什么护栏对特权任务也生效
+//!
+//! MPU 的区域匹配**先于** `PRIVDEFENA` 的默认映射：只要地址落在某个已使能区域内，
+//! 访问权限就由该区域决定，与当前特权级无关（区域 AP=0b000 即无访问）。这正是
+//! "栈溢出写"无论发生在任务（线程模式）还是内核（处理模式）都能被抓住的原因。
+//!
+//! 区域优先级：**编号越小优先级越高**。护栏占用区域 0（最高），将来若要做按任务的
+//! 数据区，必须把护栏继续留在最小的编号上，否则会被背景区域覆盖而失效。
+//!
+//! # 寄存器速查（ARMv7-M 架构参考手册）
+//!
+//! | 寄存器 | 地址 | 用途 |
+//! | --- | --- | --- |
+//! | `MPU_TYPE` | `0xE000_ED90` | 只读：`DREGION = bits[15:8]` |
+//! | `MPU_CTRL` | `0xE000_ED94` | bit0 ENABLE，bit1 HFNMIENA，bit2 PRIVDEFENA |
+//! | `MPU_RNR` | `0xE000_ED98` | 选择区域号（0..DREGION-1） |
+//! | `MPU_RBAR` | `0xE000_ED9C` | 基址（低 5 位由 VALID 位控制，写入时用位 4 置 VALID） |
+//! | `MPU_RASR` | `0xE000_EDA0` | 大小 `SIZE=bits[5:1]`（`log2(bytes)-1`）、`AP=bits[26:24]`、`XN=bit28`、`ENABLE=bit0` |
+//! | `SCB_SHCSR` | `0xE000_ED24` | bit16 MEMFAULTENA |
+//! | `SCB_CFSR` | `0xE000_ED28` | bit7 MMARVALID：`MMFAR` 有效 |
+//! | `SCB_MMFAR` | `0xE000_ED34` | MemManage 出错地址 |
+//!
+//! 写入 `RBAR` 时**不**使用 VALID 位（置 0），区域号由 `RNR` 给出 —— 这是最简单、
+//! 也最容易读懂的方式。`RASR` 的 `SIZE` 字段编码是 `log2(字节数) - 1`：32 B → 4，
+//! 4 KiB → 11。
+
+use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use cortex_m_rt::exception;
+
+const MPU_TYPE: usize = 0xE000_ED90;
+const MPU_CTRL: usize = 0xE000_ED94;
+const MPU_RNR: usize = 0xE000_ED98;
+const MPU_RBAR: usize = 0xE000_ED9C;
+const MPU_RASR: usize = 0xE000_EDA0;
+const SCB_SHCSR: usize = 0xE000_ED24;
+const SCB_CFSR: usize = 0xE000_ED28;
+const SCB_MMFAR: usize = 0xE000_ED34;
+
+/// `MPU_CTRL.ENABLE`
+const CTRL_ENABLE: u32 = 1 << 0;
+/// `MPU_CTRL.PRIVDEFENA`：特权模式未被任何区域覆盖的地址使用默认映射。
+const CTRL_PRIVDEFENA: u32 = 1 << 2;
+/// `SCB_SHCSR.MEMFAULTENA`：使能 MemManage 异常（否则越权访问升级为 HardFault）。
+const SHCSR_MEMFAULTENA: u32 = 1 << 16;
+
+/// 栈护栏使用的区域号：固定为 0（最高优先级，不会被其它区域遮蔽）。
+pub const GUARD_REGION: u32 = 0;
+
+// ---- M7：违规任务的终止与诊断（KI-024）----
+//
+// 当 MemManage 来自一个**非特权任务**时，不再整机停机，而是终止该任务并把 CPU 交还
+// 调度器（其余任务继续运行）。特权代码（含内核自身）的 MemManage 仍按原样打印并停机：
+// 那说明内核/驱动有 bug，继续运行只会扩大损坏。
+static TASK_FAULT_COUNT: AtomicU32 = AtomicU32::new(0);
+static LAST_TASK_FAULT_ADDR: AtomicU32 = AtomicU32::new(0);
+
+/// 已被终止（因 MemManage）的非特权任务次数。
+pub fn task_fault_count() -> u32 {
+    TASK_FAULT_COUNT.load(Ordering::Acquire)
+}
+
+/// 最近一次被终止任务的出错地址（`MMFAR`；`MMARVALID=0` 时记为 0）。
+pub fn last_task_fault_addr() -> u32 {
+    LAST_TASK_FAULT_ADDR.load(Ordering::Acquire)
+}
+
+#[inline]
+fn rd(addr: usize) -> u32 {
+    // SAFETY: 全部是 ARMv7-M 系统寄存器固定地址，读无副作用。
+    unsafe { read_volatile(addr as *const u32) }
+}
+
+#[inline]
+fn wr(addr: usize, value: u32) {
+    // SAFETY: 同上，写的是本模块负责配置的 MPU/SCB 寄存器。
+    unsafe { write_volatile(addr as *mut u32, value) }
+}
+
+/// 硬件报告的区域数（`MPU_TYPE.DREGION`）。0 表示该核没有 MPU。
+#[inline]
+pub fn region_count() -> u32 {
+    rd(MPU_TYPE) >> 8 & 0xFF
+}
+
+/// 当前 `MPU_CTRL`（诊断/测试用）。
+#[inline]
+pub fn control() -> u32 {
+    rd(MPU_CTRL)
+}
+
+/// 初始化 MPU：使能 MemManage，打开 MPU（带特权默认映射）。
+///
+/// # 顺序
+///
+/// 1. 先写 `SHCSR.MEMFAULTENA`：保证之后任何越权都在 MemManage 被捕获，
+///    而不是变成没有专名、只能从 HFSR 反推的 HardFault；
+/// 2. 再把 `MPU_CTRL` 置 `ENABLE | PRIVDEFENA`。
+///
+/// `HFNMIENA = 0`：NMI/HardFault 处理期间 MPU 被硬件旁路 —— 这样即使
+/// 故障处理路径自身需要访问"不该访问"的地址也不会二次故障（本项目的故障
+/// handler 只访问系统寄存器与栈上已有的数据，保持最保守的配置）。
+///
+/// `region_count() == 0` 时直接返回（没有 MPU 的核上不应写这些寄存器）。
+pub fn init() {
+    if region_count() == 0 {
+        return;
+    }
+    let shcsr = rd(SCB_SHCSR) | SHCSR_MEMFAULTENA;
+    wr(SCB_SHCSR, shcsr);
+    // 先禁用再配置其它位是 ARM 推荐流程；这里只需确保 ENABLE 与 PRIVDEFENA 置位。
+    wr(MPU_CTRL, CTRL_ENABLE | CTRL_PRIVDEFENA);
+    // 指令同步屏障：保证 MPU 配置对后续取指/访存立即生效。
+    // SAFETY: 纯屏障指令，无内存副作用。
+    unsafe { core::arch::asm!("dsb", "isb", options(nomem, nostack)) };
+}
+
+/// 设置区域 `index` 的基址/大小/权限。返回是否成功（参数非法或区域号越界 → `false`）。
+///
+/// - `base`：必须按 `bytes` 对齐（MPU 硬件要求）；
+/// - `bytes`：2 的幂，范围 32 B ..= 4 GiB（`SIZE` 字段 `log2(bytes)-1` 取 4..=31）；
+/// - `ap`：`RASR.AP` 三位（`0b000` 无访问、`0b011` 特权全权、`0b110` 只读…）；
+/// - `executable`：`false` 时置 `XN`（禁止取指）。
+///
+/// 本函数只负责写区域寄存器，**不**修改 `MPU_CTRL`。
+pub fn set_region(index: u32, base: usize, bytes: usize, ap: u32, executable: bool) -> bool {
+    let regions = region_count();
+    if index >= regions || regions == 0 {
+        return false;
+    }
+    // bytes 必须是 2 的幂且 >= 32。
+    if bytes < 32 || !bytes.is_power_of_two() {
+        return false;
+    }
+    // 基址必须按区域大小对齐。
+    if base & (bytes - 1) != 0 {
+        return false;
+    }
+    let log2 = bytes.trailing_zeros(); // 32 → 5
+    if log2 > 32 {
+        return false;
+    }
+    let size_field = (log2 - 1) << 1; // bits[5:1]
+    let xn = if executable { 0 } else { 1 << 28 };
+    let rasr = 1 /* ENABLE */ | size_field | ((ap & 0b111) << 24) | xn;
+
+    wr(MPU_RNR, index);
+    wr(MPU_RBAR, base as u32);
+    wr(MPU_RASR, rasr);
+    // 配置寄存器写入后需要屏障，保证后续访问看到新权限。
+    // SAFETY: 纯屏障。
+    unsafe { core::arch::asm!("dsb", "isb", options(nomem, nostack)) };
+    true
+}
+
+/// 关闭区域 `index`（清 `RASR.ENABLE`）。
+pub fn clear_region(index: u32) -> bool {
+    if region_count() == 0 || index >= region_count() {
+        return false;
+    }
+    wr(MPU_RNR, index);
+    // 写 RASR 前必须先用 RNR 选中区域；不改基址。
+    wr(MPU_RASR, 0);
+    // SAFETY: 纯屏障。
+    unsafe { core::arch::asm!("dsb", "isb", options(nomem, nostack)) };
+    true
+}
+
+/// 在 `[base, base + bytes)` 上安装"任何特权级都无访问权限"的护栏区域。
+///
+/// 成功返回 `true`。护栏固定占用 [`GUARD_REGION`]（最高优先级）。
+///
+/// # 典型用法：任务栈底护栏
+///
+/// 栈向低地址增长，越界写会落在栈底以下。把护栏放在 `[栈底 - 32, 栈底)`：
+/// 任何对栈底以下 32 字节的读/写/取指都会触发 MemManage，而不会静默踩坏
+/// 相邻的静态变量（那才是栈溢出最难查的后果）。
+///
+/// 注意：护栏只拦住**这 32 字节**，不是整个栈下界以外。栈再往下溢出超过 32 字节
+/// 仍可能落在别的区域里 —— 这是 8 个区域的预算限制下的确定性选择，见模块文档。
+pub fn arm_no_access_guard(base: usize, bytes: usize) -> bool {
+    // AP = 0b000（无访问），XN = 1（不可执行），最小区域 32 字节。
+    set_region(GUARD_REGION, base, bytes, 0b000, false)
+}
+
+/// 撤掉栈护栏（自测收尾用）。
+pub fn disarm_guard() -> bool {
+    clear_region(GUARD_REGION)
+}
+
+/// MemManage 故障处理：打印原因与出错地址，然后停机。
+///
+/// # 为什么在这里"停机"而不是恢复任务
+///
+/// 当前还没有"终止违规任务并把 CPU 交还调度器"的机制（那需要把任务的退出路径、
+/// 锁/等待对象清理、以及非特权级切换一起设计）。在没有任何恢复语义之前，
+/// **带着已损坏的栈/内存继续跑**是最危险的选择；因此本切片选择可诊断地停机：
+/// 打印 `FAIL-FAST`（语言无关标记）+ 原因 + `MMFAR`，行为与内核的 `fail_fast` 一致。
+///
+/// 后续把它升级为"终止违规任务、调度器继续"时，唯一要改的是这里尾部：
+/// 把 `halt()` 换成标记当前任务死亡并请求切换。
+/// 函数名必须是 cortex-m-rt 的异常名 `MemoryManagement`（它导出符号
+/// `MemoryManagement` 并与向量表对齐）；写成 `MemManage` 会编译报错。
+/// `#[exception]` 生成的序言会把用到的寄存器压到 MSP，`MMFAR`/`CFSR` 在
+/// handler 里读取不受影响。
+#[exception]
+fn MemoryManagement() {
+    let cfsr = rd(SCB_CFSR);
+    let mmar_valid = cfsr & (1 << 7) != 0;
+    let mmfar = rd(SCB_MMFAR);
+
+    // ---- 分支 1：非特权任务的违规访问 → 终止该任务，调度器继续（KI-024）----
+    //
+    // 为什么这样能切走：故障发生在**线程模式**（非特权任务用 PSP）。处理器带着任务的
+    // 硬件异常帧进入本 handler；`sched::exit_current()` 把当前任务置 `Dormant` 并请求
+    // 重调度（挂起重调度异常）。本函数直接 `return`，异常返回时挂起的重调度被**尾链**
+    // 执行，它保存的正是这份异常帧所在的上下文，`on_context_saved` 看到 `Dormant`
+    // 不把它放回就绪位图，于是选中下一个就绪任务恢复 —— 故障任务再也不会被调度。
+    //
+    // 内核对象清理（第三轮续 9）：终止前调用 `syscall::release_user_mutexes_for_current()`
+    // 释放故障任务持有的用户态互斥锁（等待者会被定向移交唤醒）。仍不清理的部分见
+    // `docs/known-issues.md` KI-024（如任务可能持有、但非特权任务尚无法获取的内核内部对象）。
+    if crate::kernel::sched::current_unprivileged() {
+        TASK_FAULT_COUNT.fetch_add(1, Ordering::AcqRel);
+        LAST_TASK_FAULT_ADDR.store(if mmar_valid { mmfar } else { 0 }, Ordering::Release);
+        // 终止前释放它持有的用户态互斥锁（有等待者则定向移交，避免永久阻塞）。
+        let _released = crate::kernel::syscall::release_user_mutexes_for_current();
+        crate::kernel::sched::exit_current();
+        return;
+    }
+
+    // ---- 分支 2：特权代码违规 → 打印诊断并停机（原语义）----
+    // 语言无关的机器判定标记 + 本地化原因。
+    crate::kprintln!("{} {}", crate::text::FAIL_FAST_PREFIX, crate::text::MEMFAULT_DETECTED);
+    if mmar_valid {
+        crate::kprintln!("{} {:#010x}", crate::text::MEMFAULT_ADDR_LABEL, mmfar);
+    } else {
+        crate::kprintln!("{}", crate::text::MEMFAULT_NO_ADDR);
+    }
+    // 状态寄存器诊断：CFSR 的 MMFSR 低字节（IACCVIOL/DACCVIOL/MSTKERR/…）。
+    crate::kprintln!("{} {:#010x}", crate::text::MEMFAULT_CFSR_LABEL, cfsr);
+    crate::console::halt()
+}

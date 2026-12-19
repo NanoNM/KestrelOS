@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# KestrelOS 实机脚本：编译 → 烧录（probe-rs download）→ 校验 → 复位 → 抓 RTT 日志 → 判定结果。
+#
+# 适用：STM32F407（默认）与 STM32H743，SEGGER J-Link + probe-rs（0.32.0 实测）。
+# 与 ./run.sh 的关系：run.sh 管 QEMU（ARM/RISC-V），hw.sh 管真实芯片。
+#
+# 用法：
+#   ./hw.sh                        # 默认：F407 + release 演示固件，烧录复位后抓 3 s RTT 日志
+#   ./hw.sh --app                  # 构建并烧录用户应用固件（user/ 目录），抓 3 s RTT 日志
+#   ./hw.sh --selftest             # 构建并烧录 release 自测固件，等结论行并判定通过/失败（F407 应 25/25）
+#   ./hw.sh --realtime             # 构建并烧录实时性探针（realtime feature），等探针跑完并打印 [RT] 行
+#   ./hw.sh --chip h743 --app      # 换 STM32H743（--chip f407|h743，默认 f407）
+#   ./hw.sh --debug --app          # 用 debug 构建（默认 release；debug 自测在实机上会停住，见 KI-031）
+#   ./hw.sh --timeout 5 --app      # 抓 RTT 的秒数（selftest/realtime 默认等到结论/完成，最多 15 s）
+#   ./hw.sh --log f407-app.log     # 同时把 RTT 日志另存到文件
+#   ./hw.sh --verify               # 烧录后再跑一次 probe-rs verify
+#   ./hw.sh --build-only           # 只编译，不烧录
+#   ./hw.sh --no-build             # 跳过编译，直接烧录已有固件
+#   ./hw.sh --speed 1000           # 指定 SWD 速度（kHz，默认 probe-rs 自动）
+#   ./hw.sh --help
+#
+# 说明：
+# - 芯片名：F407 用 STM32F407VE（实测 DEV_ID 0x413、512 KiB Flash）；H743 用 STM32H743ZI。
+# - F407 运行中 `probe-rs read` 常返回垃圾值（halt 后才准），所以本脚本不读寄存器，只用 RTT 日志判定。
+# - 实机没有退出码：selftest 的通过/失败由日志里的「自测结论」行判定，脚本据此返回 0/1。
+# - 抓日志时 probe-rs attach 会占住探针；脚本结束会结束 attach 进程。
+
+set -u
+cd "$(dirname "$0")"
+
+CHIP=f407
+MODE=demo
+PROFILE=release
+DO_BUILD=1
+VERIFY=0
+TIMEOUT=""
+TIMEOUT_SET=0
+LOG_FILE=""
+SPEED=""
+
+usage() { awk 'NR>=2 { if ($0 !~ /^#/) exit; print }' "$0"; }
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --chip)
+            case "${2:-}" in
+                f407|stm32f407) CHIP=f407 ;;
+                h743|stm32h743) CHIP=h743 ;;
+                *) echo "--chip 只支持 f407 或 h743" >&2; exit 2 ;;
+            esac
+            shift ;;
+        --app)      MODE=app ;;
+        --selftest) MODE=selftest ;;
+        --realtime) MODE=realtime ;;
+        --demo)     MODE=demo ;;
+        --release)  PROFILE=release ;;
+        --debug)    PROFILE=debug ;;
+        --no-build) DO_BUILD=0 ;;
+        --build-only) DO_BUILD=1; MODE_BUILD_ONLY=1 ;;
+        --verify)   VERIFY=1 ;;
+        --timeout)  TIMEOUT="${2:?--timeout 需要一个秒数}"; TIMEOUT_SET=1; shift ;;
+        --log)      LOG_FILE="${2:?--log 需要一个文件路径}"; shift ;;
+        --speed)    SPEED="${2:?--speed 需要 kHz}"; shift ;;
+        -h|--help)  usage; exit 0 ;;
+        *) echo "未知参数: $1（用 --help 看用法）" >&2; exit 2 ;;
+    esac
+    shift
+done
+MODE_BUILD_ONLY="${MODE_BUILD_ONLY:-0}"
+
+# ---- 芯片 → probe-rs 芯片名 / Cargo feature ----
+if [[ "$CHIP" == "f407" ]]; then
+    PROBE_CHIP="STM32F407VE"
+    PLATFORM_FEATURE="platform-stm32f407"
+else
+    PROBE_CHIP="STM32H743ZI"
+    PLATFORM_FEATURE="platform-stm32h743"
+fi
+
+FEATURES="$PLATFORM_FEATURE"
+case "$MODE" in
+    app)      FEATURES="$FEATURES,app" ;;
+    selftest) FEATURES="$FEATURES,selftest" ;;
+    realtime) FEATURES="$FEATURES,realtime" ;;
+    demo)     : ;;
+esac
+
+TARGET=thumbv7em-none-eabi
+ELF="target/$TARGET/$PROFILE/KestrelOS"
+PROBE_ARGS=(--chip "$PROBE_CHIP" --protocol swd)
+if [[ -n "$SPEED" ]]; then PROBE_ARGS+=(--speed "$SPEED"); fi
+
+if ! command -v probe-rs >/dev/null 2>&1; then
+    echo "找不到 probe-rs（需要 J-Link + probe-rs，见 docs/stm32f407-port-log.md §1）" >&2
+    exit 127
+fi
+
+# ---- 1) 编译 ----
+if [[ "$DO_BUILD" -eq 1 ]]; then
+    echo "== 构建（chip=$CHIP, mode=$MODE, profile=$PROFILE, features=$FEATURES）=="
+    BUILD_ARGS=(--no-default-features --features "$FEATURES")
+    if [[ "$PROFILE" == "release" ]]; then BUILD_ARGS+=(--release); fi
+    cargo +stable build "${BUILD_ARGS[@]}" || { echo "!! 构建失败，未烧录" >&2; exit 1; }
+    echo
+fi
+
+if [[ "$DO_BUILD" -eq 0 || "$MODE_BUILD_ONLY" -eq 1 ]]; then
+    if [[ ! -f "$ELF" ]]; then
+        echo "找不到固件: $ELF（先去掉 --no-build 构建一次）" >&2; exit 1
+    fi
+fi
+if [[ "$MODE_BUILD_ONLY" -eq 1 ]]; then
+    echo "OK: 仅构建（$ELF）"
+    exit 0
+fi
+if [[ ! -f "$ELF" ]]; then echo "找不到固件: $ELF" >&2; exit 1; fi
+
+# ---- 2) 烧录（先复位再下载；F407 偶发 "Target device did not respond"，自动复位后重试一次）----
+echo "== 烧录（$PROBE_CHIP, $MODE, $PROFILE）=="
+DL_LOG="$(mktemp -t kestrel-hw-dl.XXXXXX)"
+probe-rs reset "${PROBE_ARGS[@]}" >/dev/null 2>&1 || true
+sleep 0.2
+if ! probe-rs download "${PROBE_ARGS[@]}" "$ELF" >"$DL_LOG" 2>&1; then
+    echo "  首次下载失败，复位后重试一次…"
+    probe-rs reset "${PROBE_ARGS[@]}" >/dev/null 2>&1 || true
+    sleep 0.5
+    if ! probe-rs download "${PROBE_ARGS[@]}" "$ELF" >"$DL_LOG" 2>&1; then
+        tail -n 4 "$DL_LOG" >&2
+        echo "!! 烧录失败（探针/目标状态？先 probe-rs reset 再试；USB 报 0xe00002c5 说明有别的 probe-rs 进程占着探针）" >&2
+        rm -f "$DL_LOG"
+        exit 1
+    fi
+fi
+tail -n 1 "$DL_LOG"
+rm -f "$DL_LOG"
+
+if [[ "$VERIFY" -eq 1 ]]; then
+    echo "== 校验 =="
+    probe-rs verify "${PROBE_ARGS[@]}" "$ELF" || { echo "!! 校验失败" >&2; exit 1; }
+fi
+
+# ---- 3) 复位并运行 ----
+echo "== 复位并运行 =="
+probe-rs reset "${PROBE_ARGS[@]}" >/dev/null 2>&1 || true
+sleep 0.15
+
+# ---- 4) 抓 RTT 日志 ----
+if [[ -n "$LOG_FILE" ]]; then
+    LOG="$LOG_FILE"
+    : > "$LOG"
+    TMP_LOG=""
+else
+    LOG="$(mktemp -t kestrel-hw.XXXXXX)"
+    TMP_LOG="$LOG"
+fi
+
+CLEANED=0
+ATTACH_PID=""
+cleanup() {
+    if [[ -n "$ATTACH_PID" ]] && kill -0 "$ATTACH_PID" 2>/dev/null; then
+        kill -TERM "$ATTACH_PID" 2>/dev/null || true
+        wait "$ATTACH_PID" 2>/dev/null || true
+    fi
+    if [[ "$CLEANED" -eq 0 && -n "$TMP_LOG" ]]; then rm -f "$TMP_LOG"; CLEANED=1; fi
+}
+trap cleanup EXIT
+
+probe-rs attach "${PROBE_ARGS[@]}" "$ELF" >"$LOG" 2>&1 &
+ATTACH_PID=$!
+
+if [[ "$MODE" == "selftest" ]]; then
+    LIMIT="${TIMEOUT:-15}"
+    DEADLINE=$(( $(date +%s) + LIMIT ))
+    while kill -0 "$ATTACH_PID" 2>/dev/null; do
+        if grep -aq "自测结论\|Verdict:" "$LOG" 2>/dev/null; then break; fi
+        if [[ "$(date +%s)" -ge "$DEADLINE" ]]; then break; fi
+        sleep 0.2
+    done
+elif [[ "$MODE" == "realtime" ]]; then
+    LIMIT="${TIMEOUT:-15}"
+    DEADLINE=$(( $(date +%s) + LIMIT ))
+    while kill -0 "$ATTACH_PID" 2>/dev/null; do
+        if grep -aq "实时性实测探针结束\|本平台没有 CPU 周期计数器" "$LOG" 2>/dev/null; then break; fi
+        if [[ "$(date +%s)" -ge "$DEADLINE" ]]; then break; fi
+        sleep 0.2
+    done
+else
+    SLEEP="${TIMEOUT:-3}"
+    sleep "$SLEEP"
+fi
+
+# 结束 attach 并打印日志（去掉 probe-rs 的进程结束提示）
+kill -TERM "$ATTACH_PID" 2>/dev/null || true
+wait "$ATTACH_PID" 2>/dev/null || true
+ATTACH_PID=""
+
+echo "== RTT 日志（${LOG}）=="
+tr -d '\r' < "$LOG" | grep -av "Received SIGTERM, exiting\|Exited by user request\|Received SIGINT, exiting" || true
+echo
+
+# ---- 5) 判定（实机没有退出码，只能看日志）----
+STATUS=0
+if [[ "$MODE" == "selftest" ]]; then
+    if grep -aq "全部通过\|all checks passed" "$LOG" && ! grep -aq "存在失败项\|\[失败\]\|\[FAIL\]" "$LOG"; then
+        echo "OK: 实机自测通过（release 构建应显示 25/25；debug 构建在实机上有停滞问题，见 KI-031）"
+    else
+        echo "!! 实机自测未通过或没有结论行（看上面日志；exit 1）" >&2
+        STATUS=1
+    fi
+elif [[ "$MODE" == "realtime" ]]; then
+    if grep -aq "实时性实测探针结束" "$LOG"; then
+        echo "OK: 实时性探针已跑完（数字见上面 [RT] 行；结果解读见 docs/realtime-measurements-f407.md）"
+    else
+        echo "!! 实时性探针没有跑完（超时或异常），exit 1" >&2
+        STATUS=1
+    fi
+else
+    echo "OK: 已烧录并复位（日志见上）"
+fi
+exit "$STATUS"

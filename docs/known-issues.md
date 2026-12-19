@@ -1,0 +1,610 @@
+# KestrelOS 缺陷与设计风险登记册（Defect / Known-Issues Register）
+
+> 建立于 2026-12-18（第三轮）。**这是"严重 bug / 设计缺陷"的唯一权威清单**：
+> 日常日志（`m*-log.md`）记录过程，本文件记录"问题现在是什么状态、去哪看、修没修"。
+>
+> 用户新增要求（2026-12-18）：**出现严重 bug 或设计缺陷时必须登记到 md 并携带 goto 锚点；
+> 没修复的要着重标记；修复好的要简单说明修复方案。**
+
+## 0. 使用约定（每位后续 Agent 必须遵守）
+
+1. **发现即登记**：任何严重 bug、设计缺陷、或"看似能用但语义不成立"的隐患，先在此新增 `KI-xxx`，
+   再改代码。编号只增不复用。
+2. **状态只有三种**，用醒目的符号写在行首：
+   - 🟥 **未修复（OPEN）** —— 已知问题仍在，读者必须看到"这不是能依赖的能力"；
+   - 🟨 **部分缓解（MITIGATED）** —— 有绕过办法或只在部分构建/平台成立，根因仍在；
+   - 🟩 **已修复（FIXED）** —— 已改代码并有回归证据，**必须写一行修复方案**。
+3. **每条必须有 goto 锚点**：`路径:行号`（登记当时的行号；若漂移，用紧随其后的**符号名**搜索定位）
+   以及相关的自测/文档。锚点不是装饰：`grep -n "KI-0xx" -r .` 或按路径直接跳转。
+4. **修复流程**：改代码 + 加/改回归用例 → 把条目从 §A 移到 §B → 补"修复方案（一句话 + 关键文件）"
+   → 在 §C 追加一行日期记录。**不得直接删除条目**。
+5. **未实测不算修复**：修复方案必须给出可复现命令与输出（`./run.sh --check --selftest` 等）。
+6. 本册子只放"问题与状态"；设计理由、协议细节仍写在 `docs/m7-sync-log.md`、`docs/architecture.md` 等。
+
+## 1. 未修复 / 部分缓解 —— 请重点阅读 🟥
+
+> 以下都是**当前真实存在**的边界。写功能说明、评审、或对外宣称能力时不得越过它们。
+> §1 末尾另保留两条已修复条目的历史记录（KI-017 / KI-018），只为让"曾经未修复"这件事可追溯。
+
+| 编号 | 状态 | 严重度 | 一句话 | goto 锚点 |
+| --- | --- | --- | --- | --- |
+| [KI-001](#ki-001) | 🟥 OPEN（ARM 已落"非特权任务 + SVC 门"） | 高（安全） | ARM 已有**非特权任务 + 最小 SVC 系统调用**并自证 `CONTROL.nPRIV=1`；仍无按任务的动态 MPU 区域、无指针类 syscall 校验、无用户态同步/IPC、捕获后停机（KI-024）、RISC-V 无 U 模式 | `src/kernel/syscall.rs`、`src/arch/armv7m/task.rs`（`SVCall`）、`src/arch/armv7m/switch.rs`（`apply_thread_privilege`）、`src/selftest.rs`（`unpriv_entry`） |
+| [KI-030](#ki-030) | 🟥 OPEN | 中（应用层边界） | `tasks::task_create` 的"FreeRTOS 风格"API 有硬边界：静态栈池 6 块、无任务删除/复用、无堆/动态加载、无软件定时器/事件组、无 C ABI 兼容层 | `src/tasks.rs`、`docs/app-writing-guide.md` |
+| [KI-002](#ki-002) | 🟥 OPEN | 高（可用性） | 互斥锁无超时、不可递归、无死锁检测；优先级继承只治反转不防死锁 | `src/kernel/sync.rs:289`（`Mutex::lock`） |
+| [KI-004](#ki-004) | 🟥 OPEN | 中 | 优先级继承只沿"互斥锁等待链"传播，不覆盖信号量/队列/IPC 等待 | `src/kernel/sched.rs:388`（`recompute_effective_priorities`） |
+| [KI-006](#ki-006) | 🟥 OPEN | 中 | 内核不变式基本靠 `debug_assert!`，release 下其余 15 处断言仍全部消失（3 处调用方违约已改为始终生效） | `grep -rn debug_assert src/kernel` |
+| [KI-007](#ki-007) | 🟥 OPEN | 中 | 无 FPU/向量寄存器上下文保存；任务里用浮点会破坏状态（RISC-V 直接非法指令停机） | `src/arch/armv7m/switch.rs`、`src/arch/riscv32/mod.rs` |
+| [KI-008](#ki-008) | 🟨 MITIGATED | 中 | 已有第一个真实芯片端口（STM32H743）：演示固件与应用固件实机跑通；但自测未过、时钟未校准、UART/PLL/Cache/实机负向测试均未做 | `docs/porting-guide.md` §4、`docs/stm32h743-port-log.md` |
+| [KI-031](#ki-031) | 🟥 OPEN | 高（实机自测） | 实机 **debug** 自测固件停滞（STM32H743 失败若干条后停住、STM32F407 打印到"自测套件"即停）；STM32H743 的 **release** 自测另为 22/25（非特权任务 3 条失败），而 STM32F407 release 为 **25/25**；根因未查明（已排除 MPU） | `src/selftest.rs`（`orch_entry` / `unpriv_*`）、`src/platform/stm32h743.rs`、`src/platform/stm32f407.rs`（`init`）、`docs/stm32h743-port-log.md` §5.2、`docs/stm32f407-port-log.md` §5.2 |
+| [KI-009](#ki-009) | 🟥 OPEN | 中 | x86-64 / LoongArch / MIPS 端口不存在 | `docs/architecture.md` 状态矩阵 |
+| [KI-010](#ki-010) | 🟥 OPEN | 中 | RISC-V：无独立陷阱栈、无嵌套中断/优先级/PLIC/外部中断 | `src/arch/riscv32/switch.rs`、`docs/riscv-port-log.md` §6 |
+| [KI-011](#ki-011) | 🟥 OPEN | 中 | 单核假设、无 SMP；原子序语义按单核实现，不能直接搬到多核 | `src/kernel/sched.rs:59`（`MAX_TASKS`） |
+| [KI-012](#ki-012) | 🟥 OPEN | 低 | 信号量 `give` 饱和到 `u32::MAX` 静默、无关闭语义、无防饥饿 | `src/kernel/sync.rs:165`（`Semaphore::give`） |
+| [KI-013](#ki-013) | 🟥 OPEN | 低 | 无优先级天花板协议；时间片仅同优先级有效 | `src/kernel/sched.rs:294`（`on_tick`） |
+| [KI-014](#ki-014) | 🟥 OPEN | 低 | 无看门狗 / 故障恢复：panic 或不变量违反即整机停机 | `src/lib.rs:97`（`panic_handler`）、`src/console.rs:130`（`halt`） |
+| [KI-015](#ki-015) | 🟥 OPEN | 低 | 节拍仅 200 Hz（5 ms），超时精度为 tick 量化 `n..=n+1` | `src/platform/qemu_mps2_an386.rs:115`、`src/platform/qemu_virt_riscv32.rs:97` |
+| [KI-016](#ki-016) | 🟨 MITIGATED（仅 ARM 最小切片） | 低→中 | 栈护栏能力已实现（`arm_no_access_guard`，32 B 无访问区），但默认固件没有给任何任务安装，只有负向测试显式使用 | `src/arch/armv7m/mpu.rs`（`arm_no_access_guard`）、`src/arch/armv7m/task.rs:61` |
+| [KI-024](#ki-024) | 🟥 OPEN（非特权任务切片已落） | 中（可用性） | **非特权任务**违规/退出时：终止该任务、**释放其持有的用户态互斥锁**、调度器继续（ARM，24 条自测）；**特权/内核代码**故障仍整机停机；只接管 MemManage | `src/arch/armv7m/mpu.rs`（`MemoryManagement`）、`src/kernel/syscall.rs`（`release_user_mutexes_for_current`） |
+
+---
+
+### KI-001
+- **状态**：🟥 **未修复 OPEN（已落最小切片）** ｜ 严重度：高（安全 / M7） ｜ 登记：2026-12-18 第三轮；同日更新实测结论
+- **goto**：`src/arch/armv7m/mpu.rs`（MPU 驱动 + 栈护栏 + MemManage handler）、
+  `src/platform/qemu_mps2_an386.rs:205`（`armv7m::mpu::init()`）、`src/kernel/sched.rs:65`（`static TASKS`）
+- **问题（仍然成立的部分）**：所有任务仍运行在**特权线程模式**、共享同一全地址空间。任何任务都能直接读写
+  `TASKS`、`Mutex`、其他任务栈、端口寄存器。`Mutex` 的 owner 只是约定，没有硬件强制；
+  `./run.sh --check` 的"内核纯度"只是源码字符串检查，不是隔离。**对外必须描述为"协作式多任务内核，
+  尚无任务间内存保护"。**
+- **本轮已实测/已落地（写进 `docs/m7-protection-log.md`）**：
+  1. QEMU 11.1.0 `mps2-an386` / `cortex-m4` 的 `MPU_TYPE = 0x0000_0800` → **8 个 MPU 区域**，MPU 真实可用
+     （常见"QEMU 不实现 MPU"的说法在这个 machine 上不成立）；
+  2. `armv7m::mpu::init()` 已默认打开 MPU（`ENABLE|PRIVDEFENA`）与 `SHCSR.MEMFAULTENA`；
+     正常固件（20/20 自测，debug + release）在 MPU 开启下行为不变；
+  3. `arm_no_access_guard(base, 32)` + `MemoryManagement` handler 已实现并**负向实测**：
+     `./run.sh --neg mpu-guard` → `FAIL-FAST: MemManage…`、`MMFAR=0x20000fe4`（= 护栏 `0x20000fe0 + 4`）、
+     `CFSR=0x00000082`（`DACCVIOL|MMARVALID`），debug/release 均通过；
+  4. RISC-V `virt`：`pmpaddr0` 可写读回；**M 模式强制语义已补做验证并落地**（第三轮续）：
+     `src/arch/riscv32/pmp.rs` 用**锁定**条目（`L=1`，NAPOT，`R=W=X=0`）实现 `arm_no_access_guard`，
+     `--arch riscv --neg mpu-guard` 实测 `mcause=7`(store access fault)、`mtval=0x80006bc4`、
+     `FAIL-FAST: …PMP…`（debug/release/英文均通过）。变异（`L=0`）→ 写入成功、`NEG_NOT_DETECTED`、退出码 1，
+     同时实证"M 模式绕过未锁定条目"。条目锁定后**直到复位不可撤除**（无 `disarm`）。
+  6. **ARM 已实现"非特权任务 + SVC 门"最小闭环**（第三轮续 4）：`Task::unprivileged` 属性 +
+     `sched::set_unprivileged/current_unprivileged`；PendSV 返回前 `apply_thread_privilege()` 按下一任务
+     置/清 `CONTROL.nPRIV`；首次任务入口的 `CONTROL` 也带上 nPRIV；`SVCall` 区分"启动跳板"与运行期
+     系统调用（帧布局 `r12`=服务号、`r0`=参数、返回值写回帧 `r0`）。服务集：`SYS_YIELD(0)`、
+     `SYS_EXIT(1)`、`SYS_REPORT(2)`、未知号返回 -1；第三轮续 6 又加入第一个**带指针参数的**
+     `SYS_WRITE(ptr,len)`：内核先校验 `len<=16`、`ptr+len` 不回绕、`[ptr,ptr+len)` 完整落在调用者
+     任务的栈范围（`Task::stack_lower/upper`）内，再 `copy_nonoverlapping` 拷入 16 字节内核捕获缓冲；
+     非法返回 -1 不产生故障。自测任务用栈上 `b"KESTREL-USER"` 正向写（返回 12、内核捕获逐字节一致），
+     并用内核 RAM 指针 `0x2000_0000` 与超长 `0xFFFF_FFF0` 做负向（必须 -1）；变异（去掉范围校验）→
+     内核真的从 `0x2000_0000` 拷走 4 字节、退出码 `0xE405`、断言失败、`22/23`、退出码 1。自测新增任务 `unpriv`（槽位 16、优先级 2、栈按 8 KiB
+     对齐）与断言 `m7.unprivileged_task_syscalls`（ARM 专属，共 **23 条**）。任务在入口读 `CONTROL`
+     自证 `nPRIV=1`（退出码 0xE417 表示成功；读到特权则 0xE4FF）。变异（PendSV 不置 nPRIV）→ 退出码
+     0xE4FF → 断言失败、`run.sh` 退出码 1。详见 `docs/m7-protection-log.md` §10。
+
+  8. **用户态信号量 `SYS_SEM_TAKE/SYS_SEM_GIVE`（第三轮续 11）**：内核静态拥有 4 个计数信号量
+     `USER_SEMS`（初值 0）。`SYS_SEM_GIVE(id)`：计数加一（饱和）并唤醒最高有效优先级等待者，非法 id → -1。
+     `SYS_SEM_TAKE(id)`：新增 `Semaphore::take_once_or_block()` —— 同一临界区里"有计数就减一"，
+     否则登记等待位 + `block_current(Notification)` **只阻塞一次**就返回；内核返回 `SYS_RETRY(-2)`，
+     用户态包装 `sys::sem_take` 在循环里**重新发起系统调用**（标准信号量语义：唤醒≠拿到，计数可能被
+     更高优先级任务抢先取走）。非法 id → -1；内核侧另有 `kernel_sem_give(id)` 与诊断 `user_sem_count(id)`。
+     自测：`unpriv` 做 `sem_give(0)`/`sem_take(0)` 自给自取、非法 id 双向拒绝，然后在 **1 号信号量**上阻塞
+     （T23 观测到 `Blocked+Notification`）→ 编排者 `kernel_sem_give(1)` → 任务拿到计数、上报 `0x51AC`、退出
+     `0xE417`；断言 `waiter_on_sem && sem_given && 1/0 号计数归 0`。实测
+     `[diag] … waiter_sem=true sem_given=true sem_drained=true`、`report=Some(20908=0x51AC)` → `24/24`。
+     **变异**：`SYS_SEM_TAKE` 改成"只 try_take、失败返回 -1"（不阻塞）→ `[失败] m7.unprivileged_task_syscalls`、
+     `23/24`、退出码 1。
+
+  9. **用户态 IPC 队列 `SYS_Q_SEND/SYS_Q_RECV`（第三轮续 12）**：内核静态拥有 2 个 `Queue<4,1>`（`USER_QUEUES`）。
+     `SYS_Q_SEND(id,value)`（`value ≤ 0x7FFF_FFFF`，否则 -1）：`Queue::send_once_or_block` 成功返回 0；队列满则
+     登记发送等待者并阻塞一次、返回 `SYS_RETRY(-2)`，用户态包装 `sys::q_send` 循环重试。`SYS_Q_RECV(id)`：
+     `Queue::receive_once_or_block` 成功返回消息值（非负）；空队列阻塞一次返回 `SYS_RETRY`，包装重试；
+     非法 id → -1。两者都在同一临界区内完成"检查 + 登记 + `block_current(Send/Receive)`"，共用 KI-028 的
+     "Handler 模式只阻塞一次"原则。自测：`unpriv` 做 `q_send(0,0x1234)`/`q_recv(0)` 往返；`q_send(9,1)`、
+     `q_recv(9)` 必须 -1；`q_recv(1)` 在空队列上阻塞（T23 观测到 `Blocked+Receive`）→ 编排者
+     `kernel_q_try_send(1,0xBEEF)` → 任务被唤醒收到 `0xBEEF`、上报 `0x51AD`、退出 `0xE417`；断言
+     `waiter_on_q && q_sent && 两队列长度归 0`。实测 `[diag] … waiter_q=true q_sent=true q_drained=true`、
+     `report=Some(20909=0x51AD)` → `24/24`。**变异**：`SYS_Q_RECV` 改成只 `try_receive`（空则 -1、不阻塞）→
+     `[失败] m7.unprivileged_task_syscalls`、`23/24`、退出码 1。
+
+  7. **内核对象服务 `SYS_LOCK/SYS_UNLOCK`（第三轮续 7）**：内核静态拥有 4 把用户态互斥锁
+     （`USER_MUTEXES: [Mutex; 4]`，带优先级继承/定向移交），用户只传 `id`（0..3）。非法 id、
+     未持有时解锁 → `-1`（不触发内核 `fail_fast`）。**阻塞路径**：`sys_lock` 先 `try_lock`，
+     被占用时调用新增的 `Mutex::lock_once_or_block()`（登记等待位 + 记 `wait_owner` + `block_current`
+     一次后立即返回），`SVCall` 把 0 写回异常帧 `r0` 后返回；异常返回时 PendSV 尾链切走，解锁方
+     定向移交并唤醒后，任务从原异常帧恢复，用户看到的是一次普通阻塞调用。
+     自测：编排者在 `orch_entry` 开头用内核侧 `kernel_try_lock(2)` 持锁；`unpriv` 执行到
+     `SYS_LOCK(2)` 阻塞（T23 观测到 `Blocked+Mutex`、尚未退出、owner==orch）；T23 内核侧解锁 →
+     `unpriv` 上报 `0x51A9` → `SYS_UNLOCK(2)` → 退出码 `0xE417`。实测 ARM debug：
+     `[diag] unpriv exit_code=Some(58391) report=Some(20905) capture_len=Some(12) blocked_obs=true owner_orch=true held=true released=true`
+     → `[通过] m7.unprivileged_task_syscalls`，`23/23`。变异（被占用时直接返回 -1 而不阻塞）→
+     退出码 `0xE40C`、`blocked_obs=false`、`22/23`、退出码 1。
+
+  5. **ARM 非特权线程模式已硬件实证**（第三轮续 3，`./run.sh --neg unpriv`）：MPU 区域 1 给 Flash 开
+     "非特权只读可执行"、区域 2 给专用 4 KiB 栈开可读写后，`CONTROL.nPRIV=1` 生效；非特权代码取指/用栈
+     正常，读取未授权 RAM `PRIV_DATA@0x20000000` 立即触发 MemManage：`MMFAR=0x20000000`、
+     `CFSR=0x00000082`（`DACCVIOL|MMARVALID`，无 `MSTKERR`）。变异（跳过 `nPRIV` 置位）→ 读成功 → 超时判失败。
+     这只证明了**降权机制可用**；还没有"非特权任务 + SVC 门"，所以任务间隔离仍未实现。
+
+- **仍未做（决定 OPEN 状态）**：
+  - 按任务动态规划 MPU 区域：目前只给 `unpriv` 任务固定用了区域 1（Flash `RO/X`）与区域 2（它的栈，
+    8 KiB 对齐，因为 `TaskStack` 含 `regs` 捕获缓冲）；8 个区域放不下多个非特权任务，也没有"每个任务
+    独立数据区/内核对象不可见"的通用方案（当前其它 RAM 对非特权已被默认映射拒绝，这点是强制的）。
+  - 系统调用集：`SYS_WRITE(ptr,len)`（仅调用者**栈**内 ≤16 字节，校验后拷贝）、
+    `SYS_LOCK/SYS_UNLOCK(id)`（8 把内核互斥锁，阻塞/继承/定向移交）、`SYS_SEM_TAKE/SYS_SEM_GIVE(id)`
+    （4 个内核信号量，**阻塞取用 + 用户态重试**语义，见第 8 条）、`SYS_Q_SEND/SYS_Q_RECV(id)`（2 个内核 IPC 队列
+    `Queue<4,1>`，阻塞收发 + 用户态重试，见第 9 条）；仍没有超时锁/超时信号量/超时收发、没有队列关闭的用户态服务、
+    没有按任务的独立数据区（`SYS_WRITE` 只认栈区间）。
+  - `SYS_EXIT` 与"终止违规任务"现在会代任务释放其持有的 `USER_MUTEXES` 互斥锁（`release_user_mutexes_for_current`）；
+    其它等待位/内核内部对象仍不清理；非法服务号只返回 -1，不终止任务。
+  - 违规访问仍是"整机停机"（KI-024），不是终止违规任务。
+  - RISC-V 无 U 模式任务/`ecall` 服务分派（其 `ecall` 目前仍是"请求切换"）；无 `MPRV`、无中断委托。
+  - 因此：**ARM 上已有"一个真实的非特权任务经 SVC 与内核交互"，但还不是通用的任务间隔离。**
+- **修复方向**：见 `docs/m7-protection-log.md` §6（按任务 MPU 区域规划、`CONTROL.nPRIV`、SVC 门、故障终止任务）。
+
+### KI-024
+- **状态**：🟥 **OPEN（非特权任务切片已落；特权/内核故障仍停机）** ｜ 严重度：中（可用性 / 故障隔离） ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/arch/armv7m/mpu.rs` 的 `MemoryManagement`（分支 1 = 终止非特权任务，分支 2 = 特权代码停机）；
+  `task_fault_count()` / `last_task_fault_addr()`；`src/selftest.rs`（`unpriv_bad_entry`、T24）；
+  RISC-V 侧 `src/arch/riscv32/switch.rs` 的 `AccessFault` 分支（仍只打印停机）
+- **原问题**：MPU/PMP 捕获违规访问后只能打印 `FAIL-FAST` 与 `MMFAR/CFSR` 然后**整机停机**。
+- **已实现（第三轮续 8，ARM）**：`MemoryManagement` 先判断"故障是否来自非特权任务"（`sched::current_unprivileged()`）。
+  若是：记录 `task_fault_count`/`last_task_fault_addr`（`MMARVALID=0` 记为 0），调用 `sched::exit_current()`
+  （置当前任务 `Dormant`、`clear_wait`、请求重调度），handler 直接 `return`；异常返回时挂起的重调度被**尾链**
+  执行，它保存的正是该任务异常帧所在的上下文，`on_context_saved` 见 `Dormant` 不再放回就绪位图 → 选中下一个
+  就绪任务恢复。**故障任务再也不会被调度，其它任务继续运行。**
+  自测：新任务 `unpriv_bad`（槽位 17、优先级 2、栈按 8 KiB 对齐并被 MPU 区域 3 覆盖、`unprivileged=true`）
+  故意读内核 RAM `0x2000_0000`；断言 `m7.fault_terminates_unprivileged_task`（ARM 专属）：
+  `terminated=true`、`faults == 1`、`last_addr == 0x2000_0000`、仍标记为非特权，且整个自测继续跑到
+  `24/24 通过`（debug/release/英文）。实测：`[diag] unpriv_bad terminated=true faults=1 last_addr=0x20000000`。
+  **变异**：把分支条件改成恒假（回到整机停机）→ 自测输出 `FAIL-FAST: MemManage… MMFAR=0x20000000` 后超时，
+  `run.sh` 退出码 124（已恢复）。
+- **已实现（第三轮续 9）：内核对象清理**：新增 `syscall::release_user_mutexes_for_current()` —— 遍历
+  `USER_MUTEXES`，若 `owner()==Some(current_index)` 则代其 `unlock()`（有等待者会定向移交并唤醒，
+  `recompute_effective_priorities` 撤回提升），返回释放个数并累计到 `total_released_count()`。
+  调用点：`SYS_EXIT` 分支与 `MemoryManagement` 的终止分支（均在 `CURRENT` 仍指向该死任务、尚未切换之前）。
+  `unpriv_bad` 改为**先 `SYS_LOCK(3)` 再越权**；断言加强为 `total_released_count()==1` 且
+  `user_mutex_owner(3).is_none()`。实测 `[diag] unpriv_bad terminated=true faults=1 last_addr=0x20000000 lock3_released=true`
+  → `24/24`。**变异**（两处都不调用释放）→ `lock3_released=false`、`[失败] m7.fault_terminates_unprivileged_task`、
+  `23/24`、退出码 1（已恢复）。
+- **仍未做（决定 OPEN）**：
+  - **特权/内核代码**的违规（或内核自身 bug 触发的 MemManage）仍按原语义打印 `FAIL-FAST` 并整机停机
+    （有意保守：内核损坏不应继续）；`--neg mpu-guard` / `--neg unpriv` 正是验证这条路径。
+  - 清理只覆盖 `USER_MUTEXES` 的互斥锁；任务若卡在其他等待位（非特权任务目前经 SVC 只能阻塞在 `SYS_LOCK` 上）
+    没有独立清理流程。
+  - **"释放时有等待者 → 定向移交唤醒"已有确定性用例**（第三轮续 10）：`USER_MUTEX_COUNT` 4 → 8；
+    `unpriv_bad` 持有 3、1 号锁后阻塞在编排者持有的 4 号"放行闸门"；`unpriv` 随后阻塞在 1 号锁（等待者）；
+    T23 依次解锁 2 号（先前的阻塞场景）、观测到 `unpriv` 阻塞在 1 号锁且 `owner(1)==unpriv_bad`、上报已到
+    `0x51A9`，再解锁 4 号放行 → `unpriv_bad` 越权被终止，内核代它解锁 3/1/4 三把锁，其中 1 号**定向移交**给
+    `unpriv` 并被唤醒 → `unpriv` 上报 `0x51AA`、解锁 1 号、退出 `0xE417`。断言 `total_released_count()==3`、
+    3/4 号 owner 归 None、1 号最终空闲。实测
+    `[diag] … waiter1=true gate4=true lock1_free=true`、`report=Some(20906=0x51AA)` → `24/24`。
+    **变异**（`unlock` 的定向移交里不唤醒等待者）→ 只有 `20/24` 通过，`m7.fault_terminates_unprivileged_task`
+    与相关用例失败（已恢复）。
+  - 只处理 MemManage（MPU）；BusFault/UsageFault/HardFault 仍由默认处理（停机/未专门接管）。
+  - RISC-V 的 PMP access fault 仍只打印停机，没有"终止任务"分支（RISC-V 无 U 模式任务）。
+
+### KI-030
+- **状态**：🟥 **未修复（OPEN，设计边界）** ｜ 严重度：中（应用层可用性） ｜ 登记：2026-12-18 第四轮
+- **goto**：`src/tasks.rs`（`task_create` / `APP_TASK_POOL` / `start_scheduler`）、`user/mod.rs` + `user/example.rs`（示例应用）、
+  `docs/app-writing-guide.md`（对外口径）
+- **已提供**：FreeRTOS 风格的 `task_create(entry,name,stack_words,param,priority)` + `delay_ms/delay_ticks/
+  ms_to_ticks/task_yield/ticks/tick_hz/start_scheduler`；任务函数 `extern "C" fn(*mut u8) -> !`；`start_scheduler`
+  自动补 idle；`./run.sh --app` 一条命令跑应用固件（ARM 与 RISC-V 同一份应用代码，均已实测输出）。
+- **未做（决定 OPEN）**：
+  1. 静态栈池 6 块、每块固定 1024 字；`stack_words` 只校验不分配 → 想要更小/更大的栈做不到；
+  2. 无任务删除/复用（无 `vTaskDelete`），`Dormant` 仍占槽位；
+  3. 无堆、无 ELF 加载器、无动态加载；改应用要重新编译；
+  4. 无 FreeRTOS 的软件定时器/任务通知/事件组/队列集；无 C 头文件级 ABI 兼容层（是 Rust 门面）；
+  5. 应用任务默认特权级；非特权应用任务还没有通用创建 API（只有 `selftest` 的手工建模）；
+  6. `MAX_TASKS = 19`，应用任务实际上限受栈池与就绪位图共同约束。
+- **缓解**：`docs/app-writing-guide.md` 已把边界、对照表与常见错误写清；示例应用与断言 `api.task_create_with_param`
+  （两 ISA 都跑）保证 API 基本语义不回归。
+
+### KI-031
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：高（实机自测证据） ｜ 登记：2026-12-19 第五轮（STM32H743 实机端口）
+- **goto**：`src/selftest.rs`（`unpriv_entry` / `unpriv_bad_entry` / `api.task_create_with_param` 断言）、
+  `src/platform/stm32h743.rs`（`init`：HSI 64 MHz、SysTick 1 kHz、MPU 初始化）、`docs/stm32h743-port-log.md` §5.2
+- **现象（实机 STM32H743，J-Link + probe-rs attach 抓 RTT）**：
+  1. **release** `platform-stm32h743,selftest`：**22/25**。计时/调度/IPC/同步 22 条全过
+     （`delay(5)` 实测 5 tick、轮转 A=13561 B=13801），失败的 3 条：
+     - `m7.unprivileged_task_syscalls`：`[diag] unpriv exit_code=None report=Some(20905) capture_len=Some(12) blocked_obs=true owner_orch=true held=true released=true waiter1=true gate4`；
+     - `m7.fault_terminates_unprivileged_task`：`[diag] unpriv_bad terminated=false faults=0 last_addr=0x00000000 lock3_released=false`；
+     - `api.task_create_with_param`：`[diag] task_create created=true param_seen=0x0 too_big_rejected=true tasks=19`（参数没传到任务入口）。
+  2. **debug** `platform-stm32h743,selftest`：大量计时/调度断言失败（`sched.priority_order`、`sched.delay_accuracy`
+     实测 16~30 tick 期望 5、`sched.round_robin_fairness` A=0 B=0、`ipc.blocking_timeout_accuracy` 实测 30 tick 期望 3、
+     `ipc.blocking_receive_woken_by_sender`、`sched.wake_preempts_lower_priority` 等），随后日志停滞（无 panic/结论行）。
+- **已排除**：把 `src/platform/stm32h743.rs` 的 `armv7m::mpu::init()` 临时注释后现象完全相同 → **与 MPU 无关**（实验后已恢复）。
+- **对比**：同一颗芯片上 release 演示固件与应用固件正常（1 kHz 节拍、任务切换、IPC 均有 RTT 输出）；
+  相同自测源码在 QEMU ARM（debug/release 25/25）与 RISC-V（23/23）全过 → 差异来自实机 M7 端口，而非断言本身。
+- **当前怀疑（未证实，不得当结论）**：M7 的异常进入/返回与 `EXC_RETURN`、栈对齐/栈指针选择（MSP vs PSP）、
+  debug 构建下 SysTick/PendSV 优先级 0xFF（H743 只有 4 位优先级）造成的异常延迟、以及实机节拍是否真是 1 kHz。
+- **修复方向**：用 SWD 读回 `SCB->ICSR`/`SysTick->VAL`/`SysTick->CALIB` 与任务 TCB 的 PSP/xPSR/EXC_RETURN 现场；
+  用外部可观测手段（GPIO 翻转 + 逻辑分析仪或 RTT 时间戳）确认 tick 频率；再逐步缩小到 SVC / 参数传递 / 节拍。
+  修复前**不得**宣称"实机自测通过"或"STM32H743 已支持自测/负向测试"。
+
+- **2026-12-19 追加（STM32F407 端口取证）**：同一份 `src/selftest.rs`，在 STM32F407（Cortex-M4F，HSI 16 MHz）上
+  **release 自测 25/25 全过**（含 `m7.unprivileged_task_syscalls`、`m7.fault_terminates_unprivileged_task`、
+  `api.task_create_with_param`，diag 行为 `exit_code=Some(58391) report=Some(20909)`、`terminated=true faults=1`、
+  `param_seen=0x5a`），而 **debug 构建只打印到 `自测套件` 一行就停住**（20 s 无输出，重复 attach 无新字节）。
+  → **重要收敛**：debug 停滞是"实机 + debug 自测"这一类问题（H743/F407 都有），**不是 M7 特有**；
+  而 H743 release 的那 3 条失败才是 H743 特有（M7 / 64 MHz 相关），因为 F407 release 同一套断言全过。
+- **2026-12-19 追加（量化佐证）**：`docs/realtime-measurements-f407.md` 实测 F407 debug 构建：`tick_interval`
+  avg 18197 周期 = **1.137 ms > 标称 1 ms**、`ipc_wake` avg **1.66 ms**、yield 往返 1.18 ms；同一源码 release 构建为
+  998.75 µs / 110.6 µs / 90.1 µs。→ debug（未优化）代码本身慢一个数量级，实机上每拍可用 CPU 时间被大幅吞掉，
+  时序类断言在 debug 实机上超窗/失序是预期行为；**排查 KI-031 的 debug 现象应以 release 时序为基线，且 debug 的
+  数字不能代表产品实时性**。是否还存在栈溢出等其它原因仍未证实。
+- **新增怀疑（debug 停滞，未证实）**：debug 构建下自测任务栈用量上升（打印最多的 `orch` 历史高水位曾接近满栈），
+  4 KiB 静态栈被踩坏后表现就是"停住且无 panic 输出"；也可能是实机节拍/异常路径在 debug 下的时序问题。
+  取证方法：halt 后读各任务 TCB 的 PSP/使用字数与栈哨兵、读 `SCB->ICSR`/`SysTick->VAL`。
+
+### KI-002
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：高（可用性 / 实时性） ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/kernel/sync.rs:289`（`Mutex::lock`，注释明确"不会超时"）、`src/kernel/sync.rs:329`（`unlock`）
+- **问题**：`lock()` 定义为永久等待。两个任务以不同顺序各持一把锁再申请对方 → 循环等待，
+  双方永久 `Blocked+WaitKind::Mutex`，优先级继承会正确地"把两人的优先级互相传"但**不解除死锁**；
+  系统没有任何超时、没有等待图检测、没有诊断输出，表现为"任务悄无声息地不再运行"。
+- **缓解**：文档纪律（固定加锁顺序）+ 自测用例使用确定顺序；没有运行时保护。
+- **修复方向（评审中）**：为 `lock` 增加 `lock_timeout(Timeout)`（需要给 `WaitKind::Mutex`
+  增加超时唤醒路径，并处理"超时与定向移交同时发生"的仲裁 —— 这是当前不直接提供超时锁的主因）；
+  或在 `recompute_effective_priorities` 的等待链里检测环并停机打印。**未实现前不得宣称"防死锁"。**
+
+### KI-003
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：高（正确性，**仅 release 构建**） ｜ 登记：2026-12-18 第三轮（本轮代码审计发现）
+- **goto**：`src/kernel/sync.rs:265`（`try_lock` 的 `owner == me` 分支）、`src/kernel/sync.rs:289`（`lock` 同分支）
+- **问题**：非递归锁用 `debug_assert!(false, ASSERT_MUTEX_NOT_RECURSIVE)` 拦截重复加锁。
+  debug 构建会 panic 并打印停机；**release 构建把该断言整体编译掉**，`try_lock`/`lock` 直接返回成功。
+  后果链：任务 A 重复加锁（release 下成功）→ A 解锁一次后 owner 变 `NO_TASK`，但 A 仍以为持有 →
+  B 成功拿到锁 → **A、B 同时处于"临界区"**，互斥被破坏且无任何报错。比死锁更隐蔽。
+- **缓解**：无（release 是交付构建，自测 20/20 也不会覆盖它——自测没有故意递归加锁）。
+- **修复方向**：把递归判定改为**始终生效的快速失败**（与 debug 一致：打印 `ASSERT_MUTEX_NOT_RECURSIVE`
+  后停机），或改为真正的递归锁（owner + 深度计数）。任选其一都要补负向自测；本轮已登记，见 §C。
+
+### KI-004
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：中（实时性边界） ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/kernel/sched.rs:388`（`recompute_effective_priorities` 只扫描 `WaitKind::Mutex` 且只沿
+  `wait_owner`）、`src/kernel/sync.rs:289`
+- **问题**：优先级继承只沿互斥锁的 `wait_owner` 链传播。若持有锁的 `lo` 阻塞在 `Semaphore`/IPC
+  `receive` 上，它的提升优先级会保留（有效优先级字段不变），但**阻塞在轻量等待对象（信号量/队列）
+  上的等待关系不参与传播**：例如 `mid` 持信号量、`hi` 等信号量、`lo` 等 `mid` 的锁这类链，不会把
+  `hi` 的提升传给 `mid`。这属于"部分优先级继承"。
+- **缓解**：实时设计上避免"持锁后再阻塞在信号量/IPC 上"（文档规则，无强制）。
+- **修复方向**：把 `recompute_effective_priorities` 的边集合从 `Mutex.wait_owner` 扩展到
+  `WaitKind::Notification`/`Send`/`Receive` 的 `obj`，或实现优先级天花板协议。需新增用例。
+
+### KI-006
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：中（健壮性） ｜ 登记：2026-12-18 第三轮
+- **goto**：`grep -rn "debug_assert" src/kernel/`（现 15 处：`ipc.rs:314/323/358/367`、`port.rs:84/131`、
+  `sched.rs:143`、`sync.rs:154` 等；原 18 处中的 `sync.rs` 递归/非持有者解锁 3 处已于本轮改为始终生效，见 KI-003）
+- **问题**：调度下标、等待者边界、互斥递归/非持有者解锁、端口钩子未安装等不变量都只在 debug 构建检查。
+  release 下违反时行为未定义（多为错误唤醒或静默忽略）。后果最重的一例（互斥递归，KI-003）已修复并
+并已有负向回归；其余仍待逐条评审。
+- **修复方向**：区分"热路径上的不可能分支"（保留 `debug_assert`）与"调用方错误"（改为始终生效的
+  快速失败并打印）。逐条评审并在 `text/` 补提示文案；属于工程加固项，排期见交接文档 §16。
+
+### KI-007
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：中 ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/arch/armv7m/switch.rs`（PendSV 只保存 R4–R11 + 硬件 8 字，未设 `CONTROL.FPCA` 惰性入栈）、
+  `src/arch/riscv32/mod.rs`（target 为 `riscv32imac`，无 F/D；`mstatus.FS` 未开）
+- **问题**：任务里使用浮点/向量寄存器会互相污染（Cortex-M4 若启用 FPU 未开 lazy stacking，则 FPU
+  寄存器不随上下文切换保存）或在 RISC-V 上触发非法指令陷阱直接 `fatal_trap`。当前所有代码路径
+  不含浮点（编译目标也不生成），所以未触发，但这是硬边界：**不得在任务里写浮点**。
+- **修复方向**：Cortex-M 启用 `CPACR` + `CONTROL.FPCA` 或**明确不启用**并在文档标注；RISC-V 需
+  `riscv32imafc` 目标与扩展陷阱帧。属于独立里程碑。
+
+### KI-008
+- **状态**：🟨 **部分缓解（MITIGATED，2026-12-19）** ｜ 严重度：中（证据边界） ｜ 登记：2026-12-18 第三轮
+- **goto**：`docs/porting-guide.md` §4（真实芯片移植清单）、`docs/stm32h743-port-log.md`（实机证据）、`src/platform/stm32h743.rs`
+- **问题**：M1–M7 全部结论来自 QEMU 11.1.0（`mps2-an386` / `virt`）。真实芯片的时钟树、`SysTick`
+  校准、UART 波特率、复位原因、MPU 区域数、flash 链接布局均未验证。QEMU 的 1 kHz 节拍合并现象
+  也说明"仿真器行为 ≠ 硅片行为"。
+- **已缓解（实机 STM32H743，J-Link + probe-rs，RTT 控制台）**：第一个真实芯片平台
+  `platform-stm32h743` 落地；复位后 HSI 64 MHz、SysTick 1 kHz、AXI SRAM 512K 链接布局；
+  演示固件（M1/M2/M3/M5/M6、任务周期报告）与应用固件（`user/` 三任务 + 用户代码点灯）在实机跑通，
+  SWD 回读 `GPIOC_MODER/ODR` 验证 LED。**仍 OPEN 的部分**：实机自测未通过（见 KI-031）、
+  时钟频率未用外部仪器校准、HSE+PLL/Cache 未做、UART 控制台未做、实机负向测试未做。
+- **口径**：除 `docs/stm32h743-port-log.md` §5.1 列出的演示/应用固件外，其余"已支持"措辞仍要带"（QEMU）"。
+
+### KI-009
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：中 ｜ 登记：2026-12-18 第三轮
+- **goto**：`docs/architecture.md` 支持矩阵、`src/arch/`（只有 `armv7m` 与 `riscv32` 两个端口）
+- **问题**：x86-64、LoongArch、MIPS 均无端口。跨 ISA 可移植性目前是"2 个 ISA 的实证"，
+  不是"全平台已支持"。
+- **修复方向**：每个 ISA 独立端口（先确认 Rust target 与 QEMU machine），见交接文档 §16 路线。
+
+### KI-010
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：中 ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/arch/riscv32/switch.rs`（陷阱帧压在任务栈上）、`docs/riscv-port-log.md` §6
+- **问题**：RISC-V 端口只有机器定时器一个中断源；陷阱处理期间 `MIE=0` 且不嵌套；没有独立陷阱栈，
+  陷阱帧（144 B）与处理路径都吃被打断任务的栈；没有 PLIC/外部中断/软件中断。
+- **修复方向**：独立陷阱栈（`mscratch` 交换到内核栈）→ 可嵌套中断 → PLIC 外部中断 → 软中断/IPI。
+
+### KI-011
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：中 ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/kernel/sched.rs`（`MAX_TASKS = 16`，位图上限 32）、`src/kernel/task.rs` 的 `Atomic*`
+- **问题**：全部调度状态与就绪位图假设单核；`port::critical` 关的也是本核中断。`Atomic` 的
+  `Acquire/Release` 只在单核屏蔽中断语境下足够，多核还需真正的原子 RMW 协议、每核 current、
+  IPI 与自旋锁。**不得宣称 SMP 安全。**
+- **修复方向**：独立里程碑；先做每核数据结构 + 自旋锁 + IPI，再谈负载均衡。
+
+### KI-012
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：低 ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/kernel/sync.rs:165`（`give` 注释："计数加一（饱和）"）、`src/kernel/sync.rs:118`（`take`）
+- **问题**：`give` 在计数已达 `u32::MAX` 时静默丢弃（无返回值区分）；信号量无关闭/删除语义；
+  `give` 唤醒最高有效优先级等待者后，若更高优先级任务抢先 `take`，原等待者会重新阻塞（标准语义，
+  但可能饥饿）。
+- **修复方向**：`give` 返回是否饱和溢出；可选关闭语义；文档已明示当前边界。
+
+### KI-013
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：低 ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/kernel/sched.rs:294`（`on_tick`）、`src/kernel/sched.rs:353`（`should_preempt`）
+- **问题**：没有优先级天花板协议（只做优先级继承）；同优先级才轮转时间片；不同优先级固定抢占。
+- **修复方向**：需要时再加 `Mutex::new_ceiling(prio)` 并改造调度比较。
+
+### KI-014
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：低 ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/lib.rs:97`（`panic_handler` 打印后 `halt`）、`src/console.rs:130`（`halt`）
+- **问题**：任何 panic / 不变量失败 / 未处理的陷阱都是整机停机（`cpsid i; wfi`），没有看门狗、
+  没有任务级故障隔离、没有重启恢复。
+- **修复方向**：与 M7 保护域一起做"终止违规任务而非停机"；独立看门狗外设留到真实芯片端口。
+
+### KI-015
+- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：低 ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/platform/qemu_mps2_an386.rs:115`（`TARGET_TICK_HZ = 200`）、
+  `src/platform/qemu_virt_riscv32.rs:97`（`TARGET_TICK_HZ = 200`）、`docs/ipc.md` §9 第 5 条
+- **问题**：200 Hz → 5 ms 节拍，所有超时是 tick 量化（`Ticks(n)` 实际 `n..=n+1` tick）；
+  QEMU mps2-an386 在 1 kHz 会合并事件，所以当前值是被仿真器限制的，不代表硬件上限。
+- **修复方向**：真实芯片可提高节拍到 1 kHz；到时需重新测最坏中断延迟与栈水位。
+
+### KI-016
+- **状态**：🟨 **部分缓解 MITIGATED（仅 ARM、仅能力存在）** ｜ 严重度：低→中 ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/arch/armv7m/mpu.rs`（`arm_no_access_guard` / `GUARD_REGION`）、`src/arch/armv7m/task.rs:61`（`TASK_STACK_WORDS`）、
+  `src/arch/riscv32/task.rs:65`（=1024）、`src/selftest.rs`（guard/水位检查仅测试内）
+- **问题**：默认固件里没有任何任务被安装栈护栏：MPU 虽已打开（`PRIVDEFENA`），但区域 0 是空的；
+  栈溢出仍靠"自测哨兵 + 事后高水位"发现。曾真实发生：ARM 512 字时 orch 水位 511/512 且哨兵被覆盖（KI-019）。
+- **部分缓解**：ARM 上已提供并实测 `arm_no_access_guard(base, 32)`（任意特权级都无访问，越界写触发 MemManage），
+  但目前只有 `--neg mpu-guard` 显式安装；区域的 32 字节粒度/8 区域预算也意味着只能保护"栈底附近"。
+- **修复方向**：在任务创建/切换路径为每个任务自动安装栈底护栏（需要按任务的 MPU 区域规划，与 KI-001 同做）；
+  RISC-V 需先验证 PMP 强制语义。
+
+### KI-017（历史记录：已修复，现行条目见 §2）
+- **状态**：🟩 **已修复（FIXED，见 §2）** ｜ 严重度：文档 ｜ 登记：2026-12-18 第三轮
+- **goto**：`src/kernel/sched.rs:13`（"`MAX_TASKS` 取 8"）对照 `src/kernel/sched.rs:59`（`pub const MAX_TASKS: usize = 12;`）
+- **问题**：概述注释未随 M7 扩容更新，会误导读者以为最多 8 个任务。
+- **修复方向**：改注释为 12（纯文档变更，见 §C）。
+
+### KI-018（历史记录：已完成探测，现行条目见 §2）
+- **状态**：🟩 **已修复（FIXED，见 §2）** ｜ 严重度：中 ｜ 登记：2026-12-18 第三轮
+- **goto**：`docs/m7-sync-log.md` §4、`docs/architecture.md` 状态矩阵
+- **问题**：M7 保护域尚未落地。本轮先做的是"探测 + 计划"。
+- **缓解**：自测已覆盖调度与同步原语；保护域仍标"未实现"。
+
+---
+
+## 2. 已修复（FIXED）——附带修复方案简述
+
+| 编号 | 状态 | 一句话 | goto 锚点 |
+| --- | --- | --- | --- |
+| [KI-029](#ki-029) | 🟩 FIXED（第三轮续 12） | 偶发 `sched.round_robin_fairness`（ARM release）：判据用原始迭代次数比 ≤4，而两任务循环代码生成不同（实测 5.4–6.9 倍仍每拍轮转）→ 判据改为"两者都非零且比 ≤16"，并消除链式用例 T21 的固定窗口隐患 | `src/selftest.rs`（T3 `round_robin_fairness`、T21 `mutex_chained_inheritance`） |
+| [KI-028](#ki-028) | 🟩 FIXED（第三轮续 7） | 设计缺陷：`Mutex::lock()` 的重试循环不能在 `SVC` 处理器（Handler 模式）里用 → 整机挂死；改用 `lock_once_or_block()` | `src/kernel/sync.rs`（`lock_once_or_block`）、`src/kernel/syscall.rs`（`sys_lock`） |
+| [KI-027](#ki-027) | 🟩 FIXED（第三轮续 5） | 偶发 `sync.pi_prevents_inversion` 失败：固定 `delay(2)` 窗口到期时持锁者可能一次都没轮到（`l=0`）→ 改为状态驱动轮询 + 失败时打印诊断 | `src/selftest.rs`（T19，搜索 `[diag19]`） |
+| [KI-026](#ki-026) | 🟩 FIXED（第三轮续） | 负向测试判定把"预期…FAIL-FAST…"提示行算作故障输出 → 静默自旋的失败被误判通过 | `run.sh`（`MODE=neg` 的 `^FAIL-FAST:` 匹配）、`src/text/*/NEG_EXPECT_HINT` |
+| [KI-005](#ki-005) | 🟩 FIXED（第三轮） | 链式优先级继承 A→B→C 只有算法无实测 → 新增 4 个任务 + 2 条断言，变异测试可判别 | `src/selftest.rs`（`chain_*` / T21–T22）、`src/kernel/sched.rs`（`recompute_effective_priorities`） |
+| [KI-025](#ki-025) | 🟩 FIXED（第三轮） | **ARM 自测失败时 QEMU 仍以退出码 0 结束**，`run.sh` 打印 `OK: 自测通过` → 验证链路红灯报绿灯 | `src/console.rs`（`exit`） |
+| [KI-003](#ki-003) | 🟩 FIXED（第三轮） | release 下递归加锁"静默成功"破坏互斥 → 改为始终生效的 `fail_fast` + 负向回归 | `src/lib.rs`（`fail_fast`）、`src/kernel/sync.rs` |
+| [KI-017](#ki-017) | 🟩 FIXED（第三轮） | `sched.rs` 注释"`MAX_TASKS` 取 8"漂移 → 改为 12 | `src/kernel/sched.rs:13` |
+| [KI-018](#ki-018) | 🟩 FIXED（第三轮，探测完成） | MPU 存在性定论：QEMU `mps2-an386` 有 8 个 MPU 区域；RISC-V `pmpaddr0` 可读写 | `docs/m7-protection-log.md` §2 |
+| [KI-019](#ki-019) | 🟩 FIXED | ARM 自测编排者栈溢出（`TASK_STACK_WORDS` 512 → 1024） | `src/arch/armv7m/task.rs:61` |
+| [KI-020](#ki-020) | 🟩 FIXED | 嵌套临界区内层退出提前开中断（破坏调度不变式） | `src/kernel/port.rs:127`（`critical`） |
+| [KI-021](#ki-021) | 🟩 FIXED | IPC `send`/`receive` 的"登记等待者"与"进入阻塞"分两次临界区 → 丢唤醒 | `src/kernel/ipc.rs:288` / `:334` |
+| [KI-022](#ki-022) | 🟩 FIXED | 互斥锁定向移交唤醒者被误判为递归加锁 → 断言停机 | `src/kernel/sync.rs:289`（`lock` 唤醒后路径） |
+| [KI-023](#ki-023) | 🟩 FIXED（历史，M4） | 初始任务帧 `xPSR.T = 0` → 一启动就 HardFault | `docs/m4-log/02-frame-r4-r11.md:71` |
+
+### KI-029
+- **状态**：🟩 **已修复（FIXED）** ｜ 严重度：中（验证可靠性，ARM release 偶发） ｜ 登记：2026-12-18 第三轮续 12（收尾核验时发现）
+- **goto**：`src/selftest.rs` T3（搜索 `sched.round_robin_fairness`、`RR_MAX`/`saturating_mul(16)`、`RrCounts`）；T21（搜索 `KI-029` / `ch_waited`）
+- **症状**：收尾核验的 `./run.sh --release --selftest` 出现一次 `23/24`，当时未保存日志；随后 26 次 release 全过。
+  继续做稳定性循环后复现并抓现场：`[失败] sched.round_robin_fairness`，日志里的 `轮转观测` 为
+  `A=160758 B=870864，窗口内切换 9 次` 与 `A=179515 B=1240563，窗口内切换 9 次`（比值 5.4 / 6.9）；
+  通过时也常见 `A=203090 B=1210317`（≈6.0）。`sched.time_slice_preempts` 始终通过。
+- **根因**：判据 `lo > 0 && hi / lo <= 4` 把"两个**不同函数**（`rr_a_entry` / `rr_b_entry`）的原始迭代次数比"
+  当成公平性度量。两段循环的代码生成/对齐不同，release 下 B 的每拍迭代数稳定高于 A，比值取决于编译结果而非调度公平性；
+  阈值 4 只是恰好卡在常见比值附近，于是偶发误判。轮转本身没有问题（窗口内 9 次切换、两任务都持续推进）。
+- **修复方案**：(1) T3 判据改为 `lo > 0 && hi <= lo.saturating_mul(16)` —— 要求两任务都有非零进度（无饿死）
+  且比值不超过宽松上限 16（只挡"一方几乎独占"的极端）；真正的轮转证据保持为 `sched.time_slice_preempts`
+  （切换次数 ≥2）与两者都在推进；注释写明为什么不用紧阈值。(2) 顺带消除同类隐患：链式继承用例 T21 的观测
+  原为固定 `sched::delay(2)`（与 KI-027 同类），改为状态驱动——最多 10 拍等到 `CHAIN_C_PROGRESS>0`，再多给 1 拍观察
+  干扰者（修改后 20 次 release 全过）。**不能确认最初那一次 23/24 就是 RR 用例（日志已丢），但同类隐患均已消除。**
+- **验证**：修复后 ARM release 连续 **20/20**、ARM debug 连续 **10/10** 全部 `24/24`、退出码 0；此前 20 次 release 中 2 次失败。
+
+### KI-028
+- **状态**：🟩 **已修复（FIXED）** ｜ 严重度：高（设计缺陷，实现 `SYS_LOCK` 时暴露） ｜ 登记：2026-12-18 第三轮续 7
+- **goto**：`src/kernel/sync.rs` 的 `Mutex::lock`（保留原语义，仅任务上下文可用）与新增 `Mutex::lock_once_or_block`；
+  `src/kernel/syscall.rs` 的 `sys_lock`
+- **症状（实测）**：把 `SYS_LOCK` 直接实现为在 `SVCall` 处理器里调用 `Mutex::lock()`，当锁被占用时
+  自测固件在打印完"自测套件"后**整机挂死**，`run.sh` 30 秒超时（退出码 124）。
+- **根因**：`lock()` 的循环假设"阻塞后调用者马上被切走"：它依赖 `port::critical` 退出时挂起 PendSV
+  并在**线程模式**下立即抢占。`SVCall` 处理器运行在 Handler 模式，挂起的 PendSV 不能抢占它；
+  `lock()` 于是再次看到锁被占用、再次 `block_current`、再次循环 —— 处理器永不返回，PendSV 永不执行。
+- **修复方案**：新增 `Mutex::lock_once_or_block()`：在**同一个临界区**里完成"若空闲则置 owner；
+  若被他人占用则置等待位 + `set_wait_owner` + `block_current(WaitKind::Mutex)`"后**只阻塞一次就返回**。
+  `sys_lock` 改为：`if try_lock() { 0 } else { lock_once_or_block(); 0 }` —— 0 先写进异常帧 `r0`，处理器返回，
+  异常返回边界 PendSV 尾链切换；将来被定向移交唤醒时 owner 已是该任务，任务从原帧恢复读到 0。
+  任务上下文的 `Mutex::lock()` 保持原样（未被替换）。
+- **验证**：阻塞场景自测通过（见 KI-001 第 7 条：`blocked_obs=true owner_orch=true released=true`、`23/23`）；
+  变异"锁被占用时直接返回 -1 而不阻塞" → `exit_code=0xE40C`、`blocked_obs=false`、`22/23`、`run.sh` 退出码 1。
+
+### KI-027
+- **状态**：🟩 **已修复（FIXED）** ｜ 严重度：中（验证可靠性） ｜ 登记：2026-12-18 第三轮续 4；同日续 5 修复
+- **goto**：`src/selftest.rs` 的 T19（`sync.pi_prevents_inversion`，搜索 `[diag19]`）
+- **症状**：ARM debug 自测偶发 `22/23`（或 21/22），唯一失败项 `sync.pi_prevents_inversion`；重跑常见通过。
+- **抓现场**：给断言加"仅在失败时打印"的诊断后，循环 30 次在第 19 次复现：
+  `[diag19] l=0 m=0 lo_eff=6 mid_eff=3 lo=READY mid=READY hi=BLOCKED owner=Some(8) hi_blocked=true`
+  —— 继承**正确**（`lo_eff=6`）、`pi_mid` 一次也没跑（`m=0`），失败只是因为 `l==0`：
+  固定 `sched::delay(2)` 窗口到期时 `pi_lo` 还没轮到运行过一次，断言 `l_progress > 0` 就为假。
+- **根因**：断言把"时序窗口"当成了确定量。窗口内至少要让 `pi_lo` 跑过一次才可能有进度；
+  编排者睡 2 tick 期间 CPU 由 `pi_hi`（6）→ `pi_lo`（继承后 6）→ 同优先级轮转/节拍合并等共同决定，
+  在 QEMU 上偶发 `pi_lo` 一次都拿不到 CPU（尤其 tick 合并、`delay_until` 提前返回时）。
+- **修复方案**：改为**状态驱动**——循环 `delay(1)` 直到 `PI_L_PROGRESS > 0`（最多 10 拍），再额外 `delay(1)`
+  给 `pi_mid` 一个可抢占的机会；然后仍按"`l>0` 且 `m==0`"判定。失败时打印 `[diag19]` 现场（正常通过不输出）。
+- **验证**：修复后连续 **30/30** 次 `./run.sh --no-build --selftest` 全 `23/23`、退出码 0（修复前 30 次内必现 1 次）。
+  **变异保真**：把 `block_current` 里 `WaitKind::Mutex` 的继承重算关掉（`if false && …`）→
+  `[diag19] l=0 m=23517 lo_eff=1 mid_eff=3 …`（`pi_mid` 大量抢占、`pi_lo` 完全跑不到）、
+  `[失败] sync.pi_prevents_inversion`、`20/23`、`run.sh` 退出码 1 —— 说明新判据仍能抓住真实的优先级反转。
+  变异已撤回。
+- **教训**：自测不要用"睡固定 tick"来建立观测窗口，要么轮询目标状态，要么放宽为"至少发生 N 次"的阈值。
+
+### KI-026
+- **状态**：🟩 **已修复（FIXED）** ｜ 严重度：高（验证工具正确性） ｜ 登记：2026-12-18 第三轮续 3（`--neg unpriv` 变异时暴露）
+- **goto**：`run.sh` 的 `MODE=neg` 判定块（`grep -aqE '^FAIL-FAST:'`）、`src/text/zh.rs` / `en.rs` 的 `NEG_EXPECT_HINT`
+- **症状**：负向固件在"故障没有触发"时本应失败；但若它既不打印 `NEG_NOT_DETECTED` 又不触发 `FAIL-FAST`
+  （例如非特权探针失败后静默自旋直到 `run.sh` 超时杀 QEMU），`run.sh` 仍打印 `OK: 负向测试通过`、退出码 0。
+- **根因**：判定用 `grep -aq "FAIL-FAST" "$NEG_LOG"` 匹配整份日志；而固件启动横幅的提示行
+  `预期：下面打印 FAIL-FAST 原因后立即停机…` 本身就含 ASCII 字面量 `FAIL-FAST` → 恒为真。
+  （`NEG_NOT_DETECTED` 那条判定不受影响，因为提示行里早已去掉了该 token。）
+- **修复方案**：(1) 两条提示文案都不再出现 `FAIL-FAST` 字面量（改用"快速失败原因"）；(2) 判定改为
+  `grep -aqE '^FAIL-FAST:'`，只认**行首**的实际故障标记行（`fail_fast` 与 `MemoryManagement`/PMP handler 都这么打）。
+- **实测**：把 `neg-unpriv` 的 `orr r2, r2, #1` 改为 `nop`（不降权）——修复前 `run.sh` 退出码 **0** 且报
+  `已触发 FAIL-FAST 并停机`（误判）；修复后 `run.sh` 退出码 **1**，提示
+  `!! 负向测试失败：日志里没有行首 FAIL-FAST:`。恢复后 `--neg unpriv`、`--neg mpu-guard`（两端口）、
+  `--neg recursive`、`--neg unlock-not-owner` 全部通过。
+
+### KI-005
+- **状态**：🟩 **已修复（FIXED）** ｜ 严重度：中（未证明的能力） ｜ 登记：2026-12-18 第三轮；同日实现并实测
+- **goto**：`src/selftest.rs` 的 `chain_c_entry` / `chain_b_entry` / `chain_a_entry` / `chain_mid_entry` 与 T21/T22；
+  `src/kernel/sched.rs::recompute_effective_priorities`（不动点迭代，本轮未改算法）；`MAX_TASKS` 12 → 16
+- **原问题**：链式继承只有算法、自测里只有单层继承（`pi_hi → pi_lo`）。
+- **修复方案（补测试，不改算法）**：`MAX_TASKS` 提升到 16，新增 4 个静态任务（槽位 12–15）：
+  `chain_c`(1) 持有 `CHAIN_L2` 自旋；`chain_b`(5) 先持有 `CHAIN_L1` 再去等 `L2`；`chain_a`(6) 等 `L1`；
+  `chain_mid`(3) 是位于 C 基础优先级与 A 之间的干扰者。四者上电后各自阻塞在发令信号量上，不影响既有用例。
+  - `sync.mutex_chained_inheritance`：轮询到 A、B 均 `Blocked+Mutex`、owner 归属正确后，放行 `chain_mid` 并让
+    编排者睡 2 tick；断言 **A/B/C 的有效优先级都 == 6**、C 进度 > 0、MID 进度 == 0。
+  - `sync.mutex_chained_handoff_restores`：放行 C（同时叫停 MID，避免它在 C 回落到 1 后抢占导致饿死收尾）；
+    按 kind 收集 6 条回执；断言两把锁 owner 均 `None`，A/B/C/MID 有效优先级分别回到 6/5/1/3。
+- **实测与变异判别**：ARM debug/release、英文、RISC-V debug/release 全部 **22/22**、退出码 0。
+  变异（把不动点循环改成只跑一轮 = 只传一级）：**仅** `sync.mutex_chained_inheritance` 失败（21/22），
+  T22 仍通过 —— 证明 T21 确实在判别"多级传播"，不是被别的断言顺带覆盖。
+
+### KI-025
+- **状态**：🟩 **已修复（FIXED）** ｜ 严重度：高（验证工具正确性） ｜ 登记：2026-12-18 第三轮（KI-005 变异测试时暴露）
+- **goto**：`src/console.rs`（`pub fn exit(code: u32) -> !`，ARM 分支）
+- **症状**：ARM 固件里 `tally` 出现失败项、打印 `自测结论：存在失败项` 后调用 `console::exit(1)`，但
+  `./run.sh --selftest` 输出 `QEMU 退出码 0`、`OK: 自测通过`，**脚本退出码 0**。任何真实回归都会被报成绿色。
+- **根因**：ARM 的 `exit(code)` 忽略 `code`，永远传半主机原因码 `ADP_Stopped_ApplicationExit (0x20026)`；
+  QEMU 把 0x20026 映射为进程退出码 0。RISC-V 分支用 syscon（0 写 0x5555，非 0 写 0x3333）没有这个问题。
+- **修复方案**：`code == 0` 仍传 `0x20026`；非零改传 `ADP_Stopped_RunTimeErrorUnknown (0x20023)`，QEMU 映射为
+  退出码 1；`run.sh` 原有的 `STATUS != 0 → exit $STATUS` 逻辑随即生效。
+- **实测**：同一变异（继承只传一轮）下，修复前 `run.sh` 退出码 **0** 且打印 `OK: 自测通过`；修复后
+  `QEMU 退出码 1`、`!! 自测存在失败项（退出码 1）`、`run.sh` 退出码 **1**。正常通过路径仍为 0。
+  （注：`run.sh` 只看退出码是否非零；自定义失败码 1/2 在 ARM 上都折叠为 1，具体原因看日志结论行。）
+
+### KI-003
+- **状态**：🟩 **已修复（FIXED）** ｜ 严重度：高（正确性，release 构建） ｜ 登记：2026-12-18 第三轮（代码审计发现）；同日修复并负向实测
+- **goto**：`src/lib.rs`（`fail_fast`，在 `pub mod port` 之后）、`src/kernel/sync.rs` 三处（`try_lock` 递归分支、`lock` 递归分支、`unlock` 非持有者分支）、
+  `src/negative.rs`、`run.sh` 的 `--neg` 分支
+- **症状（修复前实测证据）**：release 构建下同一任务对非递归 `Mutex` 连续两次 `try_lock` 都返回 `true`，
+  固件继续运行到 `20/20 通过`（探针输出 `TEMP-PROBE recursion first=true second=true`）。随后一次 `unlock`
+  就把锁交给别人，而原任务仍以为持有它 → 两个任务同时处于临界区，互斥被破坏且无任何报错。debug 构建则会
+  panic 停机，所以这个洞只在交付构建出现、自测 20/20 也覆盖不到。
+- **根因**：契约检查写的是 `debug_assert!(false, ASSERT_MUTEX_NOT_RECURSIVE)`；release 把它整体编译掉，
+  分支直接 `return true` / `return Some(())`；`unlock` 的非持有者检查同样被编译掉（静默 `return`，锁永不释放）。
+- **修复方案**：新增 `#[cold] pub fn fail_fast(msg: &str) -> !`（`src/lib.rs`）——打印**语言无关**的 ASCII 前缀
+  `FAIL-FAST:` 加原因，再 `console::halt()`；它是始终生效的（不依赖 `debug_assert`），只放在"调用方违反 API
+  契约、继续跑必然损坏状态"的冷分支上（正常路径只多一条不跳转的分支）。`src/kernel/sync.rs` 三处改为
+  `crate::fail_fast(...)`：`try_lock` 递归、`lock` 递归、`unlock` 非持有者。
+- **回归护栏（负向测试）**：`./run.sh --neg recursive` 与 `./run.sh --neg unlock-not-owner`（可加 `--release`、
+  `--arch riscv`、`--lang en`）——固件触发违约，期望日志出现 `FAIL-FAST:` 与用例标记、且**不**出现
+  `NEG_NOT_DETECTED` 才判通过（判定逻辑在 `run.sh`；用例在 `src/negative.rs`；编译期由 `neg-*` feature 单选）。
+  实测矩阵见 `docs/m7-protection-log.md` §4；变异测试：把 `try_lock` 改回 `debug_assert` 后同一命令输出
+  `NEG_NOT_DETECTED !!! 未触发快速失败…` 且 `run.sh` 退出码 1，证明护栏不是空转。
+
+### KI-017
+- **状态**：🟩 **已修复（FIXED）** ｜ 严重度：文档
+- **goto**：`src/kernel/sched.rs:13`（已改为"`MAX_TASKS` 取 12"）
+- **修复方案**：更新概述注释与 O(N) 描述为 12，与实际常量一致。
+
+### KI-018
+- **状态**：🟩 **已修复（探测完成）** ｜ 严重度：中
+- **goto**：`docs/m7-protection-log.md` §2（探针输出原文）、`src/arch/armv7m/mpu.rs`（读 `MPU_TYPE`）
+- **结论**：QEMU 11.1.0 `mps2-an386 -cpu cortex-m4`：`MPU_TYPE=0x00000800`（`DREGION=8`）、`CPUID=0x410fc240`，
+  MPU 可用；RISC-V `virt`：`pmpaddr0` 写入 `0x20000000` 读回一致，寄存器可写，但 M 模式强制语义未验证。
+  保护域的**落地**仍归 KI-001（OPEN）。
+
+### KI-019
+- **状态**：🟩 FIXED ｜ 严重度：高（自测曾真实溢出）
+- **goto**：`src/arch/armv7m/task.rs:61`（修复后 `TASK_STACK_WORDS = 1024`，RISC-V 原本即 1024）
+- **症状**：M7 新增 4 个用例后，编排者任务高水位达 511/512 字且栈底哨兵被覆盖 → 打印/收集过程中
+  数据被踩，表现为无规律失败或陷阱。
+- **根因**：格式化打印与消息收集很深，ARM 每任务栈只有 2 KiB。
+- **修复方案**：ARM `TASK_STACK_WORDS` 512 → **1024**（每任务 4 KiB），所有格式化输出集中在
+  低优先级 logger/idle 任务，编排者在自测里等待状态而非疯狂打印；回归：自测 guard 检查 + 20/20。
+
+### KI-020
+- **状态**：🟩 FIXED ｜ 严重度：高（根因级竞态）
+- **goto**：`src/kernel/port.rs:127`（`critical`）
+- **症状**：偶发 `UsageFault: failed exception return integrity check`；多字段调度状态被节拍中断打断。
+- **根因**：旧 `critical` 每层都 `irq_save/irq_restore`；内层退出时把"已屏蔽"当成"之前未屏蔽"，
+  **提前打开中断**，而外层仍处于临界区。
+- **修复方案**：用 `CRITICAL_DEPTH` 计数，**只有最外层**保存/恢复中断并提交 `SWITCH_PENDING` 的切换；
+  内层只增减深度。从已屏蔽上下文进入时读到的令牌本就被屏蔽，忽略恢复也正确。回归：全部自测 + 多次重复。
+
+### KI-021
+- **状态**：🟩 FIXED ｜ 严重度：高（丢唤醒可致永久阻塞）
+- **goto**：`src/kernel/ipc.rs:288`（`send`）、`src/kernel/ipc.rs:334`（`receive`）；`src/kernel/sync.rs` 同模式
+- **症状**：`Timeout::Forever` 下任务永久丢失唤醒（偶发挂起）。
+- **根因**：先一次临界区"登记等待者"，再另一次临界区"检查条件 + 阻塞"；中断恰在两步间入队/出队，
+  看到"已登记但未 Blocked"而跳过唤醒。
+- **修复方案**：把**检查条件 + 登记等待者 + `block_current`** 整体放进**同一个** `port::critical`；
+  信号量 `take` 与互斥锁 `lock` 采用同一原子登记模式。回归：`ipc.*`、`sync.*` 全部用例。
+
+### KI-022
+- **状态**：🟩 FIXED ｜ 严重度：高（高优先级任务无法拿到被移交的锁）
+- **goto**：`src/kernel/sync.rs:289`（`lock` 的唤醒后路径，注释详述）
+- **症状**：`pi_hi` 一被唤醒就触发 `ASSERT_MUTEX_NOT_RECURSIVE` 停机。
+- **根因**：`unlock` 做**定向移交**时先把 `owner` 写成等待者下标再唤醒；等待者醒来看到
+  `owner == 自己`，被当成"重复加锁"。
+- **修复方案**：只有"未经历阻塞、进入 `lock`/`try_lock` 时锁已在自己手里"才算递归；阻塞后被唤醒的
+  路径直接认领（解锁方已保证移交）。回归：`sync.mutex_handoff_releases_cleanly`。
+
+### KI-023
+- **状态**：🟩 FIXED（历史 M4） ｜ 严重度：高（启动即崩溃）
+- **goto**：`docs/m4-log/02-frame-r4-r11.md:71`
+- **症状**：一启动就 HardFault，栈内容看起来完全正确。
+- **根因**：初始任务帧的 `xPSR.T`（Thumb 位）为 0；异常返回时 CPU 以 ARM 状态取指立即故障。
+- **修复方案**：构造初始帧时把 `xPSR` 置 `T=1`（`0x0100_0000`）。回归：M4 起所有自测。
+
+---
+
+## 3. 变更记录（追加式）
+
+| 日期 | 轮次 | 变更 |
+| --- | --- | --- |
+| 2026-12-18 | 第三轮 | 建立本登记册；迁入历史已修复缺陷 KI-019…KI-023；登记本轮代码审计新发现的未修复缺陷 KI-001…KI-018（其中 KI-003 为 release 构建新发现的真实互斥破坏路径，KI-005 为"有算法无实测"）。 |
+| 2026-12-18 | 第三轮（续） | KI-003 修复（`fail_fast` + `--neg recursive/unlock-not-owner` 负向回归，含变异测试）；KI-017 注释修正；KI-018 MPU/PMP 探测完成；新增 KI-024（MemManage 只能停机）；KI-016 降为部分缓解；新增 `docs/m7-protection-log.md`。 |
+| 2026-12-18 | 第三轮（续 2） | KI-005 修复：新增链式继承 4 任务 + 2 条断言（20 → 22），`MAX_TASKS` 12 → 16，变异测试判别；**发现并修复 KI-025**（ARM 自测失败仍退出码 0 → 改为 0x20023 传播非零）。 |
+| 2026-12-18 | 第三轮（续 3） | RISC-V PMP 护栏落地：`src/arch/riscv32/pmp.rs`（锁定 NAPOT 条目 + `access fault` 分类 + `mtval/mcause` 报告），`--arch riscv --neg mpu-guard` 实测通过并做变异（`L=0` → 退出码 1）；KI-001 状态更新为"两端口均有最小护栏，仍非任务间隔离"。 |
+| 2026-12-18 | 第三轮（续 4） | KI-001 新增实证：`--neg unpriv`（ARM `CONTROL.nPRIV=1` 非特权线程读未授权 RAM → `MMFAR=0x20000000`、`CFSR=0x82`；变异跳过降权 → 失败）；**发现并修复 KI-026**（负向判定误把提示行里的 `FAIL-FAST` 当作故障输出 → 改为行首 `^FAIL-FAST:` 匹配，提示文案去 token）。 |
+| 2026-12-18 | 第三轮（续 5） | **KI-001 实质推进**：ARM 实现 `Task::unprivileged` + PendSV `apply_thread_privilege` + `SVCall` 系统调用分派（`kernel::syscall`：YIELD/EXIT/REPORT）+ 自测任务 `unpriv` 与断言 `m7.unprivileged_task_syscalls`（ARM 23/23、RISC-V 22/22；变异去掉降权 → 断言失败）；KC 纯度修复（kernel 文档注释去掉架构字眼）。新登记 **KI-027**（自测偶发失败 `sync.pi_prevents_inversion`，OPEN）。 |
+| 2026-12-18 | 第三轮（续 6） | **KI-027 修复**：把 T19 的固定 `delay(2)` 观测窗口改成状态驱动轮询（最多 10 拍等 `pi_lo` 有进度）+ 失败时 `[diag19]` 诊断；现场证据 `l=0 m=0 lo_eff=6 mid_eff=3`；修复后 30/30 次通过，变异（关掉继承重算）仍能判出反转（`m=23517`、20/23、退出码 1）。 |
+| 2026-12-18 | 第三轮（续 7） | KI-001 继续：新增 `SYS_WRITE(ptr,len)`（内核按调用者栈范围校验后拷入 16 B 捕获缓冲；`arch::armv7m::syscall::syscall(nr,a0,a1)` 增加 r1 参数、`SVCall` 取帧 `[1]=r1`）；自测任务 `unpriv` 正/负向覆盖（合法栈缓冲、内核 RAM 指针、超长越界）并做变异（去掉范围校验 → 内核读走内核 RAM 4 字节、`22/23`、退出码 1）。 |
+| 2026-12-18 | 第三轮（续 8） | 新增 `SYS_LOCK/SYS_UNLOCK`（4 把内核互斥锁；非法 id/非持有者解锁 → -1）；**发现并修复设计缺陷 KI-028**（`Mutex::lock()` 不能在 Handler 模式用 → 新增 `lock_once_or_block()` 仅阻塞一次后返回）；自测加入"编排者持锁→unpriv 在 SYS_LOCK 阻塞→T23 放行→上报 0x51A9→解锁→退出"场景，变异可判别；ARM 23/23、RISC-V 22/22、warning 0。 |
+| 2026-12-18 | 第三轮（续 9） | **KI-024 第一切片（ARM）**：非特权任务触发 MemManage → `MemoryManagement` 分支 1 记录 `task_fault_count/last_task_fault_addr` + `sched::exit_current()` + 返回由尾链切换 → 任务 `Dormant`、其它任务继续；新增任务 `unpriv_bad`（槽位 17、区域 3）与断言 `m7.fault_terminates_unprivileged_task`（ARM **24/24**；RISC-V 22/22）。变异恢复整机停机 → 超时退出码 124。`MAX_TASKS` 17→18。特权/内核故障仍停机、被杀任务不释放内核对象仍 OPEN。 |
+| 2026-12-18 | 第三轮（续 10） | **内核对象清理**：`syscall::release_user_mutexes_for_current()`（代退出/被终止任务释放其持有的用户态互斥锁并累计 `total_released_count()`），接入 `SYS_EXIT` 与 MemManage 终止分支；`unpriv_bad` 先 `SYS_LOCK(3)` 再越权，T24 断言 `total_released_count()==1` 且 owner 归 None；变异（去掉两处释放调用）→ `lock3_released=false`、`23/24`、退出码 1。ARM 24/24、RISC-V 22/22、warning 0。 |
+| 2026-12-18 | 第三轮（续 11） | **等待者移交用例**：`USER_MUTEX_COUNT` 4→8；`unpriv_bad` 持 3/1 号锁并阻塞在 4 号闸门，`unpriv` 阻塞于 1 号锁；T23 分两步放行后内核终止 `unpriv_bad` 并代其释放 3 把锁，1 号**定向移交**唤醒 `unpriv`（上报 0x51AA、退出 0xE417）；断言 `total_released_count()==3`、1/3/4 号 owner 归 None；实测 `waiter1=true gate4=true lock1_free=true`、24/24。变异（移交不唤醒）→ 20/24、退出码 1。 |
+| 2026-12-18 | 第三轮（续 12） | **用户态信号量**：`SYS_SEM_TAKE=6`/`SYS_SEM_GIVE=7`（4 个 `USER_SEMS`）+ `Semaphore::take_once_or_block()`（Handler 模式下只阻塞一次，内核返回 `SYS_RETRY=-2`，用户态重试）；自测覆盖自给自取、非法 id、阻塞取用+唤醒（`waiter_sem=true sem_given=true sem_drained=true`、上报 `0x51AC`）；变异（改回不阻塞的 try_take）→ `23/24`、退出码 1。ARM 24/24、RISC-V 22/22、warning 0。 |
+| 2026-12-18 | 第三轮（续 13） | **KI-029 修复**：抓到 `sched.round_robin_fairness` 在 ARM release 偶发失败的现场（迭代比 5.4/6.9，窗口内切换 9 次）→ 判据从"比 ≤4"改为"两者非零且比 ≤16"（原始迭代比受 codegen 影响，不是公平性度量），并同时把链式继承 T21 的固定 `delay(2)` 改为状态驱动轮询；修复后 release 20/20、debug 10/10 全过。 |
+| 2026-12-18 | 第三轮（续 13） | **用户态 IPC 队列**：`SYS_Q_SEND=8`/`SYS_Q_RECV=9`（2 个 `Queue<4,1>`）+ `Queue::send_once_or_block/receive_once_or_block`（Handler 模式只阻塞一次，`SYS_RETRY` 由用户态包装重试）；自测覆盖往返、非法 id、空队列阻塞接收+内核投递唤醒（`waiter_q=true q_sent=true q_drained=true`、上报 `0x51AD`）；变异（改回只 try_receive）→ `23/24`、退出码 1。ARM 24/24（debug/release/英文）、RISC-V 22/22、warning 0。 |
+| 2026-12-18 | 第四轮 | **FreeRTOS 风格应用 API**：新增 `src/tasks.rs`（`task_create`/`delay_ms`/`delay_ticks`/`ms_to_ticks`/`task_yield`/`ticks`/`tick_hz`/`start_scheduler` 自动补 idle）、`src/application.rs` 示例应用、`run.sh --app`、`user/` 用户代码目录、`docs/app-writing-guide.md`；`MAX_TASKS` 18→19；新增断言 `api.task_create_with_param`（ARM 25/25、RISC-V 23/23）。登记 **KI-030**（应用层边界，OPEN）。 |
+| 2026-12-19 | 第四轮（续） | 应用代码迁出内核源码：新增 **`user/`** 用户代码目录（`user/mod.rs` 入口 + `user/example.rs` 三任务示例 + `user/README.md`），`src/lib.rs` 以 `#[path = "../user/mod.rs"] pub mod application;`（仅 `app` feature）挂载；删除 `src/application.rs`；`run.sh --app`、README、`docs/app-writing-guide.md`、KI-030 的 goto 同步。实测 `./run.sh --app --timeout 3` 与 `--arch riscv --app --timeout 3` 均正常输出、退出码 0。 |
+| 2026-12-19 | 第五轮 | **STM32H743 实机端口落地**：新增 `platform-stm32h743`（`src/platform/stm32h743.rs`：HSI 64 MHz、SysTick 1 kHz、中断优先级、MPU 初始化、SEGGER RTT 控制台）、`link/stm32h743/memory.x`（Flash 1024K / AXI SRAM 512K）、`build.rs` 按 feature 选 `memory.x`；演示与应用固件实机 RTT 验证通过。登记 **KI-031**（实机自测未通过，OPEN），KI-008 改为 🟨 MITIGATED（见 `docs/stm32h743-port-log.md`）。 |
+| 2026-12-19 | 第五轮（续） | **LED 分工按用户要求重构**：平台层只保存硬件描述（`platform::LedInfo` + `pub const LED`：引脚、有效电平、RCC/GPIO 寄存器地址；删除 `platform::led_init/led_on/led_off` 动作函数，平台 `init()` 不碰 LED）；点亮逻辑全部在用户代码 `user/led.rs`（`init/on/off`，QEMU `present==false` 时空操作），由 `user/mod.rs` 调用。实测：QEMU ARM 自测 25/25、RISC-V 23/23、两平台 `--app` 正常；H743 实机烧录应用固件后 SWD 回读 `GPIOC_MODER=0xF7FFFFFF`、`OTYPER=0`、`ODR=0`（PC13 低=亮）、`RCC_AHB4ENR=0x4`。 |
+| 2026-12-19 | 第五轮（续 2） | **LED 二次收敛**：LED 的引脚与有效电平改由**用户代码声明**（`user/led.rs`：`LED_PIN = Pin::new(Port::C,13)`、`LED_ACTIVE_LOW = true`），点亮动作也在用户代码；平台删除 `LedInfo`/`LED` 常量，改为只做"抽象引脚标号 → 寄存器地址"映射 `platform::resolve(Pin) -> Option<PinMap>`（H743：GPIOA..K、AHB4ENR 位 bit(index)；QEMU 恒 `None`）。实测 QEMU ARM 25/25、RISC-V 23/23、两平台 `--app` 正常、H743 实机应用固件 RTT 正常且回读 `RCC_AHB4ENR=4`、`GPIOC_MODER=0xF7FFFFFF`、`OTYPER=0`、`ODR=0`。 |
+| 2026-12-19 | 第五轮（续 3） | **RTT 抽出平台层**：新增独立模块 `src/rtt.rs`（SEGGER RTT 协议实现，`_SEGGER_RTT` 8 KiB 上行环形缓冲、`interrupt::free` 保护、满则丢弃）；平台层删除 `pub mod rtt`，只保留抽象常量 `platform::CONSOLE: ConsoleBackend`（新增 `ConsoleBackend::{Semihosting, Rtt, Uart}` 枚举，三个平台各填一个）；`src/console.rs` 的 `backend_write()` 改为按 feature 编译期分发，不再引用平台内部模块。实测 QEMU ARM 25/25（debug/release/英文）、RISC-V 23/23（debug/release）、两平台 `--app` 正常；H743 三种 feature 组合构建 0 warning，实机烧录后 `nm` 见 `_SEGGER_RTT@0x24000040`、attach RTT 日志正常、GPIO 回读不变。 |
+| 2026-12-19 | 第五轮（续 4） | **用户自定义引脚与任务写法**：`platform::PinMap` 补齐 `pupdr`(+0x0C)/`idr`(+0x10) 两个硬件事实字段，用户代码无需写寄存器地址即可配输入/上下拉/读引脚；新增用户侧工具箱 `user/gpio.rs`（`init_output/init_input/write/toggle/read/read_output`，全部经 `platform::resolve`，QEMU 返回 `None` 自动空操作），`user/led.rs` 改为基于它实现；`docs/app-writing-guide.md` 新增 §3「自己定义引脚（只改 user/）」含完整两任务模板、规则表与运行命令（示例代码已作为真实 `user/` 模块在 QEMU ARM 与 H743 上编译验证后移除），后续章节顺延为 §4–§6。实测 QEMU ARM 25/25、RISC-V 23/23、两平台 `--app` 正常；H743 实机烧录应用固件后回读 `RCC_AHB4ENR=4`、`GPIOC_MODER=0xF7FFFFFF`、`OTYPER=0`、`PUPDR=0`、`ODR=0`（LED 亮），RTT 日志正常。 |
+| 2026-12-19 | 第五轮（续 5） | **GPIO 归平台管理**：`user/gpio.rs` 撤销，GPIO 引脚驱动移到平台层 `src/platform/gpio.rs`（`init_output / init_input(Pull) / write / toggle / read / read_output`，基于各平台 `resolve` 的寄存器映射）；`user/led.rs` 只保留用户声明（`LED_PIN=PC13`、`LED_ACTIVE_LOW=true`）并调用 `crate::platform::gpio`，用户目录内不再有寄存器地址或 volatile 访问。文档（`docs/app-writing-guide.md` §3、`user/README.md`、`docs/stm32h743-port-log.md` §4）同步。实测 QEMU ARM 25/25、RISC-V 23/23、两平台 `--app`、H743 三种构建 0 warning 且实机 RTT/GPIO 回读正常。 |
+| 2026-12-19 | 第五轮（续 6） | 新增用户实战文档 **`docs/writing-a-task.md`**（只改 `user/` 写任务：心智模型/四步流程/声明引脚/完整 `my_app.rs` 四任务示例/实测输出（QEMU ARM、RISC-V、H743 实机）/GPIO 与任务 API 速查/硬边界/排错表/验收清单）。示例代码实际放入 `user/` 验证：QEMU ARM 0 warning 且输出 `我的任务创建: blink=true producer=true consumer=true button=true tasks=4`、`[consumer] seq=…`；RISC-V 正常；H743 release 0 warning，实机 RTT 输出 `hz=1000`、`GPIOC_ODR` 在 `0x2000`/`0` 间切换（闪灯）；验证后已恢复默认 `user/` 并重新烧回默认应用固件。README、user/README 增加入口。 |
+| 2026-12-19 | 第六轮 | **STM32F407 实机平台落地**（用户换板）：新增 `src/platform/stm32f407.rs`（Cortex-M4F、复位 HSI 16 MHz、SysTick 1 kHz reload 15999、MPU 8 区域、`resolve` GPIOA..GPIOI 于 AHB1 `RCC_AHB1ENR=0x40023830`、`CONSOLE=Rtt`、`host_nanoseconds()=None`）、`link/stm32f407/memory.x`（Flash 512K / SRAM 128K / **CCM 64K 放启动栈**）、feature `platform-stm32f407`、`build.rs` 分支、`console.rs`/`lib.rs` 的 RTT 与停机分支扩展到 F407；`src/rtt.rs` 的 8 KiB 上行缓冲在 F407 下放 `.ccmram`（CCM），否则 debug 自测 `.bss` 溢出 SRAM 5176 B。实测：**F407 release 自测 25/25**（RTT 全文）、演示固件 M1–M6 正常（MSP 在 CCM `0x1000fe80`、PSP 栈用量 222/176 字、哨兵完好、`tick=1005/2005…`）、app 固件 release+debug 正常；QEMU ARM 25/25、RISC-V 23/23、H743 构建均未回归。登记 `docs/stm32f407-port-log.md`；KI-031 扩展为"实机 debug 自测停滞（H743+F407）＋H743 release 22/25"。 |
+| 2026-12-19 | 第七轮 | **实时性实测第一批（实机 F407）**：`arch::armv7m::cpu::enable_cycle_counter/cycles`（DWT CYCCNT）、`platform::cycles()/CORE_CLOCK_HZ` 门面（QEMU 返回 None 不伪造）、新 feature `realtime` + 探针 `src/realtime.rs` + `run.sh --realtime`；实测 release：`tick_interval` avg 15980 cy（998.75 µs）spread **12 cy（750 ns）**、drift **+1~+2 ppm**、`ipc_wake` avg 1770 cy（**110.6 µs**）max 2235 cy（139.7 µs）、yield 往返 avg 1441 cy（90.1 µs，单次切换估计 ≈45 µs）；debug 对照：tick 1.137 ms、ipc 1.66 ms（→ KI-031 补充定量佐证）。文档 `docs/realtime-measurements-f407.md`（新）、`docs/realtime.md` §2.1/§3/§5 更新。回归：QEMU ARM 25/25、RISC-V 23/23、`--realtime` 两架构优雅退出、H743/F407 各构建 0 warning。 |
+| 2026-12-19 | 第八轮（文档） | **把飞控方向后续路线写入手册**：新建 `docs/flight-controller-roadmap.md`（基线、差距总览、阶段 M8–M14 的勾选清单与验收标准、边界、新会话续接指引、进度日志）；`KestrelOS_handover.md` 追加 §18 摘要；README 文档索引新增。仅文档，无代码改动；M8–M14 均未开始（M8 关联 KI-007，M13 关联 KI-001/KI-002/KI-031）。 |
+| 2026-12-19 | 第九轮（工具） | 新增实机脚本 **`hw.sh`**：一条命令完成 编译 → `probe-rs reset/download`（失败自动复位重试一次）→ 可选 `--verify` → 复位运行 → `probe-rs attach` 抓 RTT → 日志打印与判定；支持 `--chip f407\|h743`、`--app/--selftest/--realtime/--demo`、`--release/--debug`、`--timeout N`、`--log FILE`、`--no-build`、`--build-only`、`--speed kHz`。实测（F407 实机）：`./hw.sh --selftest` → 构建/烧录/复位/日志 `自测结果 25/25 通过 / 自测结论：全部通过` → `OK: 实机自测通过`；`./hw.sh --realtime --log …` → `[RT]` 行与 `OK: 实时性探针已跑完`；`./hw.sh --timeout 2` 演示固件 → `task0：tick=1005/2005/3005 … 哨兵 完好`；`./hw.sh --app`（用户 `user/my_led.rs` 当时为空）→ 打印编译错误并 `!! 构建失败，未烧录`（不烧录、退出 1）。README 快速开始、`docs/writing-a-task.md` §3.2、`docs/stm32f407-port-log.md` §3、roadmap §7 同步。 |

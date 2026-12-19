@@ -1,0 +1,79 @@
+[package]
+name = "KestrelOS"
+version = "0.1.0"
+edition = "2024"
+
+# 共享内核库：架构、平台都通过 feature 在编译期单选，每次构建只链接一个端口。
+[lib]
+name = "kestrel"
+path = "src/lib.rs"
+
+# 两个固件入口：同一个内核库，两种 ISA。只有所选架构的二进制会被构建。
+[[bin]]
+name = "KestrelOS"
+path = "src/bin/arm.rs"
+required-features = ["arch-armv7m"]
+
+[[bin]]
+name = "KestrelOS-riscv"
+path = "src/bin/riscv.rs"
+required-features = ["arch-riscv32"]
+
+[features]
+# 默认：Cortex-M4 / QEMU mps2-an386。没有 feature 即中文。
+default = ["arch-armv7m", "platform-qemu-mps2-an386"]
+
+# ---- 架构端口（单选）----
+arch-armv7m = ["dep:cortex-m", "dep:cortex-m-rt"]
+arch-riscv32 = []
+
+# ---- 平台（单选，隐含对应架构）----
+platform-qemu-mps2-an386 = ["arch-armv7m"]
+platform-qemu-virt-riscv32 = ["arch-riscv32"]
+# 真实芯片：STM32H743IIT6（Cortex-M7）。必须配合 --no-default-features 构建：
+#   cargo +stable build --release --no-default-features --features platform-stm32h743
+platform-stm32h743 = ["arch-armv7m"]
+# 真实芯片：STM32F407（Cortex-M4F，512 KiB Flash / HSI 16 MHz）。同样必须 --no-default-features：
+#   cargo +stable build --release --no-default-features --features platform-stm32f407
+platform-stm32f407 = ["arch-armv7m"]
+
+# ---- 面向人的文本语言（见 src/text/mod.rs）。二选一；不选即中文。----
+lang-zh = []
+lang-en = []
+
+# ---- 运行模式 ----
+# 打开后固件启动即运行自测套件、打印 PASS/FAIL 并以退出码结束 QEMU；
+# 不打开则运行常驻演示（原有 M1–M4 基线与调度/IPC 演示）。
+selftest = []
+
+# ---- 运行模式：用户应用固件（./run.sh --app）----
+# 打开后 boot() 调用 src/application.rs 的 main()（FreeRTOS 风格写任务）。
+# 与 selftest 互斥（同时开会 compile_error，见 src/application.rs 顶部检查）。
+app = []
+
+# ---- 运行模式：实时性实测探针（仅在真实芯片上有效；用 DWT 周期计数器）----
+# 关闭 app/selftest/negative，配合 platform-stm32f407 或 platform-stm32h743 构建：
+#   cargo +stable build --release --no-default-features --features platform-stm32f407,realtime
+realtime = []
+
+# ---- 负向测试（./run.sh --neg recursive|unlock-not-owner）----
+# 每个用例单独一次启动：违约必须触发 fail_fast 停机，日志里出现指定原因。
+negative = []
+neg-recursive = ["negative"]
+neg-unlock-not-owner = ["negative"]
+neg-mpu-guard = ["negative"]
+neg-unpriv = ["negative"]
+
+# 依赖全部是可选的：只有对应架构 feature 打开时才会被编译和链接。
+# RISC-V 端口刻意不依赖任何第三方 crate（启动、陷阱、串口都是本项目自己写的），
+# 这样"第二个 ISA 能跑通"证明的是内核抽象本身，而不是某个现成框架。
+[dependencies]
+cortex-m = { version = "0.7.7", optional = true }
+cortex-m-rt = { version = "0.7.5", optional = true }
+
+# 裸机固件没有 unwind 运行时；panic 一律直接停机（由 src/lib.rs 的 panic handler 打印后停机）。
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

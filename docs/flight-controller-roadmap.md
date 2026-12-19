@@ -1,0 +1,137 @@
+# 长期路线图：把 KestrelOS 做成无人机飞控底座（待慢慢实现）
+
+> 状态：**路线图，不是已实现能力**。本文把"如果要做无人机飞控"所需的差距、阶段、验收标准
+> 固化成一份可逐项推进的清单；每完成一项：改勾选框 + 在 §8 进度日志追加一行 + 更新
+> `docs/known-issues.md` §3。未完成项一律不得在 README/对外口径里写成"已支持"。
+>
+> 定位：**实验 / 学习 / 研究级飞控**。不是适航/量产级飞控（没有冗余通道、没有安全认证、没有
+> 经过飞行小时验证），不要直接上无系绳真机。
+
+## 1. 当前基线（2026-12-19，全部有实测证据）
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| 真实硬件端口 | ✅ STM32F407（Cortex-M4F，HSI 16 MHz，512K Flash / 128K SRAM / 64K CCM，release 自测 25/25）；STM32H743（Cortex-M7，HSI 64 MHz，演示/应用固件跑通；release 自测 22/25、debug 自测停滞） | `docs/stm32f407-port-log.md`、`docs/stm32h743-port-log.md` |
+| 节拍确定性（F407 release） | ✅ 唤醒间隔抖动 **12 周期 = 750 ns**；1000 拍累计 **+1~+2 ppm**（相对 CPU 时钟） | `docs/realtime-measurements-f407.md` |
+| 调度开销（F407 release，空载） | ⚠️ 单次切换估计 **≈45 µs（720 周期）**，最坏 ≈59.6 µs；IPC 唤醒+抢占 avg **110.6 µs**、max 139.7 µs | 同上 |
+| debug 构建 | ❌ 节拍循环被拉长到 1.137 ms、IPC 唤醒 1.66 ms——**不能**做实时性结论 | 同上；KI-031 |
+| 任务编写 API | ✅ `task_create`/`delay_ms`/`ticks`/`start_scheduler`、`Queue/Semaphore/Mutex`；静态栈池 6×4 KiB；MAX_TASKS=19 | `docs/writing-a-task.md`、`docs/app-writing-guide.md` |
+| GPIO | ✅ 平台 `resolve` 引脚映射（F407：GPIOA…GPIOI）+ `platform::gpio` 驱动 | `docs/app-writing-guide.md` §3 |
+| 控制台 | ✅ SEGGER RTT（独立模块 `src/rtt.rs`；F407 的 8 KiB 缓冲在 CCM） | 端口日志 §3 |
+| 周期计数器 | ✅ `platform::cycles()`（DWT CYCCNT）+ `realtime` 探针 | `docs/realtime.md` §2.1 |
+| 浮点 | ❌ target 为 `thumbv7em-none-eabi`、`CPACR` 未置位、无 FPU 上下文保存（KI-007） | `src/arch/armv7m/task.rs` 文档 |
+| 时钟 | ❌ 复位默认 HSI（F407 16 MHz / H743 64 MHz），未切 PLL、未配 Flash 等待周期 | 平台文件 |
+| 外设驱动 | ❌ 只有 GPIO + RTT；无 SPI/I2C/UART/TIM/DMA/IWDG | `src/platform/*.rs` |
+| 实时性证据 | ⚠️ 已测：节拍抖动/漂移、空载 IPC 唤醒、切换往返；**未测**：外部中断延迟、最长关中断/临界区、WCET、拥挤负载最坏值、H743 数据 | `docs/realtime.md` §3 |
+
+## 2. 飞控需求 vs 现状（差距总览）
+
+| 飞控典型需求 | 现状 | 判定 |
+| --- | --- | --- |
+| 控制环 500 Hz–8 kHz、抖动小 | 1 kHz 节拍抖动 750 ns；但单次切换 ≈45 µs、IPC 唤醒 ≈110 µs | 节拍源够好，**开销要等 M9 降下来** |
+| PID / 姿态解算用浮点 | 任务用浮点直接 UsageFault（软浮点目标 + CPACR 未开） | 🚫 阻断 → M8 |
+| 时间基准准确 | HSI RC ±1%（相对绝对时间未校准）；未切 PLL | 🚫 阻断 → M9 |
+| IMU / RC / PWM / 遥测 | 无外设驱动 | 🚫 阻断 → M10、M11 |
+| 中断延迟、最长关中断、WCET 可证明 | 未测 | ⚠️ 证据缺口 → M12 |
+| 看门狗、failsafe、参数存储、故障隔离 | 缺失或仅最小切片 | ⚠️ → M13 |
+| 资源 | 512K Flash / 128K SRAM / 64K CCM；~8 个任务约 32 KiB 栈，可行 | ✅ 基本够 |
+
+## 3. 阶段总览与依赖
+
+```text
+M8 FPU 上下文 ─┐
+M9 168 MHz PLL ─┼─→ M10 SPI+DMA IMU ─→ M11 PWM/DShot + RC ─→ M14 飞控应用（用户代码）
+M12 实时性证据 ─┘         │                     │
+M13 安全（看门狗/failsafe/参数/隔离）───────────┴─→ 真机系绳试飞（最后）
+```
+
+- 建议先做 **M8** 或 **M9**（互相独立）；M10–M11 依赖 M8/M9 的时序基础；M12 可以随时穿插。
+- 每个阶段结束时：`./run.sh --check --selftest`（ARM 25/25）、`./run.sh --arch riscv --selftest`（23/23）、
+  F407 release 自测 25/25、`realtime` 探针数字，全部复跑并记录；出现新缺陷按规则登记 KI。
+
+## 4. 阶段明细（勾选框即进度，`[x]` = 已实测完成）
+
+### M8 — FPU 上下文（解除 KI-007）
+
+- [ ] 目标三元组切 `thumbv7em-none-eabihf`（`.cargo/config.toml`、`Cargo.toml` 注释、QEMU 端口也要能构建；RISC-V 不受影响）。
+- [ ] 平台 `init()`（F407/H743）置 `CPACR.CP10/CP11`（协处理器全访问）后再启动调度。
+- [ ] `arch/armv7m/switch.rs` / `task.rs`：PendSV 保存/恢复 FPU 寄存器（优先用硬件 lazy stacking：`FPCCR.LSPEN/ASPEN`，按 `EXC_RETURN` bit4 区分基本帧/扩展帧）；初始 `EXC_RETURN` 与 xPSR 语义同步。
+- [ ] 自测新增：两个任务各做浮点运算（`f32`/`f64` 四则、`sqrt`）并交替 `delay`/`yield`，结果逐位正确；现有 25 条断言不回归。
+- **验收**：F407 release 自测 ≥26 条全过；任务内浮点不再 UsageFault；`realtime` 探针数字无退化。
+- **备注**：QEMU `mps2-an386` 的 Cortex-M4 模型支持 FPU（需目标带 `hf`）；H743 为双精度 FPU（`eabihf` 即可）。
+
+### M9 — HSE + PLL 168 MHz（F407）
+
+- [ ] 先确认板载 HSE 晶振（问用户/看丝印；当前只知道复位是 HSI）。
+- [ ] 平台时钟树：HSE → PLL → 168 MHz，配 `FLASH_ACR` 等待周期（F407 168 MHz 需 5 WS）+ 预取/指令数据缓存使能；`CORE_CLOCK_HZ` 改为 168_000_000、`TARGET_TICK_HZ` 保持 1000（reload 167999）。
+- [ ] 更新 `docs/stm32f407-port-log.md` 的时钟事实与 `docs/realtime-measurements-f407.md`（或新文档）的数字。
+- **验收**：`realtime` 探针在 168 MHz 重测（不是外推）：单次切换目标 ≤10 µs、IPC 唤醒 ≤25 µs（以实测为准）；SysTick 1000 拍 drift 在 ±几十 ppm 内；F407 release 自测 25/25。
+
+### M10 — SPI + DMA 读 IMU
+
+- [ ] 平台增加 SPI 外设抽象与驱动（`platform::spi`），片选引脚用 `Pin`/`platform::gpio`；DMA 通道与缓冲区放 **SRAM**（CCM 不可 DMA，注意 F407 的 CCM 已用于启动栈与 RTT 缓冲）。
+- [ ] 数据就绪（DRDY）外部中断：平台提供"注册中断处理"的抽象；ISR 只做时间戳 + 投递/置标志，解算放任务（队列/信号量唤醒已有 API）。
+- [ ] 用户侧示例 IMU 读任务（`user/`）：1 kHz 采样并打印时间戳差值统计。
+- **验收**：实机采样周期 jitter 实测（文档记录）；数据 CRC/WHOAMI 正确；与 `realtime` 探针共存不丢拍；`docs/stm32f407-port-log.md` 增加外设事实。
+
+### M11 — 执行器输出与遥控输入
+
+- [ ] TIM PWM 输出（多通道；占空比与频率按电调规格）或 DShot（需要更紧的定时/ DMA）；平台提供 `platform::pwm` 抽象。
+- [ ] RC 输入：PWM 捕获 或 UART 协议（SBUS/IBUS/CRSF）；输入丢失/帧错的显式状态。
+- [ ] 用户示例：读 RC → 映射到 PWM（电机/舵机）。
+- **验收**：示波器/逻辑分析仪波形：PWM 频率/脉宽正确；丢输入时进入安全输出；相关测量记入文档。
+
+### M12 — 实时性证据补全
+
+- [ ] 外部中断延迟：GPIO 翻转 + 逻辑分析仪/示波器，测"引脚边沿 → ISR 第一条指令"（F407 至少）；写入 `docs/realtime-measurements-f407.md`。
+- [ ] 最长关中断 / 最长临界区：在 `kernel::port::critical`（或 `irq_save/irq_restore`）进出打 DWT 时间戳统计 max（默认关闭，`realtime` 或新 feature 打开）。
+- [ ] 拥挤负载下的最坏唤醒值：多任务同时就绪、时间片到期、打印/慢设备、互斥锁链场景重复 `realtime` 探针。
+- [ ] H743 板接上时用同一探针补一组 H743 数据（`docs/realtime-measurements-h743.md`）。
+- **验收**：`docs/realtime.md` §3 的条目逐项从"未测"变为带数字的"已测（条件）"或明确保持未测。
+
+### M13 — 安全与可靠性（飞控必需）
+
+- [ ] IWDG 看门狗：平台提供 `platform::watchdog`（喂狗任务/心跳检查）。
+- [ ] failsafe 状态机（用户层或库）：丢 RC / IMU 超时 / 任务超时 → 安全输出（停桨/缓降）。
+- [ ] 参数存储：Flash 参数区读写（F407 扇区擦写）或 EEPROM 仿真。
+- [ ] 故障隔离：给 I/O 任务开按任务 MPU 区域（KI-001 剩余项）；互斥锁超时/不嵌套纪律（KI-002）。
+- [ ] 收尾 KI-031：实机 debug 自测停滞的原因定位（`realtime` 探针已证 debug 代码慢一个数量级，是否还有栈溢出等其它原因待查）。
+- **验收**：断 RC 测试进入安全状态；看门狗复位实测；异常任务被隔离且系统继续。
+
+### M14 — 飞控应用（用户代码，`user/`）
+
+- [ ] 传感器融合（姿态解算）、PID 控制环（由 IMU DRDY 或定时唤醒驱动，而不是 1 kHz tick）、混控输出、故障检测。
+- [ ] 先在仿真（QEMU 桩数据）验证逻辑，再上实机系绳/台架测试；**不要**直接无保护试飞。
+- **验收**：台架测试（电机卸桨）可控；日志记录；有 failsafe。
+
+## 5. 明确不做 / 边界（不要越界承诺）
+
+- 不做：EDF/截止期调度、带宽预留、多核 SMP、动态内存/加载、POSIX、适航认证。
+- 不做（暂缓）：优先级天花板、死锁检测、高分辨率亚 tick 定时器（若 M10/M11 需要 one-shot，再单独立项）。
+- 所有"硬实时/可用于飞控"的对外口径，必须等 M8–M13 完成并引用实测文档；在此之前只能说"实验级/学习用途"。
+- 验证纪律不变：每次只加一类能力；结论必须有构建输出与实机（或明确标注 QEMU）日志；新缺陷登记 `docs/known-issues.md`（goto 锚点 + 状态标记）。
+
+## 6. 新会话如何继续（给下一位 Agent / 自己）
+
+1. 读 `docs/known-issues.md`（🔴 OPEN 项）、`docs/realtime-measurements-f407.md`、`docs/stm32f407-port-log.md`。
+2. 从 §4 里挑**第一个未勾选的阶段**，按该阶段的验收标准执行；改动只在对应层（FPU/时钟在 arch+platform，驱动在 platform，示例在 `user/`）。
+3. 收尾三件事：跑回归（ARM/RISC-V QEMU 自测 + F407 release 自测 + `realtime`）、把数字写进文档、在本文件 §8 追加一行进度并在 `docs/known-issues.md` §3 追加变更记录。
+4. 实机操作：优先用 `./hw.sh --app|--selftest|--realtime`（见 `./hw.sh --help`）。踩过的坑：F407 芯片名 `STM32F407VE`；运行中 `probe-rs read` 结果不可靠（halt 后读才准）；download 偶报 `Target device did not respond` → 先 `reset` 重试；板子上的 LED 属用户声明（`user/` 由用户编辑，不要改）；debug 构建不代表实时性能。
+
+## 7. 关键文件索引
+
+| 主题 | 文件 |
+| --- | --- |
+| 缺陷登记册 | `docs/known-issues.md`（KI-007 FPU、KI-001 保护域、KI-002 锁超时、KI-031 实机 debug 自测） |
+| 实测数据 | `docs/realtime-measurements-f407.md`、`docs/realtime.md` §2.1/§3 |
+| 实机端口 | `docs/stm32f407-port-log.md`、`docs/stm32h743-port-log.md` |
+| 应用写法 | `docs/writing-a-task.md`、`docs/app-writing-guide.md` |
+| 测量设施 | `src/realtime.rs`、`src/arch/armv7m/mod.rs`（`cpu::enable_cycle_counter/cycles`）、`platform::cycles()` |
+| 平台层 | `src/platform/stm32f407.rs`（时钟/引脚映射/`init`）、`src/platform/gpio.rs`、`src/rtt.rs` |
+| 实机脚本 | `hw.sh`（编译 → 烧录 → 复位 → RTT 日志；`./hw.sh --app|--selftest|--realtime`，`--chip h743`） |
+
+## 8. 进度日志（追加式；每次完成一项写一行）
+
+| 日期 | 阶段 | 结果 / 证据 |
+| --- | --- | --- |
+| 2026-12-19 | 路线图建立 | 本文建立；基线为 F407 release 实测（抖动 750 ns / drift +1~+2 ppm / 切换 ≈45 µs / IPC 唤醒 ≈110.6 µs）。M8–M14 均未开始。 |
