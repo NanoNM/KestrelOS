@@ -280,6 +280,19 @@
 - **证据**：QEMU ARM `--neg usage-fault` → `FAIL-FAST: UsageFault…`、`CFSR=0x00010000`、`OK: 负向测试通过`（debug/release/英文；日志 `docs/evidence/qemu-arm-neg-usage-fault-2026-12-20.log`）；其余负向 6 条不回归；QEMU ARM debug/release 38/38、RISC-V 32/32；F407 实机 release/debug 38/38。
 - **未完成**：`--neg usage-fault` 的**实机**复测（F407 跑该固件后 SWD 变 WAIT 响应，需手动复位；已加"有调试器时忙等"待实机确认）。
 
+### K15 — 节拍热路径减负：超时扫描按"最早截止"缓存跳过 🟢 已落地（QEMU 回归通过；实机 tickstat 复测待板子恢复）
+
+- **动机**：KI-031 的 `tickstat` 实测显示 debug 修前每拍 2.2~3.2 万周期。`sched::on_tick` 每拍对全部槽位做超时扫描（`TASKS.get(i)` + `state()` + `wake_tick()`，debug 下是重活），但绝大多数拍里没有任何任务到期。
+- **做法**（`src/kernel/sched.rs`）：
+  - 新静态 `EARLIEST_TIMEOUT: AtomicU32`（0 = 无有限超时等待），语义是"已知最早有限超时的**保守下界**"；
+  - `block_current` 写入有限 `deadline` 后调用 `note_timeout(deadline)`：按距 `now` 的回绕安全距离取 min；
+  - `on_tick`：`let earliest = EARLIEST_TIMEOUT.load(); if earliest != 0 && deadline_reached(now, earliest) { 全表扫描；扫描后 recompute_earliest_timeout(); }`——没到点就跳过 O(N) 扫描；
+  - `recompute_earliest_timeout()`（只在超时真正触发、扫描完成后跑）重扫全表得到新的最早有限截止（0 = 无）；
+  - 事件唤醒/任务退出只会让真实最早截止变**晚** → 缓存偏早 → 最多少量多余扫描，**不会漏唤醒**（`deadline_reached` 与扫描同一判定）。
+  - 诊断/测试接口：`sched::earliest_timeout_hint()`、`sched::refresh_timeout_hint()`。
+- **验证**：QEMU ARM debug ×6、release ×6 全部 **38/38**（超时相关断言：`sched.delay_accuracy`、`ipc.blocking_timeout_accuracy`、`sync.semaphore_timeout`、`api.task_notification` 的 `timed_out_ticks=3`、`api.recursive_mutex_and_lock_timeout`、`api.tickless_idle` 的 `delay20_elapsed=20/delay1_elapsed=1`、`api.software_timer` 等全部依赖该路径）；RISC-V debug **32/32**；负向 8 项全过。
+- **未验证**：实机 `tickstat` 前后对比（F407 板子当前 SWD WAIT 待手动复位）；缓存对"每拍周期数"的实际下降幅度下次接板后用 `tick_load` diag 读取。
+
 ## 2. 不在本清单（另见 roadmap）
 
 - HAL/驱动（SPI/DMA/UART/PWM/IWDG…）→ `docs/flight-controller-roadmap.md` M10/M11/M13
@@ -308,3 +321,4 @@
 | 2026-12-20 | 实机验证（F407 修后复测） | 板子换回 F407：含 KI-033 `TEX=0b001` 改动的 release 自测 **37/37 全过**（`docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；`m7.per_task_stack_guard` diag `rasr=0x10080009 cleared_for_orch=true`）。debug 自测仍停在 `自测套件`（KI-031）。 |
 | 2026-12-20 | K13（节拍负载计量 + debug 可用性） | 新 `src/kernel/tickstat.rs`（`record/samples/last_cycles/max_cycles/overruns/budget_cycles/reset`）；ARM `SysTick` 在 `DWT_CYCCNT` 可用时记每拍耗时，预算取 `SYST_RVR+1`；`cpu::cycles_if_available()/tick_period_cycles()`；`[profile.dev] opt-level=1`；新断言 `kernel.tick_load_measured`（ARM 专属，无计数器时记不适用）。**实测 F407 实机**：修前 debug 停滞时 `MAX=32185 > BUDGET=16000`、`OVERRUNS=11869/12100`（98% 超周期）→ `opt-level=1` 后 debug 自测 **38/38 通过**、`tick_load measured=true samples=169 last=1589 max=4358 budget=16000 overruns=0`；release 38/38（`max=4426`）。回归：QEMU ARM debug/release **38/38**、英文通过、RISC-V debug/release **32/32**、负向 7 项全过、F407/H743 debug+release 构建 0 warning。H743 debug 未换板复测。KI-031 由 🟥 降为 🟨 MITIGATED（F407 已验证）。 |
 | 2026-12-20 | K14（故障诊断处理器，KI-034） | 新 `src/arch/armv7m/fault.rs`（`UsageFault`/`BusFault`/`HardFault` 处理器，打 `FAIL-FAST:` + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后停机）；`mpu::init()` 开 `USGFAULTENA\|BUSFAULTENA`；新负向用例 `--neg usage-fault`（`udf #0`）+ `hw.sh --neg`；`console::halt()` 调试器感知忙等。实测：QEMU `--neg usage-fault`（debug/release/英文）通过，`CFSR=0x00010000`；负向 7 条全过；QEMU ARM 38/38、RISC-V 32/32；F407 实机 release/debug 38/38。**实机负向用例待复测**（板子当前 SWD WAIT，需手动复位）。KI-034 → 🟩 FIXED。 |
+| 2026-12-20 | K15（节拍热路径减负：最早截止缓存） | `sched.rs` 新 `EARLIEST_TIMEOUT` + `note_timeout(deadline)`（`block_current` 受限超时后取 min）+ `on_tick` 快路径（未到最早截止就跳过全表超时扫描，到点扫描后 `recompute_earliest_timeout()` 校准；事件唤醒只会让缓存偏早，不漏唤醒）+ 诊断 `earliest_timeout_hint()/refresh_timeout_hint()`。验证：QEMU ARM debug ×6 + release ×6 均 **38/38**、RISC-V debug **32/32**、负向 8 项全过；QEMU 无周期计数器，实机 `tickstat` 前后对比待 F407 复位后补。 |

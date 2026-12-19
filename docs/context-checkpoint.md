@@ -6,7 +6,7 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
-### 第十八轮（最新，2026-12-20）—— KI-034 故障诊断处理器（`arch/armv7m/fault.rs`）+ 负向用例 `--neg usage-fault`；`console::halt()` 调试器感知
+### 第十八轮（2026-12-20）—— KI-034 故障诊断处理器（`arch/armv7m/fault.rs`）+ 负向用例 `--neg usage-fault`；`console::halt()` 调试器感知
 
 - 新 `src/arch/armv7m/fault.rs`：`UsageFault`/`BusFault`/`HardFault`（后者 `unsafe fn(&ExceptionFrame) -> !`）打印 `FAIL-FAST:` + 本地化原因 + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后 `console::halt()`；`mpu::init()` 的 `SHCSR` 改 `MEMFAULTENA|USGFAULTENA|BUSFAULTENA`；`src/text/{zh,en}.rs` 各加 8 条常量。
 - 新负向 `--neg usage-fault`（`Cargo.toml` feature `neg-usage-fault`，`NegCase::UsageFault` 执行 `udf #0`）；`run.sh` 支持该用例名与 token；`hw.sh` 新增 `--neg <case>` 模式（编译→烧录→抓 RTT→要求 `^FAIL-FAST:` 且无 `NEG_NOT_DETECTED`）；RISC-V 上 compile_error/run.sh 拒绝。
@@ -26,6 +26,14 @@
 - 回归：QEMU ARM debug/release **37/37**、RISC-V debug/release **32/32**；负向 6 条全过（ARM 5 + RISC-V 2 项）；F407 release 自测固件构建 0 warning。
 - **F407 修后实机复测（02:06，板子换回 F407）**：`./hw.sh --selftest --speed 1000` release **37/37 全过**（`docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；护栏 diag `rasr=0x10080009 cleared_for_orch=true`、FPU `fpu_frame_saves=14`、tickless `credited=20`）；`./hw.sh --debug --selftest` 仍停在 `自测套件`（`docs/evidence/f407-debug-selftest-after-tex-fix-2026-12-20.log`）→ KI-033 修复在 M4 实机无回归，KI-031 不变。
 - 新登记 **KI-033**（🟩 FIXED）与 **KI-034**（🟥 OPEN：没有 UsageFault/BusFault/HardFault 诊断处理器，升级故障只表现为静默死循环、无 FAIL-FAST，与 KI-031 饿死外观相同）；KI-031 追加 H743 证据，范围收窄为"debug 构建实机自测不可用"，仍 🟥 OPEN。日志入库 `docs/evidence/h743-*.log`。详见 `docs/known-issues.md`、`docs/stm32h743-port-log.md` §5.2、`docs/ki-031-reproduction.md` §7。
+
+### 第十九轮（最新，2026-12-20）—— K15：节拍热路径减负（最早截止缓存跳过每拍超时扫描）；QEMU 回归全绿
+
+- `src/kernel/sched.rs`：`static EARLIEST_TIMEOUT: AtomicU32`（保守下界；0 = 无有限超时等待）；`block_current` 写有限 deadline 后 `note_timeout(deadline)`（距 `now` 回绕安全取 min）；`on_tick` 的步骤 1 改为：`earliest != 0 && deadline_reached(now, earliest)` 才做 O(N) 全表扫描，扫描完 `recompute_earliest_timeout()`；新增 `earliest_timeout_hint()`、`refresh_timeout_hint()`。
+- 正确性论证：事件唤醒/任务退出只会让真实最早截止**变晚** → 缓存偏早 → 最多少量多余扫描；新阻塞会 `note_timeout` 取 min → 不会漏唤醒；判定函数与全表扫描相同（`deadline_reached`）。
+- 验证：QEMU ARM debug ×6、release ×6 全部 **38/38**；RISC-V debug **32/32**；负向 8 项（ARM 6 + RISC-V 2）全过。QEMU 无周期计数器，**实机 `tick_load` 前后对比待 F407 复位后补**。
+- 板子状态：本轮开始与结束各探测一次 F407，仍 `Target device responded with a WAIT response`（需用户手动按复位键/断电重插）；`--neg usage-fault` 实机证据与 K13/K15 的实机 `tickstat` 数字都等板子恢复。
+- 文档：kernel-completion-plan（K15 小节 + 日志）、known-issues §3 第十九轮、checkpoint 本条。
 
 ### 第十七轮（2026-12-20）—— K13：节拍负载计量 + `[profile.dev] opt-level=1`；F407 debug 自测恢复 38/38；KI-031 → 🟨 MITIGATED
 

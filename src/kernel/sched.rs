@@ -77,6 +77,14 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 /// K12：启用了每任务栈底护栏的任务个数。
 static GUARDED_TASKS: AtomicUsize = AtomicUsize::new(0);
 
+/// K15（节拍热路径减负）：**已知最早的有限超时截止 tick**（0 = 当前没有任何有限超时等待）。
+///
+/// 它只是一个**保守下界**缓存：`on_tick` 每拍先看 `now` 是否已到它；没到就跳过对全部槽位的
+/// 超时扫描。任何可能让真实最早截止变早的事件（`block_current` 带有限超时）都会用
+/// [`note_timeout`] 把它取 min；而事件唤醒/删除任务只会让真实值**变晚**——这时缓存偏早，
+/// 最多多触发一次扫描，扫描完由 [`recompute_earliest_timeout`] 校准，不会漏唤醒。
+static EARLIEST_TIMEOUT: AtomicU32 = AtomicU32::new(0);
+
 /// 是否已经选定过"第一个运行的任务"。启动早期（仅注册、还没开始调度）为 false。
 static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -340,6 +348,65 @@ fn pick_next_from_zero(_prev: usize) -> Option<usize> {
 /// 返回 `true` 表示需要端口在本次中断返回前请求重新调度。
 ///
 /// 复杂度 O(N)，N ≤ 8；没有链表、没有堆。
+/// K15：有任务以有限超时阻塞时调用——把 `EARLIEST_TIMEOUT` 向下取 min（回绕安全：按距 `now` 的距离比较）。
+#[inline]
+fn note_timeout(deadline: u32) {
+    if deadline == 0 {
+        return;
+    }
+    let now = time::ticks();
+    let mut cur = EARLIEST_TIMEOUT.load(Ordering::Acquire);
+    loop {
+        // cur == 0 表示"没有已知超时"→ 直接取新值；否则仅当新截止更早时才替换。
+        let replace = cur == 0 || deadline.wrapping_sub(now) < cur.wrapping_sub(now);
+        if !replace {
+            return;
+        }
+        match EARLIEST_TIMEOUT.compare_exchange_weak(cur, deadline, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+/// K15：重新扫描全部槽位，算出当前最早的有限超时（0 = 没有）。只在"超时确实到点、扫描完"之后调用，
+/// 以及测试/诊断需要校准时调用——**不在**每一拍的常驻路径上（这正是减负的意义）。
+fn recompute_earliest_timeout() {
+    let now = time::ticks();
+    let mut best: u32 = 0;
+    let mut best_dist: u32 = 0;
+    port::critical(|| {
+        let count = COUNT.load(Ordering::Acquire);
+        let mut i = 0;
+        while i < count {
+            if let Some(t) = TASKS.get(i) {
+                let deadline = t.wake_tick();
+                if t.state() == Some(TaskState::Blocked) && deadline != 0 {
+                    let dist = deadline.wrapping_sub(now);
+                    // 距离 ≥ 2^31 视为已经过去（同 deadline_reached 的回绕语义），不参与"将来最近"。
+                    if dist < 0x8000_0000 && (best == 0 || dist < best_dist) {
+                        best = deadline;
+                        best_dist = dist;
+                    }
+                }
+            }
+            i += 1;
+        }
+    });
+    EARLIEST_TIMEOUT.store(best, Ordering::Release);
+}
+
+/// K15 诊断：当前缓存的"最早有限超时截止 tick"（0 = 无）。
+#[inline]
+pub fn earliest_timeout_hint() -> u32 {
+    EARLIEST_TIMEOUT.load(Ordering::Acquire)
+}
+
+/// K15 自测/诊断用：强制按全表重算一次最早超时缓存（正常路径由 `on_tick` 在超时触发后自动校准）。
+pub fn refresh_timeout_hint() {
+    recompute_earliest_timeout();
+}
+
 pub fn on_tick() -> bool {
     let mut need = false;
     port::critical(|| {
@@ -349,21 +416,30 @@ pub fn on_tick() -> bool {
         let now = time::ticks();
         let count = COUNT.load(Ordering::Acquire);
 
-        // 1. 超时唤醒（扫描全部槽位：最坏 O(N)，有界）。
-        let mut i = 0;
-        while i < count {
-            if let Some(t) = TASKS.get(i) {
-                let blocked = t.state() == Some(TaskState::Blocked);
-                let deadline = t.wake_tick();
-                if blocked && deadline != 0 && deadline_reached(now, deadline) {
-                    t.set_wake_reason(WakeReason::Timeout);
-                    t.clear_wait();
-                    t.mark_ready();
-                    set_ready_bit(i);
-                    need = true;
+        // 1. 超时唤醒。K15：先查 `EARLIEST_TIMEOUT` 这个保守下界——绝大多数拍里没有任何任务到期
+        //    （缓存为 0 或尚未到点），直接跳到软件定时器与时间片；只有到点时才做 O(N) 全表扫描，
+        //    扫描完重算下界。语义与"每拍全表扫描"完全一致（缓存只会偏早，不会偏晚）。
+        let earliest = EARLIEST_TIMEOUT.load(Ordering::Acquire);
+        if earliest != 0 && deadline_reached(now, earliest) {
+            let mut any = false;
+            let mut i = 0;
+            while i < count {
+                if let Some(t) = TASKS.get(i) {
+                    let blocked = t.state() == Some(TaskState::Blocked);
+                    let deadline = t.wake_tick();
+                    if blocked && deadline != 0 && deadline_reached(now, deadline) {
+                        t.set_wake_reason(WakeReason::Timeout);
+                        t.clear_wait();
+                        t.mark_ready();
+                        set_ready_bit(i);
+                        need = true;
+                        any = true;
+                    }
                 }
+                i += 1;
             }
-            i += 1;
+            let _ = any;
+            recompute_earliest_timeout();
         }
 
         // 1.5 软件定时器（K6）：把本拍到期的定时器记进到期位图并重装/失活，到点则用任务
@@ -631,6 +707,8 @@ pub fn block_current(kind: WaitKind, timeout_ticks: u32, obj: usize) {
             t.set_wait(kind, deadline, obj);
             t.mark_blocked();
             clear_ready_bit(cur);
+            // K15：有限超时 → 更新"最早超时下界"缓存。
+            note_timeout(deadline);
             // 因互斥锁阻塞时立刻重算继承优先级：持有者可能因此被提升并抢占当前选择。
             if kind == WaitKind::Mutex {
                 recompute_effective_priorities();
