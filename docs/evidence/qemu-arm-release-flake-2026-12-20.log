@@ -1,0 +1,31 @@
+# QEMU ARM release 自测偶发失败摘录（2026-12-20，第二十四轮）
+# 来源：/tmp/kstress/rel/rel21.log、rel23.log（压力脚本直跑 release ELF，40 次中 2 次失败）
+# 说明：只摘录 [失败]/[diag] 相关行，非完整原始日志；复现命令见 docs/known-issues.md KI-035。
+
+== rel21：38/40 ==
+  延时精度     : 实测 7 tick（期望 5）
+  [失败] sched.delay_accuracy
+  [通过] sched.round_robin_fairness
+  [通过] sched.time_slice_preempts
+  ...
+  [diag] cpu_time created=true running=true elapsed=10 spin_delta=10 orch_delta_while_sleeping=1 spin_ok=true retired=true stable_after_retire=true same_entry=true live_back=true
+  [失败] api.task_cpu_time
+  [通过了其余 38 条；自测结果 38/40，自测结论：存在失败项，退出码 1]
+
+== rel23：39/40 ==
+  [通过] sched.delay_accuracy
+  [通过] api.task_cpu_time
+  ...
+  [diag] tickless suspends=1 credited=20 max_bulk=20 delay20_elapsed=20 delay1_elapsed=1 ok=true
+  [通过] api.tickless_idle
+  [diag] task_guard created=true api=true stack_lower=0x20005fc0 region0_enabled=false rbar=0x20005fa0 expect_base=0x20005fa0 rasr=0x00000000 cleared_for_orch=true ok=false
+  [失败] m7.per_task_stack_guard
+  [diag] tick_load measured=false samples=0 last=0 max=0 budget=0 overruns=0 ok=true
+  [通过] kernel.tick_load_measured
+  [自测结果 39/40，自测结论：存在失败项，退出码 1]
+
+== 临时插桩观察（已回滚；只用于定位 sched.delay_accuracy）==
+  [diag2] delay5 t0=212 t1=218 waited=6 susp=0->1 cred=0->5 hint=500000210
+  [diag2] delay5 t0=209 t1=214 waited=5 susp=0->1 cred=0->5 hint=500000206
+  （23 次插桩运行：4 次 waited=6、其余 waited=5；均 susp=1、cred=5）
+  [diag2] guard seen=true tick=369 tick2=369 rbar2=0x20005fa0 rasr2=0x10080009 switches=0 guarded=1 now_tick=370 seen2=true   （通过样例）

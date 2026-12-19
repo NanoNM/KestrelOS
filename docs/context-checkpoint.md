@@ -6,6 +6,19 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
+### 第二十四轮（最新，2026-12-20）—— 定位 QEMU ARM release 偶发失败（KI-035 🟥 OPEN，未修复，用户指示「QEMU 不关键、结束任务」）
+
+- **背景**：第十八轮记录过 1 次 ARM release 37/38（无失败行名）。本轮用只跑 QEMU 的压力脚本（`qemu-system-arm … -kernel target/thumbv7em-none-eabihf/release/KestrelOS`，约 2.5 s/次，日志 `/tmp/kstress/rel/*.log`）连跑 40 次 release 自测，**复现 2 次失败并抓到断言名**：
+  - rel21 → 38/40：`sched.delay_accuracy`（「实测 7 tick（期望 5）」）+ `api.task_cpu_time`（`orch_delta_while_sleeping=1`、`spin_ok=true`）；
+  - rel23 → 39/40：`m7.per_task_stack_guard`（`created=true api=true stack_lower=0x20005fc0 region0_enabled=false rbar=0x20005fa0 rasr=0x00000000 cleared_for_orch=true ok=false`）。
+  - 其余 38 次 40/40；基线（未插桩前）`./run.sh --release --selftest`、`./run.sh --arch riscv --selftest` 均通过。摘录证据：`docs/evidence/qemu-arm-release-flake-2026-12-20.log`。
+- **根因定位（代码级；**未**写修复、**未**验证修复）**：
+  1. `sched.delay_accuracy` 偏晚 1–2 拍：临时插桩（已全部回滚）测得正常运行 `[diag2] delay5 t0=212 waited=6 susp=0->1 cred=0->5`、`t0=209 t1=214 waited=5 susp=0->1 cred=0->5`，23 次里 4 次 waited=6、其余 5。`src/kernel/tickless.rs::prepare()` **不在临界区**：「读 `now` → 算 `want` → `tick_reprogram()` → 存 `BULK_IN_FLIGHT`」之间若落入一拍节拍中断，这一拍照常 `+1`，随后批量又补记 `want` 拍 → 延时多出 1 拍（再叠一次即失败里的 7 拍）。`resume()` 的「取批量标记 → `tick_elapsed()` → `tick_rearm()`」同样非原子。**建议修复**：把 `prepare()` 的判定+编程+置位整体、`resume()` 的取标记+读已过拍数+重装整体放进 `port::critical`（`request_switch` 仍在临界区外）；不要靠放宽 `sched.delay_accuracy` 的 `5..=6` 掩盖。
+  2. `api.task_cpu_time`：判据 `orch_delta_while_sleeping == 0` 与快照方式（`elapsed`/`spin_delta`/`orch_ticks` 在 `delay` 返回后**非原子**读取；窗口起点到真正阻塞之间那一拍给 orch 记账是合法的）都不可靠 → 假失败。**建议修复**：快照放进一个临界区读取；判据改为「阻塞期间不得逐拍记账」`orch_delta <= 1` 并保留 `spin_delta ∈ [elapsed-2, elapsed+1]`。
+  3. `m7.per_task_stack_guard`：diag 显示 `seen=false`（`GUARD_RASR` 读到 0）但 `rbar=0x20005fa0` 已是本任务期望基址 → 区域 0 曾按本任务栈底装过、任务读回时却是未使能（`RASR=0`，RBAR 保留）。已加临时 diag2（两次读回/`tick`/`switch` 计数/`current_guarded()`）29 次插桩运行**未再复现**，根因未定。**下一步**：复现时看 diag2 的 `rbar2/rasr2/switches/guarded`，重点查 `arch/armv7m/switch.rs::apply_thread_privilege` 的「装/撤」与「任务在 `task_enable_stack_guard` 之前已被调度」/`region_config` 两次 `rd()` 之间被节拍打断的窗口。
+- 临时插桩只改过 `src/selftest.rs`（diag2 行与 GUARD_* 记录），已 `git checkout -- src/selftest.rs` 回滚，工作区干净，无代码行为改动。
+- **用户指示（2026-12-20）**：QEMU 偶发不关键，本轮到此**结束任务、停止**；goal 保持 paused，不 resume。
+
 ### 第二十二轮（2026-12-20）—— KI-001 切片 K17：通用非特权应用创建 API `tasks::task_create_unprivileged` + 每任务栈/数据 MPU 区域；断言 `m7.unprivileged_app_api`（T40）；ARM 自测 39 → 40
 
 - `Task.data_lower/data_upper: AtomicUsize`（`set_data_region/data_region`）；`sched::set_data_region(index,lo,hi)`、`current_data_region()`。
