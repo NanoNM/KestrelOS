@@ -174,6 +174,13 @@ pub const DEFAULT_TIME_SLICE: u32 = 2;
 /// 两种架构端口（Cortex-M / RISC-V）共用这一个值，保证内核层可以架构无关地检查。
 pub const STACK_GUARD_WORD: u32 = 0xDEAD_BEEF;
 
+/// 任务栈的填充图案（K11 栈高水位统计）：架构端口 `TaskStack::prepare` 把 `[1..]` 除外的
+/// 可用栈区全部填成这个值（`[0]` 是栈底哨兵 [`STACK_GUARD_WORD`]）。任务运行会把用过的
+/// 字改写成别的值，所以从栈底向上数"第一个不再是图案的字"即可得到历史峰值。
+///
+/// 与哨兵值必须**不同**（否则"从没写过"与"写成了溢出"无法区分）。
+pub const STACK_PATTERN_WORD: u32 = 0xC0FF_EE00;
+
 /// 任务控制块。
 ///
 /// 所有可变字段都是原子量；多字段一致更新由调度器在临界区内完成。
@@ -228,6 +235,8 @@ pub struct Task {
     /// `app_trampoline` 在任务启动时读出并调用 `entry(param)`）。默认 0（未设置）。
     app_entry: AtomicUsize,
     app_param: AtomicUsize,
+    /// 该任务被**换出**的次数（K11 运行时统计；只在 `sched::on_context_saved` 里自增）。
+    switches_out: AtomicU32,
 }
 
 impl Task {
@@ -279,6 +288,7 @@ impl Task {
             unprivileged: AtomicBool::new(false),
             app_entry: AtomicUsize::new(0),
             app_param: AtomicUsize::new(0),
+            switches_out: AtomicU32::new(0),
         }
     }
 
@@ -388,6 +398,45 @@ impl Task {
     #[inline]
     pub fn stack_size(&self) -> usize {
         self.stack_upper - self.stack_lower
+    }
+
+    /// 该任务被换出的次数（K11 运行时统计）：每次 `sched::on_context_saved` 保存它的
+    /// 上下文时加一。可用于粗略比较任务活跃度（不等于"运行时长"）。
+    #[inline]
+    pub fn switches_out(&self) -> u32 {
+        self.switches_out.load(Ordering::Relaxed)
+    }
+
+    /// 记一次换出（只应由调度器在临界区内调用）。
+    #[inline]
+    pub fn bump_switches_out(&self) {
+        self.switches_out.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 栈的历史峰值使用量（字，不含栈底哨兵字）。实现：从栈底第二个字向上做 **volatile 读**，
+    /// 找到第一个不再是填充图案 [`STACK_PATTERN_WORD`] 的字；它到栈顶的距离就是曾被写过的字数。
+    /// 返回 0 表示整块栈从未被写过（任务还没运行过）。O(N)，N = 栈字数，适合诊断 API，不适合中断里高频调用。
+    ///
+    /// 注意：这是"历史最深处"的近似——任务把某处写回成图案值（罕见）会少算；任务尚未启动时
+    /// 整块是图案 → 返回 0。与架构端口 `TaskStack::high_water_words` 的语义一致。
+    pub fn stack_high_water_words(&self) -> usize {
+        let words = self.stack_size() / core::mem::size_of::<u32>();
+        if words <= 1 {
+            return 0;
+        }
+        let base = self.stack_lower as *const u32;
+        let mut i = 1usize;
+        // SAFETY: 栈范围 [stack_lower, stack_upper) 由创建者保证有效；这里只做 volatile 读。
+        while i < words && unsafe { base.add(i).read_volatile() } == STACK_PATTERN_WORD {
+            i += 1;
+        }
+        if i == words { 0 } else { words - i }
+    }
+
+    /// 栈容量（字）。
+    #[inline]
+    pub fn stack_capacity_words(&self) -> usize {
+        self.stack_size() / core::mem::size_of::<u32>()
     }
 
     /// 栈底哨兵是否仍完好（K3 运行时栈溢出检测）。

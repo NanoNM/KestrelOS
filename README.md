@@ -27,8 +27,8 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 每个里程碑都有 QEMU 自测日志，真实芯片上用 J-Link + probe-rs 烧录、RTT 抓日志、DWT 周期计数器量时间。
 
 > **验证范围（2026-12-19）**
-> - QEMU：ARM Cortex-M4（`mps2-an386`）自测 **27/27**；RISC-V RV32IMAC（`virt`）**25/25**；负向测试全部通过。
-> - 真实芯片：**STM32F407**（Cortex-M4F，HSI 16 MHz）**release 自测通过**（25 条断言时为 25/25；新增 2 条后待探针可用时复测）、演示/应用固件跑通、实时性已实测；
+> - QEMU：ARM Cortex-M4（`mps2-an386`）自测 **28/28**；RISC-V RV32IMAC（`virt`）**26/26**；负向测试全部通过。
+> - 真实芯片：**STM32F407**（Cortex-M4F，HSI 16 MHz）**release 自测通过**（25 条时为 25/25；现 28 条待探针可用时复测）、演示/应用固件跑通、实时性已实测；
 >   **STM32H743**（Cortex-M7，HSI 64 MHz）演示/应用固件跑通（release 自测 22/25、debug 自测停滞，见 `docs/known-issues.md` KI-031）。
 > - 硬实时是目标而非已证明结论：已测部分见 [实时性实测](#实时性实测f407-release)，未测部分见 `docs/realtime.md` §3。
 
@@ -38,9 +38,9 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 
 | 平台 | Cargo feature | 自测 | 演示 / 应用固件 | 实时性 |
 | --- | --- | --- | --- | --- |
-| QEMU `mps2-an386`（Cortex-M4，默认） | `platform-qemu-mps2-an386` | ✅ 27/27（debug / release / 英文） | ✅ `./run.sh --app` | 仅功能证据（无周期计数器） |
-| QEMU `virt`（RISC-V RV32IMAC） | `platform-qemu-virt-riscv32` | ✅ 25/25（debug / release / 英文） | ✅ 同一份用户代码 | — |
-| **STM32F407**（Cortex-M4F，512K Flash / 128K SRAM / 64K CCM） | `platform-stm32f407` | ✅ release 自测通过（25 条时 25/25；现 27 条待复测）；⚠️ debug 自测停滞（KI-031） | ✅ RTT 日志 | ✅ 第一批实测（见下表） |
+| QEMU `mps2-an386`（Cortex-M4，默认） | `platform-qemu-mps2-an386` | ✅ 28/28（debug / release / 英文） | ✅ `./run.sh --app` | 仅功能证据（无周期计数器） |
+| QEMU `virt`（RISC-V RV32IMAC） | `platform-qemu-virt-riscv32` | ✅ 26/26（debug / release / 英文） | ✅ 同一份用户代码 | — |
+| **STM32F407**（Cortex-M4F，512K Flash / 128K SRAM / 64K CCM） | `platform-stm32f407` | ✅ release 自测通过（25 条时 25/25；现 28 条待复测）；⚠️ debug 自测停滞（KI-031） | ✅ RTT 日志 | ✅ 第一批实测（见下表） |
 | **STM32H743**（Cortex-M7，1024K Flash / 512K AXI SRAM） | `platform-stm32h743` | ⚠️ release 22/25；debug 停滞（KI-031） | ✅ RTT 日志 | — |
 
 负向测试（违约必须 `FAIL-FAST` 停机）：`recursive`、`unlock-not-owner`、`mpu-guard`（ARM MPU / RISC-V PMP）、`unpriv`（仅 ARM）、`stack-overflow`（K3：运行时栈溢出检测，双 ISA）全部通过。
@@ -58,13 +58,13 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 ./run.sh --app --timeout 3        # 应用固件：task_create + delay_ms + start_scheduler（ARM / RISC-V 同一份代码）
 
 # Cortex-M4 / QEMU mps2-an386
-./run.sh --check --selftest       # 内核纯度检查 + 构建自测固件 + 运行；退出码 0 = 27/27 通过
+./run.sh --check --selftest       # 内核纯度检查 + 构建自测固件 + 运行；退出码 0 = 28/28 通过
 ./run.sh --timeout 4              # 常驻演示：优先级调度 + 节拍事件通道 + 异步日志服务
 ./run.sh --release --selftest     # release 自测
 ./run.sh --lang en --selftest     # 英文文本（默认中文）
 
 # 交叉验证：RISC-V RV32IMAC / QEMU virt（同一份内核、同一套自测源码）
-./run.sh --arch riscv --selftest  # 25/25
+./run.sh --arch riscv --selftest  # 26/26
 ./run.sh --arch riscv --app --timeout 3
 
 # 负向测试
@@ -82,7 +82,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 
 ```bash
 ./hw.sh --app                     # 默认 STM32F407（release）：编译 user/ → 烧录 → 复位 → 抓约 3 s RTT 日志
-./hw.sh --selftest                # release 自测：等结论行并判定通过/失败（F407 应 27/27）
+./hw.sh --selftest                # release 自测：等结论行并判定通过/失败（F407 应 28/28）
 ./hw.sh --realtime                # 实时性探针（DWT CYCCNT），打印 [RT] 统计行
 ./hw.sh --timeout 4               # 演示固件
 ./hw.sh --chip h743 --app         # 换 STM32H743（芯片名 STM32H743ZI；F407 是 STM32F407VE）
@@ -104,6 +104,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
   链式继承 A→B→C）。
 - **失败即停**：调用方违约（递归加锁、非持有者解锁等）走始终生效的 `fail_fast`，打印 `FAIL-FAST:` 并停机。
 - **运行时栈溢出检测**（K3）：每次任务被换出时检查栈底哨兵，被踩坏即 `fail_fast`（`--neg stack-overflow` 双 ISA 验证）。
+- **运行时统计**（K11 部分）：`tasks::task_stats(index)` / `tasks::task_find(name)` 返回状态、基础/有效优先级、栈高水位、栈容量、哨兵完好、被换出次数。
 - **静态内存**：任务、栈、TCB、队列全部编译期确定，无堆、无分配失败路径。
 
 ### 保护域（M7）
@@ -198,7 +199,7 @@ src/
 ├── realtime.rs          实时性实测探针（realtime feature）
 ├── runtime.rs           启动、自检、调度器启动
 ├── tasks.rs             FreeRTOS 风格任务 API
-├── selftest.rs          27/25 条自测断言       negative.rs  负向测试固件       demo.rs  常驻演示
+├── selftest.rs          28/26 条自测断言       negative.rs  负向测试固件       demo.rs  常驻演示
 └── text/                中英文文本
 user/                    用户应用代码（只改这里写任务；user/mod.rs 入口）
 docs/                    架构、端口日志、实测记录、缺陷登记册、路线图

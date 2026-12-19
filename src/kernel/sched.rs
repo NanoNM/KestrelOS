@@ -739,6 +739,8 @@ pub fn on_context_saved(saved: usize) -> usize {
                 crate::fail_fast(crate::text::ASSERT_STACK_OVERFLOW);
             }
             prev_task.set_context(saved);
+            // K11 运行时统计：记一次"被换出"（换出次数可用于粗略比较任务活跃度）。
+            prev_task.bump_switches_out();
             match prev_task.state() {
                 Some(TaskState::Running) => {
                     prev_task.mark_ready();

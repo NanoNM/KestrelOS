@@ -47,10 +47,14 @@
   `OK: 负向测试通过`；其余四条负向用例与 27/27、25/25 自测全部不回归。限制：只能发现"写到栈底最低一个字"的溢出
   （宽跳过的写入可能漏报；MPU 栈护栏是更严格的做法，见 K12）。
 
-### K4 — 每任务可配置栈大小与栈池弹性 ⬜
-- 现状：应用任务来自 6 块固定 4 KiB 静态栈，`stack_words` 只校验。目标：`task_create` 真正按 `stack_words` 从
-  静态栈池切分（或提供多个尺寸的池槽），并导出每任务栈高水位 API 给用户。
-- 断言：创建小栈任务（如 256 字）成功且高水位接近 256；超大请求仍被拒绝；应用任务数不回归（≥6）。
+### K4 — 每任务可配置栈大小与栈池弹性 🟡 部分
+- ✅ 已完成：`arch::current::task::TaskStack` 与 `InitialStack` 改为**按栈字数参数化** `TaskStack<const WORDS: usize = TASK_STACK_WORDS>`；
+  `runtime::spawn<const WORDS: usize>` 接受任意大小的静态栈。自测编排任务 `ORCH_STACK: TaskStack<1536>`（6 KiB，其余任务仍 1024 字/4 KiB）。
+  动因：debug 构建下 orch 的格式化打印栈峰值实测达到 **1116 字**（>1024，K3 的哨兵检查当场抓住一次真实溢出）；加大后 `stack=1116/1536 guard=true`。
+  F407 release 自测固件仍能装进 128 KiB SRAM（`.bss` 链接通过）。
+- ⬜ 未做：应用层 `tasks::task_create(..., stack_words, ...)` 仍然只校验、不按 `stack_words` 分配（用户任务固定 4 KiB 池槽）；
+  需要一个按字节切分的静态栈 arena 或多种尺寸的池槽（把 `TaskStack<WORDS>` 用到 `tasks` 池上）。
+- 断言（本轮新增 `api.task_stats_snapshot`）：当前任务 `stack_capacity_words == 1536` 且 `used < capacity`、`guard=true`。
 
 ### K5 — 任务删除与槽位/栈池复用（`vTaskDelete` 对应物）⬜
 - `tasks::task_delete_self() -> !`（清理内核对象/持有的锁、TCB 置 Dormant、归还栈槽与槽位）。
@@ -75,9 +79,14 @@
 ### K10 — tickless idle / 低功耗节拍 ⬜
 - 空闲时根据下一个截止时刻重编程 SysTick（或平台提供的低功耗定时器）并在唤醒时补偿 tick；平台抽象一个 `tick_reprogram` 钩子。
 
-### K11 — 运行时统计与可观测性 ⬜
-- 每任务 CPU 周期/时间占用、上下文切换次数、栈高水位导出（`tasks::task_stats(index)`）；可选 `realtime` 探针显示。
-- 注意：内核不得引用平台/架构标识符；通过 `kernel::port` 的抽象钩子取时间基（QEMU 可为空）。
+### K11 — 运行时统计与可观测性 🟡 部分
+- ✅ 已完成（可观测性快照 API）：`kernel::task::STACK_PATTERN_WORD` 上收内核（两架构 `TaskStack::prepare` 引用）；`Task::switches_out()/bump_switches_out()`
+  （`sched::on_context_saved` 每换出一次 +1）、`Task::stack_high_water_words()`（volatile 扫填充图案）、`Task::stack_capacity_words()`；
+  用户门面 `tasks::TaskStats { index, name, state, priority, effective_priority, stack_used_words, stack_capacity_words, stack_guard_ok, switches_out }`、
+  `tasks::task_stats(index) -> Option<TaskStats>`、`tasks::task_find(name) -> Option<usize>`。
+- 断言 `api.task_stats_snapshot`（双 ISA）：`app_param` → `state=BLOCKED prio=2 eff=2 stack=167/1024 guard=true switches_out=2`；
+  当前任务 orch → `state=RUNNING prio=7 eff=7 stack=1116/1536 guard=true switches_out=48+`（ARM debug 实测值）；越界返回 `None`。
+- ⬜ 未做：每任务 **CPU 时间/占用**统计（需要 `kernel::port` 增加时间基钩子；DWT/`mcycle` 在 `realtime` 已具备，但 QEMU 无周期计数器时要优雅降级）。
 
 ### K12 — 保护域补全：按任务 MPU 区域 + 故障隔离策略（KI-001 剩余）⬜
 - 每任务一组可配置 MPU 区域（或至少"非特权应用的通用创建 API" + 每任务栈护栏）；
@@ -94,5 +103,6 @@
 | 日期 | 项 | 结果 / 证据 |
 | --- | --- | --- |
 | 2026-12-19 | 计划建立 | 定义 K1–K12 与"100%"判据。 |
+| 2026-12-19 | K4（部分）+ K11（部分） | `TaskStack<WORDS = 1024>`/`InitialStack<WORDS>` 参数化 + `runtime::spawn<WORDS>`；自测 orch 栈改为 `TaskStack<1536>`（debug 峰值 1116 字，原先会踩穿 4 KiB 栈底并被 K3 抓住）。内核上收 `STACK_PATTERN_WORD`；新 API `tasks::task_stats/task_find/TaskStats` + `Task::switches_out/stack_high_water_words/stack_capacity_words`。新断言 `api.task_stats_snapshot`。自测数 ARM **28** / RISC-V **26**：ARM debug/release 28/28、英文通过；RISC-V debug/release 26/26；负向 5 条（双 ISA）+ RISC-V mpu-guard 全过；F407 release 自测固件链接通过（0 warning）。实机未复测（探针无响应）。 |
 | 2026-12-19 | K3 | 栈底哨兵常量上收内核（`STACK_GUARD_WORD`）+ `Task::stack_guard_intact()` + `on_context_saved` 换出检查 → `fail_fast(ASSERT_STACK_OVERFLOW)`；新增负向用例 `--neg stack-overflow`（ARM debug 与 RISC-V QEMU 均 `OK: 负向测试通过`）；自测 27/27、25/25 与其余负向全部不回归。实机（F407）未复测（探针仍无响应）。 |
 | 2026-12-19 | K1 + K2 | 实现 `tasks::delay_until/delay_periodic`、`Task.priority` 原子化 + `Task::set_priority` + `sched::set_priority` + `tasks::set_self_priority`；新增断言 `api.set_self_priority_preempts`、`api.delay_periodic_no_drift`。QEMU：ARM debug **27/27**、release 27/27、英文 all checks passed；RISC-V debug **25/25**、release 25/25；warning 0。**F407 实机复测未完成**（`probe-rs` 报 `Target device did not respond`，板子/探针当时无响应）；H743 未测。 |

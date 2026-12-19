@@ -68,7 +68,7 @@ pub const TASK_STACK_WORDS: usize = 1024;
 ///
 /// 选 `0xC0FF_EE00`（"coffee"）与 Cortex-M 端口保持同一个值：它不太可能被
 /// 正常数据偶然写出来，两个端口的"已用栈"读数因此可以直观对比。
-const STACK_PATTERN: u32 = 0xC0FF_EE00;
+const STACK_PATTERN: u32 = crate::kernel::task::STACK_PATTERN_WORD;
 
 /// 栈底哨兵字的值。与填充图案不同：被覆盖即可判定越界。
 const GUARD_VALUE: u32 = crate::kernel::task::STACK_GUARD_WORD;
@@ -209,23 +209,23 @@ const CALLEE_SAVED_SIGNATURE_BASE: u32 = 0x0101_0101;
 /// RISC-V psABI 要求栈 16 字节对齐；让栈底 16 字节对齐、容量取 16 的倍数
 /// （1024 字 = 4096 字节），栈顶就必然 16 字节对齐，不必在运行期检查。
 #[repr(align(16))]
-pub struct TaskStack {
-    buf: UnsafeCell<[u32; TASK_STACK_WORDS]>,
+pub struct TaskStack<const WORDS: usize = TASK_STACK_WORDS> {
+    buf: UnsafeCell<[u32; WORDS]>,
 }
 
 // SAFETY: 约定同 Cortex-M 端口：
 // 1. `prepare()` 只在任务启动前调用一次（单线程启动阶段）；
 // 2. 之后只有该任务自己在跑时才会写这块内存（压栈 / 陷阱帧 / 处理函数）；
 // 3. 其它执行流只做只读统计（`high_water_words` / `guard_intact`）。
-unsafe impl Sync for TaskStack {}
+unsafe impl<const WORDS: usize> Sync for TaskStack<WORDS> {}
 
-impl TaskStack {
+impl<const WORDS: usize> TaskStack<WORDS> {
     /// 构造一块全零的静态栈（`const fn`，可直接写成 `static`）。
     ///
     /// 真正要用的填充图案、栈底哨兵与初始帧由 [`prepare`](Self::prepare) 写入。
     pub const fn new() -> Self {
         Self {
-            buf: UnsafeCell::new([0; TASK_STACK_WORDS]),
+            buf: UnsafeCell::new([0; WORDS]),
         }
     }
 
@@ -236,12 +236,12 @@ impl TaskStack {
 
     /// 栈顶地址（不含），单位：字节。
     pub fn upper_bound(&self) -> usize {
-        self.lower_bound() + TASK_STACK_WORDS * core::mem::size_of::<u32>()
+        self.lower_bound() + WORDS * core::mem::size_of::<u32>()
     }
 
     /// 栈容量，单位：字（与 [`high_water_words`](Self::high_water_words) 同单位）。
     pub fn capacity_words(&self) -> usize {
-        TASK_STACK_WORDS
+        WORDS
     }
 
     /// 在栈顶写好一张初始陷阱帧，返回可以交给内核的上下文句柄。
@@ -283,18 +283,18 @@ impl TaskStack {
     ///
     /// 帧的地址会被装进任务的 `sp` 并活到固件结束。`&'static self` 让"任务栈
     /// 必须静态分配"这一约束在类型上成立。
-    pub fn prepare(&'static self, entry: extern "C" fn() -> !) -> InitialStack {
+    pub fn prepare(&'static self, entry: extern "C" fn() -> !) -> InitialStack<WORDS> {
         let lower = self.lower_bound();
         let upper = self.upper_bound();
         let ptr = self.buf.get() as *mut u32;
         // `add` 是 unsafe 的指针运算，单独提出来（下面整段写入都在 unsafe 块里）。
-        let frame_addr = unsafe { ptr.add(TASK_STACK_WORDS - TRAP_FRAME_WORDS) } as usize;
+        let frame_addr = unsafe { ptr.add(WORDS - TRAP_FRAME_WORDS) } as usize;
 
         // SAFETY: 下面所有写入都落在 [lower, upper) 之内；调用方保证 `prepare`
         // 在任务启动前只调用一次，此时代码运行在单线程启动阶段，没有并发访问。
         unsafe {
             // 1. 整块填充图案（供事后计算水位）。
-            for i in 0..TASK_STACK_WORDS {
+            for i in 0..WORDS {
                 ptr.add(i).write(STACK_PATTERN);
             }
             // 2. 栈底哨兵。必须在填充之后写。
@@ -349,20 +349,20 @@ impl TaskStack {
             // 从 1 开始：下标 0 是栈底哨兵，它本来就等于 GUARD_VALUE 而不是
             // 填充图案，从 0 开始会立刻误判为"整块栈都被用过"。
             let mut i = 1;
-            while i < TASK_STACK_WORDS && ptr.add(i).read() == STACK_PATTERN {
+            while i < WORDS && ptr.add(i).read() == STACK_PATTERN {
                 i += 1;
             }
             i
         };
-        if first_used == TASK_STACK_WORDS {
+        if first_used == WORDS {
             0
         } else {
-            TASK_STACK_WORDS - first_used
+            WORDS - first_used
         }
     }
 }
 
-impl Default for TaskStack {
+impl<const WORDS: usize> Default for TaskStack<WORDS> {
     fn default() -> Self {
         Self::new()
     }
@@ -373,14 +373,14 @@ impl Default for TaskStack {
 /// 单独用一个类型而不是裸 `usize`，是为了让"这是个初始上下文"的语义在调用点
 /// 可见；内核侧仍然只保存不透明的 `usize`（[`context`](Self::context)）。
 #[derive(Clone, Copy)]
-pub struct InitialStack {
+pub struct InitialStack<const WORDS: usize = TASK_STACK_WORDS> {
     /// 陷阱帧的最低地址（`context`）。
     context: usize,
     /// 这块栈，用于边界核对与统计。
-    stack: &'static TaskStack,
+    stack: &'static TaskStack<WORDS>,
 }
 
-impl InitialStack {
+impl<const WORDS: usize> InitialStack<WORDS> {
     /// 不透明的上下文指针值，可直接交给 [`crate::kernel::task::Task::new`]。
     ///
     /// 指向一张 36 字（144 字节）陷阱帧的最低地址，落在
@@ -391,7 +391,7 @@ impl InitialStack {
     }
 
     /// 该初始上下文所对应的栈。
-    pub fn stack(&self) -> &'static TaskStack {
+    pub fn stack(&self) -> &'static TaskStack<WORDS> {
         self.stack
     }
 }

@@ -64,7 +64,7 @@ pub const TASK_STACK_WORDS: usize = 1024;
 ///
 /// 选 `0xC0FF_EE00`（"coffee"）只是因为它不太可能被正常数据偶然写出来；
 /// 任何固定且不易混淆的值都可以。
-const STACK_PATTERN: u32 = 0xC0FF_EE00;
+const STACK_PATTERN: u32 = crate::kernel::task::STACK_PATTERN_WORD;
 
 /// 栈底哨兵字的值。
 ///
@@ -193,8 +193,8 @@ const _: () = assert!(EXC_RETURN_THREAD_PSP == 0xFFFF_FFFD);
 /// `xPSR.SP` 位并在返回时做修正。让栈底 8 字节对齐、容量取 8 的倍数，栈顶就
 /// 必然 8 字节对齐，不必在运行期检查。
 #[repr(align(8))]
-pub struct TaskStack {
-    buf: UnsafeCell<[u32; TASK_STACK_WORDS]>,
+pub struct TaskStack<const WORDS: usize = TASK_STACK_WORDS> {
+    buf: UnsafeCell<[u32; WORDS]>,
     /// 本任务专属的入口寄存器捕获缓冲（M4 基线验证用；每任务一份，互不覆盖）。
     regs: EntryRegs,
 }
@@ -205,16 +205,16 @@ pub struct TaskStack {
 // 3. 中断处理函数不会被这个任务的栈内容影响 —— 处理器模式始终使用 MSP，
 //    只有线程模式用 PSP；
 // 4. 其它执行流只做**只读**统计（`high_water_words` / `guard_intact`）。
-unsafe impl Sync for TaskStack {}
+unsafe impl<const WORDS: usize> Sync for TaskStack<WORDS> {}
 
-impl TaskStack {
+impl<const WORDS: usize> TaskStack<WORDS> {
     /// 构造一块全零的静态栈。
     ///
     /// `const fn` + `static` 即可，不需要堆，也不需要运行期初始化。真正要用的
     /// 填充图案与初始帧由 [`prepare`](Self::prepare) 写入。
     pub const fn new() -> Self {
         Self {
-            buf: UnsafeCell::new([0; TASK_STACK_WORDS]),
+            buf: UnsafeCell::new([0; WORDS]),
             regs: EntryRegs::new(),
         }
     }
@@ -238,7 +238,7 @@ impl TaskStack {
 
     /// 栈顶地址（不含），单位：字节。等于"第一个可用位置的上界"。
     pub fn upper_bound(&self) -> usize {
-        self.lower_bound() + TASK_STACK_WORDS * core::mem::size_of::<u32>()
+        self.lower_bound() + WORDS * core::mem::size_of::<u32>()
     }
 
     /// 栈容量，单位：字。
@@ -246,7 +246,7 @@ impl TaskStack {
     /// 与 [`high_water_words`](Self::high_water_words) 用同一个单位，方便直接
     /// 算占用比例。字节容量用 `upper_bound() - lower_bound()`。
     pub fn capacity_words(&self) -> usize {
-        TASK_STACK_WORDS
+        WORDS
     }
 
     /// 在栈顶写好初始上下文，返回可以交给内核的上下文句柄。
@@ -321,7 +321,7 @@ impl TaskStack {
     /// 的栈，编译器无从知道这个地址被存了下去。`&'static self` 保证这块内存
     /// 的生命周期覆盖整个程序 —— 这也是"任务栈必须是静态分配"这一约束在类型
     /// 系统里的表达。
-    pub fn prepare(&'static self, entry: extern "C" fn() -> !) -> InitialStack {
+    pub fn prepare(&'static self, entry: extern "C" fn() -> !) -> InitialStack<WORDS> {
         let lower = self.lower_bound();
         let upper = self.upper_bound();
         let ptr = self.buf.get() as *mut u32;
@@ -331,7 +331,7 @@ impl TaskStack {
         // 运行，没有并发访问这块内存的执行流。
         unsafe {
             // 1. 整块填充图案，供事后计算水位。
-            for i in 0..TASK_STACK_WORDS {
+            for i in 0..WORDS {
                 ptr.add(i).write(STACK_PATTERN);
             }
 
@@ -339,7 +339,7 @@ impl TaskStack {
             ptr.write(GUARD_VALUE);
 
             // 3. 软件帧（R4–R11）。紧贴硬件帧下方，用特征值填充。
-            let context = ptr.add(TASK_STACK_WORDS - INITIAL_FRAME_WORDS);
+            let context = ptr.add(WORDS - INITIAL_FRAME_WORDS);
             for i in 0..SW_FRAME_WORDS {
                 // i = 0 → R4 → 基址 * 4；i = 7 → R11 → 基址 * 11。
                 context
@@ -348,7 +348,7 @@ impl TaskStack {
             }
 
             // 4. 硬件帧（R0..xPSR）。8 个字紧贴栈顶。
-            let frame = ptr.add(TASK_STACK_WORDS - HW_FRAME_WORDS);
+            let frame = ptr.add(WORDS - HW_FRAME_WORDS);
             //
             // PC 指向**捕获包装**而不是任务入口本身：包装的第一条指令会把刚被
             // `ldmia` 恢复的 R4–R11 存进 ENTRY_REGS，之后才跳到真正的入口。
@@ -448,21 +448,21 @@ impl TaskStack {
             // 从 1 开始：下标 0 是栈底哨兵，它的值本来就等于 GUARD_VALUE 而不是
             // 填充图案，若从 0 开始扫描会立刻判定"整块栈都被用过"。
             let mut i = 1;
-            while i < TASK_STACK_WORDS && ptr.add(i).read() == STACK_PATTERN {
+            while i < WORDS && ptr.add(i).read() == STACK_PATTERN {
                 i += 1;
             }
             i
         };
 
-        if first_used == TASK_STACK_WORDS {
+        if first_used == WORDS {
             0
         } else {
-            TASK_STACK_WORDS - first_used
+            WORDS - first_used
         }
     }
 }
 
-impl Default for TaskStack {
+impl<const WORDS: usize> Default for TaskStack<WORDS> {
     fn default() -> Self {
         Self::new()
     }
@@ -488,16 +488,16 @@ impl Default for TaskStack {
 /// 不派生 `Debug`：内部持有的 [`TaskStack`] 没有实现它（它的内容在任务启动后
 /// 会不断变化，打印一个瞬时快照只会误导人）。
 #[derive(Clone, Copy)]
-pub struct InitialStack {
+pub struct InitialStack<const WORDS: usize = TASK_STACK_WORDS> {
     /// 完整初始上下文的最低地址（指向 R4 槽）。
     context: usize,
     /// 硬件异常帧的最低地址（指向 R0 槽）。= `context + 32`。
     hw_sp: usize,
     /// 这块栈，用于运行期边界检查与统计。
-    stack: &'static TaskStack,
+    stack: &'static TaskStack<WORDS>,
 }
 
-impl InitialStack {
+impl<const WORDS: usize> InitialStack<WORDS> {
     /// 不透明的上下文指针值，可直接交给 [`crate::kernel::task::Task::new`]。
     ///
     /// 指向一张 **16 字**完整上下文的最低地址（R4 槽）。
@@ -534,7 +534,7 @@ impl InitialStack {
     }
 
     /// 该初始上下文所对应的栈。
-    pub fn stack(&self) -> &'static TaskStack {
+    pub fn stack(&self) -> &'static TaskStack<WORDS> {
         self.stack
     }
 }

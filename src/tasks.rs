@@ -230,6 +230,60 @@ pub fn current_is_running() -> bool {
         .unwrap_or(false)
 }
 
+/// 运行时任务统计快照（K11 可观测性）：只读、无堆，供诊断/教学/性能分析使用。
+#[derive(Clone, Copy)]
+pub struct TaskStats {
+    /// 槽位下标。
+    pub index: usize,
+    /// 任务名。
+    pub name: &'static str,
+    /// 状态名：`"RUNNING"` / `"READY"` / `"BLOCKED"` / `"DORMANT"`。
+    pub state: &'static str,
+    /// 基础优先级（0..=255）。
+    pub priority: u8,
+    /// 有效优先级（含优先级继承带来的临时提升）。
+    pub effective_priority: u8,
+    /// 栈的历史峰值使用量（字，不含栈底哨兵）。
+    pub stack_used_words: usize,
+    /// 栈容量（字）。
+    pub stack_capacity_words: usize,
+    /// 栈底哨兵是否完好（false = 发生过栈溢出式写入）。
+    pub stack_guard_ok: bool,
+    /// 被换出的次数（粗略活跃度指标，不等于运行时长）。
+    pub switches_out: u32,
+}
+
+/// 取任务 `index` 的运行时统计快照；下标越界返回 `None`。
+///
+/// 例：遍历全部任务 `for i in 0..task_count() { if let Some(s) = task_stats(i) { … } }`。
+/// 栈水位是 O(栈字数) 的扫描，适合偶尔调用，不要放在高频循环里。
+pub fn task_stats(index: usize) -> Option<TaskStats> {
+    let t = sched::task_at(index)?;
+    Some(TaskStats {
+        index,
+        name: t.name(),
+        state: sched::state_tag(index),
+        priority: t.priority(),
+        effective_priority: t.effective_priority(),
+        stack_used_words: t.stack_high_water_words(),
+        stack_capacity_words: t.stack_capacity_words(),
+        stack_guard_ok: t.stack_guard_intact(),
+        switches_out: t.switches_out(),
+    })
+}
+
+/// 按名字查找任务槽位下标；找不到返回 `None`。
+pub fn task_find(name: &str) -> Option<usize> {
+    let mut i = 0;
+    while i < sched::task_count() {
+        if sched::task_name(i) == Some(name) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// 内核自动补的 idle 任务栈（与 demo/selftest 的 idle 任务一致：优先级 0）。
 static IDLE_STACK: TaskStack = TaskStack::new();
 

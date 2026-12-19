@@ -6,7 +6,20 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
-### 第十一轮（最新，2026-12-19）—— 内核补全 K3：运行时栈溢出检测
+### 第十二轮（最新，2026-12-19）—— 内核补全 K4 部分（泛型栈）+ K11 部分（任务统计；自测 ARM 28 / RISC-V 26）
+
+- `TaskStack<const WORDS: usize = TASK_STACK_WORDS>` / `InitialStack<WORDS>` / `prepare() -> InitialStack<WORDS>` / `unsafe impl<const WORDS> Sync`；
+  `runtime::spawn<const WORDS: usize>`。默认 `TaskStack` 仍是 1024 字（4 KiB）；自测 `ORCH_STACK: TaskStack<1536>`（6 KiB）。
+  **关键发现**：debug 构建下 orch 栈峰值 1116 字（QEMU ARM 实测）> 1024 → 原先已踩栈底（K3 哨兵检测抓到）。F407 release 自测固件仍能链接（先试 2048 字导致 `.bss` 溢出 6060 B，改 1536 后通过）。
+- K11 部分：`kernel::task::STACK_PATTERN_WORD`（上收）；`Task::switches_out()/bump_switches_out()`（`on_context_saved` 里 +1）、
+  `stack_high_water_words()`（volatile 扫图案）、`stack_capacity_words()`；`tasks::TaskStats { index,name,state,priority,effective_priority,stack_used_words,stack_capacity_words,stack_guard_ok,switches_out }`、
+  `tasks::task_stats(index)`、`tasks::task_find(name)`。
+- 新断言 `api.task_stats_snapshot`（放在独立函数 `check_task_stats(&mut tally)`，避免撑大 orch 帧）：diag
+  `app_param idx=18 state=BLOCKED prio=2 eff=2 stack=167/1024 guard=true switches_out=2`、`self idx=0 state=RUNNING prio=7 eff=7 stack=1116/1536 guard=true switches_out=48`（debug ARM）。
+- 实测：ARM debug/release **28/28**、英文通过；RISC-V debug/release **26/26**；负向 5 条 + RISC-V mpu-guard 全过；0 warning；F407 release 自测固件构建通过。**实机未复测**（探针无响应）。
+- 下一项：K5（任务删除/复用）或 K6/K7；K4 剩余（用户任务真正按 stack_words 分配）、K11 剩余（每任务 CPU 时间）。
+
+### 第十一轮（2026-12-19）—— 内核补全 K3：运行时栈溢出检测
 
 - `src/kernel/task.rs`：`pub const STACK_GUARD_WORD: u32 = 0xDEAD_BEEF;`（两架构 `arch/*/task.rs` 的 `GUARD_VALUE` 改为引用它）；
   `Task::stack_guard_intact()`（volatile 读 `stack_lower` 处一个字并比较）。

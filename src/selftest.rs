@@ -91,7 +91,10 @@ use crate::text::*;
 // 静态资源：16 块栈（每任务 4 KiB 级别，见各端口 `TASK_STACK_WORDS`）、若干队列、信号量、互斥锁、计数器
 // ---------------------------------------------------------------------------
 
-static ORCH_STACK: TaskStack = TaskStack::new();
+/// 编排者任务栈：**比其他任务大**（K4 每任务可配栈大小的第一个用例：`TaskStack<1536>` = 6 KiB）。
+/// 原因：orch 承担几乎全部格式化打印（`kprintln!` 每行在栈上放 256 B 的 Console 缓冲），debug 构建下
+/// 曾量到 1023/1024 字——刚好踩到 4 KiB 栈底哨兵（被 K3 的运行时栈溢出检测抓住）。给足余量。
+static ORCH_STACK: TaskStack<1536> = TaskStack::new();
 static IDLE_STACK: TaskStack = TaskStack::new();
 static HI_STACK: TaskStack = TaskStack::new();
 static LO_STACK: TaskStack = TaskStack::new();
@@ -753,6 +756,74 @@ fn wait_result(kind: u32, ticks: u32) -> Option<[u32; 2]> {
         }
     }
     None
+}
+
+/// T28 的实现（独立栈帧）：检查 `tasks::task_stats` / `task_find` 的可观测性。
+fn check_task_stats(tally: &mut Tally) {
+    // ---------------- T28: 运行时任务统计（`tasks::task_stats` / `task_find`）----------------
+    // 双 ISA 架构无关。检查快照 API 的可观测性：按名字找到 T25 的 app_param 任务（现在阻塞在
+    // PRIO_GO 上），校验状态/优先级/栈水位/哨兵/换出次数；再看当前任务（orch，RUNNING）与越界返回 None。
+    {
+        let idx = crate::tasks::task_find("app_param");
+        let helper_ok = match idx.and_then(crate::tasks::task_stats) {
+            Some(st) => {
+                crate::kprintln!(
+                    "  [diag] task_stats app_param idx={} state={} prio={} eff={} stack={}/{} guard={} switches_out={}",
+                    st.index,
+                    st.state,
+                    st.priority,
+                    st.effective_priority,
+                    st.stack_used_words,
+                    st.stack_capacity_words,
+                    st.stack_guard_ok,
+                    st.switches_out
+                );
+                st.state == "BLOCKED"
+                    && st.priority == 2
+                    && st.effective_priority == 2
+                    && st.stack_capacity_words == 1024
+                    && st.stack_used_words > 0
+                    && st.stack_used_words <= 1024
+                    && st.stack_guard_ok
+                    && st.switches_out >= 1
+                    && st.name == "app_param"
+            }
+            None => false,
+        };
+        let self_idx = sched::current_index();
+        let self_ok = match crate::tasks::task_stats(self_idx) {
+            Some(st) => {
+                crate::kprintln!(
+                    "  [diag] task_stats self idx={} state={} prio={} eff={} stack={}/{} guard={} switches_out={}",
+                    st.index,
+                    st.state,
+                    st.priority,
+                    st.effective_priority,
+                    st.stack_used_words,
+                    st.stack_capacity_words,
+                    st.stack_guard_ok,
+                    st.switches_out
+                );
+                st.index == self_idx
+                    && st.state == "RUNNING"
+                    && st.priority == PRIO_ORCH
+                    && st.effective_priority == PRIO_ORCH
+                    && st.stack_capacity_words == 1536
+                    && st.stack_used_words > 0
+                    && st.stack_used_words < st.stack_capacity_words
+                    && st.stack_guard_ok
+                    && st.switches_out >= 1
+            }
+            None => false,
+        };
+        let oob_ok = crate::tasks::task_stats(crate::tasks::task_count()).is_none()
+            && crate::tasks::task_stats(usize::MAX).is_none();
+        tally.check(
+            "api.task_stats_snapshot",
+            idx.is_some() && helper_ok && self_ok && oob_ok,
+        );
+    }
+
 }
 
 /// 编排者（最高优先级）：顺序执行全部用例。
@@ -1511,6 +1582,11 @@ extern "C" fn orch_entry() -> ! {
             within && no_drift && last == t0.wrapping_add(rounds * period),
         );
     }
+
+    // ---------------- T28: 运行时任务统计（`tasks::task_stats` / `task_find`）----------------
+    // 放在独立函数里执行：debug 构建下 orch_entry 的栈帧已经很大，把这一段的局部变量
+    // 隔离到自己的帧里，避免主帧越界（K3 的栈哨兵检测就是这么发现过一次 4 KiB 溢出）。
+    check_task_stats(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

@@ -131,11 +131,11 @@ fn timing_check() {
 ///
 /// 返回 `false` 表示任务表已满/槽位被占用（结构性错误，调用方应在启动日志里
 /// 体现出来，而不是静默继续）。
-pub fn spawn(
+pub fn spawn<const WORDS: usize>(
     index: usize,
     name: &'static str,
     priority: u8,
-    stack: &'static TaskStack,
+    stack: &'static TaskStack<WORDS>,
     entry: extern "C" fn() -> !,
 ) -> bool {
     let initial = stack.prepare(entry);
