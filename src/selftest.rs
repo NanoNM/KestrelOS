@@ -2001,7 +2001,8 @@ fn check_tick_load(tally: &mut Tally) {
 ///    - 它持有的 `KILL_LOCK` 被内核代释放（owner=None）；
 ///    - 它从 `KILL_SEM` 的等待位图里被摘掉：随后 `KILL_SEM.give()` 必须唤醒 `waiter`（拿到信号量）；
 /// 3. 新建任务复用 victim 的槽位（下标相同）并真正运行；
-/// 4. 再杀掉一个"刚创建、还就绪"的任务：返回 `true`、从未运行（`KILL_STAGE` 没被它改成 2）。
+/// 4. 再杀掉一个"刚创建、还就绪"的任务：返回 `true`、从未运行（`KILL_STAGE` 没被它改成 2）；
+/// 5. 空闲任务受保护：`task_terminate(idle_idx)` 返回 `false`、idle 仍在役。
 #[cfg(feature = "arch-armv7m")]
 fn check_task_terminate(tally: &mut Tally) {
     KILL_STAGE.store(0, Ordering::Release);
@@ -2067,6 +2068,15 @@ fn check_task_terminate(tally: &mut Tally) {
         .unwrap_or(false);
     let live2 = crate::tasks::live_task_count();
     let _ = live0;
+    // 6. 空闲任务受保护：`task_terminate(idle)` 必须返回 false 且 idle 仍在役。
+    let idle_idx = sched::idle_index().unwrap_or(usize::MAX);
+    let idle_kill = crate::tasks::task_terminate(idle_idx);
+    let idle_alive = idle_idx != usize::MAX
+        && crate::tasks::task_stats(idle_idx)
+            .as_ref()
+            .map(|s| !s.retired && s.state != "DORMANT")
+            .unwrap_or(false);
+    let idle_protected = idle_idx != usize::MAX && !idle_kill && idle_alive;
     let ok = created
         && blocked
         && terminated
@@ -2082,9 +2092,10 @@ fn check_task_terminate(tally: &mut Tally) {
         && killed_ready
         && never_ran
         && ready_retired
-        && live2 == live0 + 2; // kill_reuse 在役（+1）、kill_ready 退役（-1）：净 live0+2
+        && live2 == live0 + 2 // kill_reuse 在役（+1）、kill_ready 退役（-1）：净 live0+2
+        && idle_protected;
     crate::kprintln!(
-        "  [diag] task_terminate created={} blocked={} terminated={} retired={} lock_released={} live={}->{}->{} waiter_got={} dead_not_woken={} reuse_idx={} victim_idx={} reuse_ran={} killed_ready={} never_ran={} ok={}",
+        "  [diag] task_terminate created={} blocked={} terminated={} retired={} lock_released={} live={}->{}->{} waiter_got={} dead_not_woken={} reuse_idx={} victim_idx={} reuse_ran={} killed_ready={} never_ran={} idle_idx={} idle_protected={} ok={}",
         created,
         blocked,
         terminated,
@@ -2100,6 +2111,8 @@ fn check_task_terminate(tally: &mut Tally) {
         reuse_ran,
         killed_ready,
         never_ran,
+        idle_idx,
+        idle_protected,
         ok
     );
     tally.check("api.task_terminate_other", ok);
@@ -2957,6 +2970,7 @@ pub fn start() -> ! {
     let mut ok = true;
     ok &= crate::runtime::spawn(IDX_ORCH, "orch", PRIO_ORCH, &ORCH_STACK, orch_entry);
     ok &= crate::runtime::spawn(IDX_IDLE, "idle", PRIO_IDLE, &IDLE_STACK, crate::runtime::idle_entry);
+    crate::kernel::sched::set_idle(IDX_IDLE);
     ok &= crate::runtime::spawn(IDX_HI, "pre_hi", PRIO_HI, &HI_STACK, pre_hi_entry);
     ok &= crate::runtime::spawn(IDX_LO, "pre_lo", PRIO_LO, &LO_STACK, pre_lo_entry);
     ok &= crate::runtime::spawn(IDX_RR_A, "rr_a", PRIO_RR, &RR_A_STACK, rr_a_entry);

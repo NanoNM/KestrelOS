@@ -77,6 +77,10 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 /// K12：启用了每任务栈底护栏的任务个数。
 static GUARDED_TASKS: AtomicUsize = AtomicUsize::new(0);
 
+/// 空闲任务的下标（`usize::MAX` = 尚未登记）。[`terminate`] 拒绝终止它：空闲任务被删掉后，
+/// 一旦所有任务都阻塞就再也没有可运行者（调度器选不出任何就绪任务，系统停摆）。
+static IDLE_INDEX: AtomicUsize = AtomicUsize::new(usize::MAX);
+
 /// K15（节拍热路径减负）：**已知最早的有限超时截止 tick**（0 = 当前没有任何有限超时等待）。
 ///
 /// 它只是一个**保守下界**缓存：`on_tick` 每拍先看 `now` 是否已到它；没到就跳过对全部槽位的
@@ -847,7 +851,23 @@ pub fn exit_current() {
 ///
 /// 返回是否真的终止了一个在役任务。调用者若删的是更高优先级/当前任务，需要自己让出 CPU
 /// （内核会在临界区外请求切换）。
+/// 登记空闲任务的下标（`tasks::start_scheduler` / 自测套件在注册 idle 后调用）。之后
+/// [`terminate`] 会拒绝终止它。
+pub fn set_idle(index: usize) {
+    IDLE_INDEX.store(index, Ordering::Release);
+}
+
+/// 空闲任务下标（`None` = 尚未登记）。
+pub fn idle_index() -> Option<usize> {
+    let i = IDLE_INDEX.load(Ordering::Acquire);
+    if i == usize::MAX { None } else { Some(i) }
+}
+
 pub fn terminate(index: usize) -> bool {
+    // 空闲任务不可终止（它是"没有别的任务可跑"时的兜底；删掉它系统就没有可运行者了）。
+    if IDLE_INDEX.load(Ordering::Acquire) == index {
+        return false;
+    }
     let me = current_index();
     if index == me {
         // 删自己：走既有自删除路径（它已经负责锁释放、退役与请求切换）。

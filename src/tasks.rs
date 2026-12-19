@@ -354,7 +354,7 @@ pub fn task_create(
 /// - 内核会：把它从所等待对象的等待位图里摘掉（队列/信号量/互斥锁，`kernel::waitreg`）、
 ///   代它释放持有的内核互斥锁与用户态互斥锁（有等待者则定向移交）、TCB 置 `Dormant` + 退役、
 ///   清就绪位；其槽位与栈块由后续 [`task_create`] 复用；
-/// - **不要**终止空闲任务（当前实现没有特判）。
+/// - 空闲任务受保护：登记过（`start_scheduler` / 自测套件调 `sched::set_idle`）后对它调用返回 `false`、不改状态。
 ///
 /// 被终止的任务不会收到任何通知、也不会运行任何析构代码（与自删除相同）。
 pub fn task_terminate(index: usize) -> bool {
@@ -714,6 +714,8 @@ pub fn start_scheduler() -> ! {
             &IDLE_STACK,
             crate::runtime::idle_entry,
         );
+        // 记下空闲任务下标：`task_terminate` 会拒绝终止它（KI-032 的边界护栏）。
+        sched::set_idle(idle_index);
     }
     crate::runtime::start_scheduler()
 }
