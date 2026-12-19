@@ -297,8 +297,8 @@
 
 - `src/kernel/waitreg.rs`（32 槽等待对象登记表：`register(obj, ClearWaiterFn)`、`clear_waiter(obj,index)`、`registered_count`）；`Semaphore`/`MutexCore`/`Queue` 在登记等待者处惰性登记自己的"清等待位"函数；
 - `sched::terminate(index) -> bool`：摘等待位 → `syscall::release_user_mutexes_of(index)` + `sync::release_mutexes_owned_by(index)` → `Dormant`+`retired` → 清就绪位 → `recompute_effective_priorities()` → 必要时请求切换；`index == current` 走 `exit_current()`；
-- 门面 `tasks::task_terminate(index) -> bool`；
-- 断言 `api.task_terminate_other`（T39，仅 ARM）diag：`task_terminate created=true blocked=true terminated=true retired=true lock_released=true live=16->17->18 waiter_got=true dead_not_woken=true reuse_idx=16 victim_idx=16 reuse_ran=true killed_ready=true never_ran=true ok=true`。
+- 门面 `tasks::task_terminate(index) -> bool`；**空闲任务受保护**（`sched::set_idle/idle_index`，`terminate(idle)` 返回 `false`）；
+- 断言 `api.task_terminate_other`（T39，仅 ARM）diag：`task_terminate created=true blocked=true terminated=true retired=true lock_released=true live=16->17->18 waiter_got=true dead_not_woken=true reuse_idx=16 victim_idx=16 reuse_ran=true killed_ready=true never_ran=true idle_idx=1 idle_protected=true ok=true`。
 - 结果：QEMU ARM debug **39/39** ×5、release **39/39** ×5、英文通过；RISC-V **32/32**；负向 7 条全过。实机复测待 F407 复位。
 
 ## 2. 不在本清单（另见 roadmap）

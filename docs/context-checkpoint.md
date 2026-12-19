@@ -6,7 +6,7 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
-### 第二十轮（最新，2026-12-20）—— KI-032：`tasks::task_terminate(index)` 终止任意其它任务；新断言 `api.task_terminate_other`（T39）；ARM 自测 38 → 39
+### 第二十轮（2026-12-20）—— KI-032：`tasks::task_terminate(index)` 终止任意其它任务；新断言 `api.task_terminate_other`（T39）；ARM 自测 38 → 39
 
 - 新 `src/kernel/waitreg.rs`：32 槽等待对象登记表（`register(obj, ClearWaiterFn)` 幂等；`clear_waiter(obj,index)`；`registered_count()`）。`Semaphore::clear_waiter_bit`、`MutexCore::clear_waiter_bit`、`Queue::<CAP,WORDS>::clear_waiter_bits`（同时清 send/recv）在登记等待者处惰性登记。
 - `sched::terminate(index) -> bool`：摘等待位 → `syscall::release_user_mutexes_of(index)`（新增；`_for_current` 变薄封装）+ `sync::release_mutexes_owned_by(index)` → `mark_dormant/clear_wait/mark_retired` → `clear_ready_bit` → `recompute_effective_priorities()` → 必要时 `request_switch()`；`index==current` 走 `exit_current()`。
@@ -35,6 +35,14 @@
 - 回归：QEMU ARM debug/release **37/37**、RISC-V debug/release **32/32**；负向 6 条全过（ARM 5 + RISC-V 2 项）；F407 release 自测固件构建 0 warning。
 - **F407 修后实机复测（02:06，板子换回 F407）**：`./hw.sh --selftest --speed 1000` release **37/37 全过**（`docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；护栏 diag `rasr=0x10080009 cleared_for_orch=true`、FPU `fpu_frame_saves=14`、tickless `credited=20`）；`./hw.sh --debug --selftest` 仍停在 `自测套件`（`docs/evidence/f407-debug-selftest-after-tex-fix-2026-12-20.log`）→ KI-033 修复在 M4 实机无回归，KI-031 不变。
 - 新登记 **KI-033**（🟩 FIXED）与 **KI-034**（🟥 OPEN：没有 UsageFault/BusFault/HardFault 诊断处理器，升级故障只表现为静默死循环、无 FAIL-FAST，与 KI-031 饿死外观相同）；KI-031 追加 H743 证据，范围收窄为"debug 构建实机自测不可用"，仍 🟥 OPEN。日志入库 `docs/evidence/h743-*.log`。详见 `docs/known-issues.md`、`docs/stm32h743-port-log.md` §5.2、`docs/ki-031-reproduction.md` §7。
+
+### 第二十一轮（最新，2026-12-20/21）—— KI-032 边界：空闲任务受保护（`sched::set_idle/idle_index`，`terminate(idle)` 返回 false）；T39 增补 `idle_idx=1 idle_protected=true`
+
+- `src/kernel/sched.rs`：`static IDLE_INDEX: AtomicUsize`（`usize::MAX` = 未登记）+ `pub fn set_idle(index)` / `idle_index() -> Option<usize>`；`terminate(index)` 首行拒绝 idle。`src/tasks.rs`：`start_scheduler` 注册 idle → `sched::set_idle(idle_index)`；文档改为"空闲任务受保护"。`src/selftest.rs`：`start()` 在 `spawn(IDX_IDLE,…)` 后 `sched::set_idle(IDX_IDLE)`；T39 增补"终止 idle 返回 false 且 idle 仍在役"。
+- 实测：ARM QEMU debug ×3、release ×3 均 **39/39**；RISC-V **32/32**；英文 all checks passed；`--neg usage-fault` 通过。diag：`task_terminate … never_ran=true idle_idx=1 idle_protected=true ok=true`。
+- 期间内核纯度检查抓到 `sched.rs` 注释里的架构专名（已改写为"调度器选不出任何就绪任务"）。
+- 板子：F407 本轮仍 `WAIT`（未恢复）；实机 39/39 与 `--neg usage-fault` 实机证据继续待用户手动复位。
+- 提交 `99deb16`。
 
 ### 第十九轮（2026-12-20）—— K15：节拍热路径减负（最早截止缓存跳过每拍超时扫描）；QEMU 回归全绿
 
