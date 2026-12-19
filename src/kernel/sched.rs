@@ -363,6 +363,10 @@ pub fn on_tick() -> bool {
             i += 1;
         }
 
+        // 1.5 软件定时器（K6）：把本拍到期的定时器记进到期位图并重装/失活，到点则用任务
+        //     通知叫醒守护任务。O(MAX_TIMERS) 的原子扫描，不调用用户代码（回调在守护任务里跑）。
+        let _fired = crate::kernel::timer::on_tick(now);
+
         // 2. 当前任务的时间片。
         let cur = CURRENT.load(Ordering::Relaxed);
         let mut cur_prio: Option<u8> = None;

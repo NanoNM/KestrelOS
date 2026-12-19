@@ -6,6 +6,19 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
+### 第十三轮（续 4，最新，2026-12-19）—— 内核补全 K6：软件定时器（自测 ARM 33 / RISC-V 31）
+
+- 新文件 `src/kernel/timer.rs`（`kernel/mod.rs` 加 `pub mod timer;`）：`Timer`（`period/expire_at/active/callback/param/fires/slot` 原子字段 + `reload: bool`；`const fn new(period_ticks, reload)`）；
+  `set_callback(TimerCallback = extern "C" fn(*mut u8), param)`、`set_period`、`start() -> bool`（登记进 `SLOTS: [AtomicUsize; MAX_TIMERS=8]`，表满返回 false）、`stop()`、`reset()`、`is_active()`、`period()`、`expire_at()`、`fires()`。
+  全局：`DUE: AtomicU32`、`SERVICE: AtomicUsize`、`SERVICE_STOP: AtomicBool`；`on_tick(now) -> u32`（节拍内扫描，到点置位图 + `fires+1`，周期型 `expire_at += period`，若已落后一个以上周期则 `now + period` 不补拍，单次型失活；之后 `sched::notify_give(service)`）；
+  `next_deadline() -> Option<u32>`、`take_due()`、`due_mask()`、`dispatch_due() -> u32`（在守护任务里逐个调回调）、`registered_count()`、`slot_address(i)`、`set_service/service_index/request_service_stop/service_stop_requested/clear_service_stop`。
+- `src/kernel/sched.rs::on_tick`：在超时扫描之后加 `let _fired = crate::kernel::timer::on_tick(now);`。
+- `src/tasks.rs`：`pub use crate::kernel::timer::{Timer, TimerCallback};`、`TIMER_SERVICE_NAME = "timer_svc"`、`timer_service_start(priority, stack_words) -> bool`（task_create + `set_service`）、`timer_service_stop() -> bool`（request_service_stop + notify_give）、`timer_service_entry`（循环 `notify_take(true, Forever)` → `dispatch_due()`；收到退出请求且 `due_mask()==0` → `set_service(None)` + `clear_service_stop` + `task_delete_self()`）。
+- 断言 `api.software_timer`（`check_software_timers`；静态 `TIMER_PERIODIC: Timer = Timer::new(4, true)`、`TIMER_ONESHOT: Timer = Timer::new(3, false)`、回调 `tmr_periodic_cb`/`tmr_oneshot_cb`）：diag（ARM 与 RISC-V 相同）
+  `timer svc=16 svc_registered=true registered=true p_started=true o_started=true periodic_fires=3 oneshot_fires=1 cb_ctx_is_service=true param=0x42 periodic_ok=true oneshot_ok=true stopped_ok=true reset_left=3 reset_ok=true stop_requested=true svc_gone=true service_cleared=true`。
+- 实测：ARM debug/release **33/33**、英文 all checks passed；RISC-V debug/release **31/31**；负向 6 条全过；0 warning；F407 release 自测固件 `.bss 0x1d31c` / `.data 0x2e8` / `.text 0x17dec`（实机未复测）；H743/F407 各 release 构建 0 warning。
+- 剩余：K9 FPU（KI-007）、K10 tickless、K11 剩余（每任务 CPU 时间）、K12 按任务 MPU；KI-002 仍 OPEN（死锁检测/天花板）、KI-032（删除其它任务）。
+
 ### 第十三轮（续 3，最新，2026-12-19）—— 内核补全 K8：递归互斥锁 + 锁超时（自测 ARM 32 / RISC-V 30）
 
 - `src/kernel/sync.rs`：锁协议抽成 `#[repr(C)] struct MutexCore { owner, waiters, levels: [AtomicUsize; MAX_MUTEX_NESTING=8], depth: AtomicU8, depth_seen: AtomicU8, recursive: AtomicBool }`；

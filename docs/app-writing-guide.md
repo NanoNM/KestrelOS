@@ -82,6 +82,7 @@ RISC-V 同一份代码同样运行（`架构：RISC-V RV32IMAC / QEMU virt (M-mo
 | `taskYIELD()` | `task_yield()` | 同优先级轮转 |
 | `xTaskGetTickCount()` | `ticks()` | 累计节拍 |
 | `vTaskStartScheduler()` | `start_scheduler()` | 自动补一个 idle 任务（优先级 0）后启动，永不返回 |
+| `xTimerCreate` / `xTimerStart` / `xTimerStop` / `xTimerReset` | `Timer::new(period_ticks, reload)` / `start()` / `stop()` / `reset()` / `set_callback(cb, param)` | 软件定时器（K6）：`static MY_TIMER: Timer = Timer::new(5, true);`；先 `tasks::timer_service_start(prio, stack_words)` 起守护任务；回调在守护任务上下文执行（可阻塞，但不要在回调里停守护任务自己） |
 | `vTaskNotifyGive(h)` / `ulTaskNotifyTake(clear, ticks)` | `notify_give(idx)` / `notify_take(clear_on_exit, timeout)` | 任务通知·计数型（K7）：直接投递到目标任务的通知计数，不需先建信号量 |
 | `xTaskNotify(h, v, eSetBits)` / `xTaskNotifyWait(clear, wait, ticks)` | `notify_bits(idx, bits)` / `notify_wait_bits(clear_mask, wait_mask, timeout)` | 任务通知·位掩码型（K7）；`notify_set(idx, value)` 为 `eSetValue` |
 | `vTaskDelete(NULL)` | `task_delete_self()` | 删除自己，永不返回（K5）：内核代释放仍持有的（已登记的）互斥锁，槽位与栈块在下一次 `task_create` 时复用 |
@@ -236,11 +237,11 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
    同优先级才时间片轮转。
 5. **任务默认以特权线程模式运行**。非特权（用户态）任务目前只有 `src/selftest.rs` 的
    `unpriv_entry` 手工建模（ARM 专属，经 `svc` 只能用 10 个系统调用），见 KI-001。
-6. **没有 FreeRTOS 的软件定时器、事件组、队列集**（任务通知已提供，见 K7）；IPC 是本项目的
+6. **没有 FreeRTOS 的事件组、队列集**（任务通知见 K7、软件定时器见 K6，均已提供）；IPC 是本项目的
    `Queue<CAP, WORDS>`（有界、异步、带超时与 ISR 安全）。
 7. **没有 C 头文件级别的二进制兼容**：这是 Rust 风格的等价门面，不是 FreeRTOS 移植层。
 8. **验证范围**：功能自测在 QEMU（mps2-an386 / virt）上全部通过；STM32H743 与 STM32F407 实机上演示固件与应用固件
-   已实测；**STM32F407 release 自测通过（25 条时 25/25；现 32 条待复测）**，STM32H743 release 22/25、实机 debug 自测停滞（KI-031）；时钟未用外部仪器校准（KI-008）。
+   已实测；**STM32F407 release 自测通过（25 条时 25/25；现 33 条待复测）**，STM32H743 release 22/25、实机 debug 自测停滞（KI-031）；时钟未用外部仪器校准（KI-008）。
 
 ## 5. 任务表容量
 

@@ -82,6 +82,8 @@
 //!     它持有的互斥锁、TCB 退役；下一次 `task_create` 复用同一槽位与同一块栈且不泄漏。
 //! 30. `api.stack_size_classes`：多尺寸静态栈池（K4）——200/400/1024 字请求分别拿到 256/512/1024 字栈并真能运行，
 //!     退役后 `reclaim_stack_blocks()` 归还全部栈块（小/中/大三类都归零）。
+//! 33. `api.software_timer`：软件定时器（K6）——周期型每 4 tick 到点、单次型 3 tick 后只到点一次并失活；
+//!     回调在守护任务 `timer_svc` 上下文执行且收到原样 param；`stop()` 后不再触发；`reset()` 推后到期时刻。
 //! 32. `api.recursive_mutex_and_lock_timeout`：递归锁 N 层需 N 次解锁；`lock_timeout(Ticks(3))` 对持有的
 //!     非递归/递归锁都在 3..=4 tick 返回 `Err(Timeout)` 且不破坏持有者状态；`Immediate` 语义。
 //! 31. `api.task_notification`：任务通知（K7）——计数型连投 3 次一次拿到 3；位掩码等 0b1010 看到清除前 0b1011；
@@ -94,6 +96,7 @@ use crate::kernel::ipc::{
     Queue, RecvError, SendError, TICK_EVENTS, Timeout, WaitError, tick_dropped,
 };
 use crate::kernel::sync::{Mutex, RecursiveMutex, Semaphore};
+use crate::kernel::timer::Timer;
 use crate::kernel::task::{TaskState, WaitKind};
 use crate::kernel::{sched, time};
 use crate::text::*;
@@ -416,6 +419,32 @@ extern "C" fn k8_helper_entry(param: *mut u8) -> ! {
     K8_TO_OK.store(if r.is_ok() { 1 } else { 0 }, Ordering::Release);
     K8_TO_TICKS.store(dt.max(1), Ordering::Release);
     crate::tasks::task_delete_self()
+}
+
+// ---- K6 软件定时器用例（T33）资源 ----
+/// 周期型定时器：每 4 tick 到点一次（自动重装）。
+static TIMER_PERIODIC: Timer = Timer::new(4, true);
+/// 单次型定时器：3 tick 后到点一次（之后自动失活）。
+static TIMER_ONESHOT: Timer = Timer::new(3, false);
+/// 周期型回调自增的计数。
+static TMR_P_FIRES: AtomicU32 = AtomicU32::new(0);
+/// 单次型回调自增的计数。
+static TMR_O_FIRES: AtomicU32 = AtomicU32::new(0);
+/// 回调运行时所在的任务下标（必须是守护任务，不是中断、也不是 orch）。
+static TMR_CB_CTX: AtomicU32 = AtomicU32::new(u32::MAX);
+/// 回调收到的 param（验证原样回传）。
+static TMR_CB_PARAM: AtomicU32 = AtomicU32::new(0);
+
+/// 周期型定时器的回调：计数 + 记录执行上下文与参数。
+extern "C" fn tmr_periodic_cb(param: *mut u8) {
+    TMR_P_FIRES.fetch_add(1, Ordering::AcqRel);
+    TMR_CB_CTX.store(sched::current_index() as u32, Ordering::Release);
+    TMR_CB_PARAM.store(param as u32, Ordering::Release);
+}
+
+/// 单次型定时器的回调。
+extern "C" fn tmr_oneshot_cb(_param: *mut u8) {
+    TMR_O_FIRES.fetch_add(1, Ordering::AcqRel);
 }
 
 /// 永久停放：阻塞在一个永远不会到来的超时上，不再参与调度。
@@ -1436,6 +1465,110 @@ fn check_recursive_and_timeout(tally: &mut Tally) {
     );
 }
 
+/// T33 的实现（独立栈帧）：软件定时器（K6）。
+///
+/// 场景（双 ISA 架构无关）：
+///
+/// 1. `tasks::timer_service_start(6, 512)` 起守护任务 `timer_svc`（优先级 6 < orch 7）；
+/// 2. 周期型 `Timer::new(4, true)` 与单次型 `Timer::new(3, false)` 各配回调后 `start()`；
+/// 3. orch `delay(14)`：周期型应到点 2..=4 次（14/4）、单次型恰好 **1** 次且 `is_active()==false`；
+/// 4. 回调确实运行在**守护任务上下文**（`current_index == timer_svc` 且不是 orch），`param` 原样回传；
+/// 5. `stop()` 后 10 tick 内不再有回调；`reset()` 把到期时刻推后到 `now + period`；
+/// 6. `timer_service_stop()` 后守护任务自删除并归还槽位/栈块。
+fn check_software_timers(tally: &mut Tally) {
+    TMR_P_FIRES.store(0, Ordering::Release);
+    TMR_O_FIRES.store(0, Ordering::Release);
+    TMR_CB_CTX.store(u32::MAX, Ordering::Release);
+    TMR_CB_PARAM.store(0, Ordering::Release);
+    let live0 = crate::tasks::live_task_count();
+
+    let svc_started = crate::tasks::timer_service_start(6, 512);
+    let svc = crate::tasks::task_find(crate::tasks::TIMER_SERVICE_NAME).unwrap_or(usize::MAX);
+    let svc_registered = svc != usize::MAX && crate::kernel::timer::service_index() == Some(svc);
+
+    TIMER_PERIODIC.set_callback(tmr_periodic_cb, 0x42usize as *mut u8);
+    TIMER_ONESHOT.set_callback(tmr_oneshot_cb, core::ptr::null_mut());
+    let p_started = TIMER_PERIODIC.start();
+    let o_started = TIMER_ONESHOT.start();
+    let registered = crate::kernel::timer::registered_count() >= 2;
+
+    // 睡 14 tick：期间定时器到点 → 节拍里 notify_give(守护任务) → 回调在守护任务里跑。
+    sched::delay(14);
+    let pf = TMR_P_FIRES.load(Ordering::Acquire);
+    let of = TMR_O_FIRES.load(Ordering::Acquire);
+    let ctx = TMR_CB_CTX.load(Ordering::Acquire);
+    let param = TMR_CB_PARAM.load(Ordering::Acquire);
+    let periodic_ok = (2..=4).contains(&pf) && TIMER_PERIODIC.is_active() && TIMER_PERIODIC.fires() == pf;
+    let oneshot_ok = of == 1 && !TIMER_ONESHOT.is_active() && TIMER_ONESHOT.fires() == 1;
+    let ctx_ok = svc_started && ctx == svc as u32 && ctx != sched::current_index() as u32 && param == 0x42;
+
+    // stop() 之后不再触发。
+    TIMER_PERIODIC.stop();
+    let pf_after_stop = TMR_P_FIRES.load(Ordering::Acquire);
+    sched::delay(10);
+    let stopped_ok = TMR_P_FIRES.load(Ordering::Acquire) == pf_after_stop && !TIMER_PERIODIC.is_active();
+
+    // reset()：重新启动单次型后 reset，到期时刻必须落在 now + period 附近（3 tick）。
+    let o_restarted = TIMER_ONESHOT.start();
+    TIMER_ONESHOT.reset();
+    let d = TIMER_ONESHOT.expire_at();
+    let now = time::ticks();
+    let left = d.wrapping_sub(now);
+    let reset_ok = o_restarted && (2..=4).contains(&left);
+    TIMER_ONESHOT.stop();
+    TIMER_PERIODIC.stop();
+
+    // 守护任务退出并归还槽位/栈块。
+    let stop_requested = crate::tasks::timer_service_stop();
+    let mut svc_gone = false;
+    for _ in 0..20 {
+        let retired = crate::tasks::task_stats(svc).map(|st| st.retired).unwrap_or(true);
+        if retired && crate::tasks::live_task_count() == live0 {
+            svc_gone = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    let service_cleared = crate::kernel::timer::service_index().is_none();
+
+    crate::kprintln!(
+        "  [diag] timer svc={} svc_registered={} registered={} p_started={} o_started={} periodic_fires={} oneshot_fires={} cb_ctx_is_service={} param={:#x} periodic_ok={} oneshot_ok={} stopped_ok={} reset_left={} reset_ok={} stop_requested={} svc_gone={} service_cleared={}",
+        svc,
+        svc_registered,
+        registered,
+        p_started,
+        o_started,
+        pf,
+        of,
+        ctx_ok,
+        param,
+        periodic_ok,
+        oneshot_ok,
+        stopped_ok,
+        left,
+        reset_ok,
+        stop_requested,
+        svc_gone,
+        service_cleared
+    );
+    tally.check(
+        "api.software_timer",
+        svc_started
+            && svc_registered
+            && registered
+            && p_started
+            && o_started
+            && periodic_ok
+            && oneshot_ok
+            && ctx_ok
+            && stopped_ok
+            && reset_ok
+            && stop_requested
+            && svc_gone
+            && service_cleared,
+    );
+}
+
 /// 编排者（最高优先级）：顺序执行全部用例。
 ///
 /// 每个用例结束时都确保辅助任务回到"已阻塞"的静止状态，下一个用例才能从确定
@@ -2210,6 +2343,9 @@ extern "C" fn orch_entry() -> ! {
 
     // ---------------- T32: 递归互斥锁 + 锁超时（K8）----------------
     check_recursive_and_timeout(&mut tally);
+
+    // ---------------- T33: 软件定时器（K6：周期/单次、stop/reset、回调在守护任务上下文）----------------
+    check_software_timers(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

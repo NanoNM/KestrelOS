@@ -35,6 +35,7 @@
 //! | `taskYIELD()` | `task_yield()` | 同优先级轮转 |
 //! | `xTaskGetTickCount()` | `ticks()` | 自启动起累计节拍 |
 //! | `vTaskStartScheduler()` | `start_scheduler()` | 永不返回 |
+//! | `xTimerCreate` / `xTimerStart` / `xTimerStop` | `Timer::new(period_ticks, reload)` / `Timer::start()` / `Timer::stop()` | 软件定时器（K6）：静态 `static` 对象；需先 `tasks::timer_service_start(prio, stack)` 起守护任务，回调在守护任务上下文执行 |
 //! | `vTaskNotifyGive(h)` / `ulTaskNotifyTake()` | `notify_give(idx)` / `notify_take(clear,timeout)` | 直接投递到一个任务的通知计数（K7） |
 //! | `xTaskNotify(h,v,eSetBits)` / `xTaskNotifyWait()` | `notify_bits(idx, bits)` / `notify_wait_bits(clear,wait,timeout)` | 位掩码语义的任务通知（K7） |
 //! | `vTaskDelete(NULL)` | `task_delete_self()` | 删除自己，永不返回；栈块与槽位被回收 |
@@ -56,7 +57,7 @@
 //! - **任务函数运行在特权线程模式**（与 demo/selftest 一样）；非特权任务目前仍只能按
 //!   `selftest.rs` 里 `unpriv_entry` 的方式手工建模（见 `docs/known-issues.md` KI-001）。
 //! - 没有与 FreeRTOS API 字节级同名同签名的 C 头文件/兼容层；这是 Rust 风格的等价门面。
-//! - 所有对象都是静态的、单核的；软件定时器与事件组尚未提供（任务通知已提供，见 K7）。
+//! - 所有对象都是静态的、单核的；事件组尚未提供（任务通知见 K7、软件定时器见 K6）。
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -593,6 +594,67 @@ pub fn notify_value(index: usize) -> Option<u32> {
 #[inline]
 pub fn self_notify_value() -> u32 {
     sched::current_task().map(|t| t.notify_value()).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// K6：软件定时器守护任务（`Timer Service Task` 对应物）
+// ---------------------------------------------------------------------------
+
+pub use crate::kernel::timer::{Timer, TimerCallback};
+
+/// 守护任务的名字（`tasks::task_find("timer_svc")` 可以找到它）。
+pub const TIMER_SERVICE_NAME: &str = "timer_svc";
+
+/// 启动软件定时器的**守护任务**（K6）：之后每个到点的 [`Timer`] 回调都在这个任务的上下文里执行。
+///
+/// 需要先调用它（一次即可）再 `Timer::start`，否则到点只会记账（`fires()` 增长）而没人派发回调。
+/// `priority` 建议取"高于普通业务任务、低于硬实时任务"的中间值；`stack_words` 是它自己的栈
+/// （回调在它的栈上运行，要为最重的回调留余量）。返回 `false` 表示已启动过、或栈/栈池/任务表不足。
+///
+/// 回调里可以调用阻塞 API（它在任务上下文）；但**不要**在回调里停止/删除守护任务自己。
+pub fn timer_service_start(priority: u8, stack_words: usize) -> bool {
+    if crate::kernel::timer::service_index().is_some() {
+        return false;
+    }
+    crate::kernel::timer::clear_service_stop();
+    let ok = task_create(
+        timer_service_entry,
+        TIMER_SERVICE_NAME,
+        stack_words,
+        core::ptr::null_mut(),
+        priority,
+    );
+    if ok {
+        if let Some(idx) = task_find(TIMER_SERVICE_NAME) {
+            crate::kernel::timer::set_service(Some(idx));
+            return true;
+        }
+    }
+    false
+}
+
+/// 请求守护任务退出（派发完当前一批到期回调后自行 `task_delete_self`）。返回是否已发出请求。
+pub fn timer_service_stop() -> bool {
+    let Some(idx) = crate::kernel::timer::service_index() else {
+        return false;
+    };
+    crate::kernel::timer::request_service_stop();
+    sched::notify_give(idx)
+}
+
+/// 守护任务入口：永久等待任务通知（K7），每次醒来派发一整批到点回调（K6）。
+extern "C" fn timer_service_entry(_param: *mut u8) -> ! {
+    loop {
+        // 无限等待通知：节拍里 `timer::on_tick` 到点时会 `notify_give` 本任务。
+        let _ = sched::notify_take(true, Timeout::Forever);
+        let _ = crate::kernel::timer::dispatch_due();
+        if crate::kernel::timer::service_stop_requested() && crate::kernel::timer::due_mask() == 0 {
+            // 退出：先注销自己，再自删除（K5 回收槽位与栈块）。
+            crate::kernel::timer::set_service(None);
+            crate::kernel::timer::clear_service_stop();
+            task_delete_self()
+        }
+    }
 }
 
 /// 内核自动补的 idle 任务栈（与 demo/selftest 的 idle 任务一致：优先级 0）。

@@ -102,9 +102,26 @@
 
 
 
-### K6 — 软件定时器（守护定时器任务 + `Timer` API）⬜
-- `Timer::new(period, oneshot/reload)`、`start/stop/reset`；守护任务由 tick 驱动到期唤醒；回调在守护任务上下文执行。
-- 断言：单次/周期到期时间准确（±1 tick）、停止后不再触发、回调中不能用阻塞 API 的约定写入文档。
+### K6 — 软件定时器（守护定时器任务 + `Timer` API）✅
+
+- **内核**（新模块 `src/kernel/timer.rs`）：`pub struct Timer`（静态对象，`const fn new(period_ticks, reload)`）+ `set_callback(cb, param)` /
+  `set_period` / `start()`（登记进全局表并置到期时刻）/ `stop()` / `reset()` / `is_active()` / `expire_at()` / `fires()`；
+  全局表 `SLOTS: [AtomicUsize; MAX_TIMERS=8]`、到期位图 `DUE: AtomicU32`、守护任务下标 `SERVICE`、退出请求 `SERVICE_STOP`；
+  `on_tick(now) -> u32` 在节拍中断里 O(8) 扫描（原子操作、不调用用户代码）、周期型重装（落后一个以上周期则从 `now` 起算，
+  **不连续补拍**，避免一次唤醒里跑多次用户代码）、单次型失活；`next_deadline()`（诊断与将来 K10 tickless 用）、
+  `take_due()`、`dispatch_due() -> u32`、`registered_count()`、`set_service()/service_index()`、`request_service_stop()`。
+- **唤醒路径**：`kernel::sched::on_tick` 里调用 `timer::on_tick(now)`；到点则 `sched::notify_give(守护任务)`（K7 任务通知，
+  可挂起、不丢）→ 守护任务在自己的上下文里 `dispatch_due()` 逐个调用回调。
+- **门面**（`src/tasks.rs`）：`tasks::timer_service_start(priority, stack_words)` 起名为 `timer_svc` 的守护任务并注册；
+  `tasks::timer_service_stop()`（请求退出 → 自删除并回收槽位/栈块）；`pub use` 了 `Timer`/`TimerCallback`。
+- **断言 `api.software_timer`（双 ISA，`check_software_timers` 独立栈帧）**：周期型 4 tick + 单次型 3 tick，`delay(14)` 后
+  `periodic_fires=3`（在 2..=4 内、且 `fires()` 与回调计数一致）、`oneshot_fires=1` 且 `!is_active()`；回调上下文
+  `current_index == timer_svc(16) != orch`、`param=0x42` 原样回传；`stop()` 后 10 tick 内计数不变；`reset()` 后
+  `expire_at - now = 3`（在 2..=4 内）；`timer_service_stop()` 后守护任务 `retired=true`、`live_task_count()` 回基线、
+  `service_index()==None`。diag（ARM debug）：
+  `timer svc=16 svc_registered=true registered=true p_started=true o_started=true periodic_fires=3 oneshot_fires=1 cb_ctx_is_service=true param=0x42 periodic_ok=true oneshot_ok=true stopped_ok=true reset_left=3 reset_ok=true stop_requested=true svc_gone=true service_cleared=true`。
+- **回调的约定（写进文档）**：回调运行在守护任务上下文，因此**可以**调用阻塞 API（这一点与"中断里不能阻塞"相反）；
+  但不要在回调里停止/删除守护任务自己，也不要长时间忙等（会推迟同批其它定时器的回调）。
 
 ### K7 — 任务通知 / 事件组（轻量同步）✅（任务通知；EventGroup 未提供，见下）
 
@@ -181,6 +198,7 @@
 
 | 日期 | 项 | 结果 / 证据 |
 | --- | --- | --- |
+| 2026-12-19 | K6（软件定时器） | 新内核模块 `src/kernel/timer.rs`：`Timer`（静态对象；`new(period,reload)`/`set_callback`/`start`/`stop`/`reset`/`fires`）、全局表 `MAX_TIMERS=8`、到期位图 `DUE`、`on_tick(now)`（在 `sched::on_tick` 内 O(8) 原子扫描，周期型落后一个以上周期时从 now 重算不补拍，单次型失活）、`next_deadline`、`dispatch_due`；到点用 `sched::notify_give` 唤醒守护任务。门面 `tasks::timer_service_start/timer_service_stop` + `pub use Timer`。新断言 `api.software_timer` → 自测数 ARM **33** / RISC-V **31**。实测见下方证据栏。 |
 | 2026-12-19 | K8（递归锁 + 锁超时） | `sync.rs` 锁协议抽成共享 `MutexCore`（`levels[MAX_MUTEX_NESTING]` 所有者栈 + `depth`/`depth_seen`/`recursive`），新增 `RecursiveMutex`（递归加锁，8 层上限，超限 `fail_fast(ASSERT_MUTEX_NESTING_DEPTH)`，中英文案）；`Mutex::lock_timeout`/`RecursiveMutex::lock_timeout`（`Result<(), WaitError>`；被定向移交优先于超时判定；超时撤回继承提升）；`Mutex::depth()`；K5 的代释放按新的 core 处理。新断言 `api.recursive_mutex_and_lock_timeout` → 自测数 ARM **32** / RISC-V **30**。顺带把 K7 的 `api.task_notification` 前置等待改成轮询（修掉偶发 `[失败]`）。实测：见下方"证据"栏。未做：优先级天花板、死锁检测。 |
 | 2026-12-19 | K7（任务通知） | TCB 加 `notify_value: AtomicU32` + `notify_or/notify_increment/notify_store`；`sched::notify_give/notify_bits/notify_set/notify_value/notify_take/notify_wait_bits`（临界区内"检查+登记阻塞"，投递先写值再唤醒，不丢通知）；门面 `tasks::notify_*`。新断言 `api.task_notification` → 自测数 ARM **31** / RISC-V **29**。实测：ARM debug/release 31/31、英文 all checks passed；RISC-V debug/release 29/29；负向 6 条全过；0 warning。未做：EventGroup。 |
 | 2026-12-19 | K4 剩余（多尺寸静态栈池） | `tasks.rs` 栈池改为三类静态阵列：`SMALL_STACK_WORDS=256`×2、`MEDIUM_STACK_WORDS=512`×2、`LARGE_STACK_WORDS=1024`×3（`APP_TASK_POOL=7`，静态 18 KiB，比原 6×4 KiB 少 6 KiB）；`task_create(stack_words)` 按够用最小类分配（`Block::{Small,Medium,Large}` 统一视图 + `prepare_block<W>`），该类满时向上借用更大的类，三类全满才返回 `false`；新增 `pool_block_words`、`reclaim_stack_blocks`（显式惰性回收）。新断言 `api.stack_size_classes`（200→256 / 400→512 / 1024→1024、三类位图 `0x15`、退役后 `freed=3 used_after=0x000000 live=16`）→ 自测数 ARM **30** / RISC-V **28**。实测：ARM debug/release 30/30、英文 all checks passed；RISC-V debug/release 28/28；负向 6 条全过；0 warning。 |

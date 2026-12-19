@@ -27,8 +27,8 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 每个里程碑都有 QEMU 自测日志，真实芯片上用 J-Link + probe-rs 烧录、RTT 抓日志、DWT 周期计数器量时间。
 
 > **验证范围（2026-12-19）**
-> - QEMU：ARM Cortex-M4（`mps2-an386`）自测 **32/32**；RISC-V RV32IMAC（`virt`）**30/30**；负向测试全部通过。
-> - 真实芯片：**STM32F407**（Cortex-M4F，HSI 16 MHz）**release 自测通过**（25 条时为 25/25；现 32 条待探针可用时复测）、演示/应用固件跑通、实时性已实测；
+> - QEMU：ARM Cortex-M4（`mps2-an386`）自测 **33/33**；RISC-V RV32IMAC（`virt`）**31/31**；负向测试全部通过。
+> - 真实芯片：**STM32F407**（Cortex-M4F，HSI 16 MHz）**release 自测通过**（25 条时为 25/25；现 33 条待探针可用时复测）、演示/应用固件跑通、实时性已实测；
 >   **STM32H743**（Cortex-M7，HSI 64 MHz）演示/应用固件跑通（release 自测 22/25、debug 自测停滞，见 `docs/known-issues.md` KI-031）。
 > - 硬实时是目标而非已证明结论：已测部分见 [实时性实测](#实时性实测f407-release)，未测部分见 `docs/realtime.md` §3。
 
@@ -38,9 +38,9 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 
 | 平台 | Cargo feature | 自测 | 演示 / 应用固件 | 实时性 |
 | --- | --- | --- | --- | --- |
-| QEMU `mps2-an386`（Cortex-M4，默认） | `platform-qemu-mps2-an386` | ✅ 32/32（debug / release / 英文） | ✅ `./run.sh --app` | 仅功能证据（无周期计数器） |
-| QEMU `virt`（RISC-V RV32IMAC） | `platform-qemu-virt-riscv32` | ✅ 30/30（debug / release / 英文） | ✅ 同一份用户代码 | — |
-| **STM32F407**（Cortex-M4F，512K Flash / 128K SRAM / 64K CCM） | `platform-stm32f407` | ✅ release 自测通过（25 条时 25/25；现 32 条待复测）；⚠️ debug 自测停滞（KI-031） | ✅ RTT 日志 | ✅ 第一批实测（见下表） |
+| QEMU `mps2-an386`（Cortex-M4，默认） | `platform-qemu-mps2-an386` | ✅ 33/33（debug / release / 英文） | ✅ `./run.sh --app` | 仅功能证据（无周期计数器） |
+| QEMU `virt`（RISC-V RV32IMAC） | `platform-qemu-virt-riscv32` | ✅ 31/31（debug / release / 英文） | ✅ 同一份用户代码 | — |
+| **STM32F407**（Cortex-M4F，512K Flash / 128K SRAM / 64K CCM） | `platform-stm32f407` | ✅ release 自测通过（25 条时 25/25；现 33 条待复测）；⚠️ debug 自测停滞（KI-031） | ✅ RTT 日志 | ✅ 第一批实测（见下表） |
 | **STM32H743**（Cortex-M7，1024K Flash / 512K AXI SRAM） | `platform-stm32h743` | ⚠️ release 22/25；debug 停滞（KI-031） | ✅ RTT 日志 | — |
 
 负向测试（违约必须 `FAIL-FAST` 停机）：`recursive`、`unlock-not-owner`、`mpu-guard`（ARM MPU / RISC-V PMP）、`unpriv`（仅 ARM）、`stack-overflow`（K3：运行时栈溢出检测，双 ISA）全部通过。
@@ -58,13 +58,13 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 ./run.sh --app --timeout 3        # 应用固件：task_create + delay_ms + start_scheduler（ARM / RISC-V 同一份代码）
 
 # Cortex-M4 / QEMU mps2-an386
-./run.sh --check --selftest       # 内核纯度检查 + 构建自测固件 + 运行；退出码 0 = 32/32 通过
+./run.sh --check --selftest       # 内核纯度检查 + 构建自测固件 + 运行；退出码 0 = 33/33 通过
 ./run.sh --timeout 4              # 常驻演示：优先级调度 + 节拍事件通道 + 异步日志服务
 ./run.sh --release --selftest     # release 自测
 ./run.sh --lang en --selftest     # 英文文本（默认中文）
 
 # 交叉验证：RISC-V RV32IMAC / QEMU virt（同一份内核、同一套自测源码）
-./run.sh --arch riscv --selftest  # 30/30
+./run.sh --arch riscv --selftest  # 31/31
 ./run.sh --arch riscv --app --timeout 3
 
 # 负向测试
@@ -82,7 +82,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 
 ```bash
 ./hw.sh --app                     # 默认 STM32F407（release）：编译 user/ → 烧录 → 复位 → 抓约 3 s RTT 日志
-./hw.sh --selftest                # release 自测：等结论行并判定通过/失败（F407 应 32/32）
+./hw.sh --selftest                # release 自测：等结论行并判定通过/失败（F407 应 33/33）
 ./hw.sh --realtime                # 实时性探针（DWT CYCCNT），打印 [RT] 统计行
 ./hw.sh --timeout 4               # 演示固件
 ./hw.sh --chip h743 --app         # 换 STM32H743（芯片名 STM32H743ZI；F407 是 STM32F407VE）
@@ -105,6 +105,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 - **失败即停**：调用方违约（递归加锁、非持有者解锁等）走始终生效的 `fail_fast`，打印 `FAIL-FAST:` 并停机。
 - **运行时栈溢出检测**（K3）：每次任务被换出时检查栈底哨兵，被踩坏即 `fail_fast`（`--neg stack-overflow` 双 ISA 验证）。
 - **运行时统计**（K11 部分）：`tasks::task_stats(index)` / `tasks::task_find(name)` 返回状态、基础/有效优先级、栈高水位、栈容量、哨兵完好、被换出次数。
+- **软件定时器**（K6）：静态 `kernel::timer::Timer`（`new(period_ticks, reload)` / `start` / `stop` / `reset` / `set_callback`），节拍中断里 O(8) 原子扫描到期 → 任务通知唤醒守护任务 `tasks::timer_service_start(prio, stack)` → 回调在守护任务上下文执行（可调用阻塞 API）。
 - **递归互斥锁与限时加锁**（K8）：`sync::RecursiveMutex`（同一任务可重复加锁，按层数解锁，上限 8 层）与 `Mutex::lock_timeout(Timeout)` / `RecursiveMutex::lock_timeout(Timeout)`（超时返回 `Err(Timeout)`、被定向移交优先于超时判定、不残留继承提升）。
 - **任务通知**（K7）：`tasks::notify_give / notify_take`（计数型）与 `tasks::notify_bits / notify_wait_bits`（位掩码型）——直接把通知投递到目标任务，无需先建同步对象；先投递后等待也能收到。
 - **任务删除与槽位/栈池复用**（K5）：`tasks::task_delete_self()`（`vTaskDelete(NULL)` 对应物）——内核代已退出任务释放仍持有的互斥锁（等待者获得定向移交），退役其 TCB；下一次 `task_create` 复用同一槽位与同一块栈，不泄漏（自测 `api.task_delete_reuse` 双 ISA 验证）。
@@ -202,7 +203,7 @@ src/
 ├── realtime.rs          实时性实测探针（realtime feature）
 ├── runtime.rs           启动、自检、调度器启动
 ├── tasks.rs             FreeRTOS 风格任务 API
-├── selftest.rs          32/30 条自测断言       negative.rs  负向测试固件       demo.rs  常驻演示
+├── selftest.rs          33/31 条自测断言       negative.rs  负向测试固件       demo.rs  常驻演示
 └── text/                中英文文本
 user/                    用户应用代码（只改这里写任务；user/mod.rs 入口）
 docs/                    架构、端口日志、实测记录、缺陷登记册、路线图
@@ -220,7 +221,7 @@ hw.sh                    实机入口（构建 + 烧录 + 复位 + RTT 日志 + 
 | **`docs/known-issues.md`** | **缺陷与设计风险登记册（🟥 OPEN / 🟨 MITIGATED / 🟩 FIXED，goto 锚点 + 修复方案）——改代码前先读** |
 | `docs/architecture.md` | 架构、图层、调度不变量、同步原语、端口契约、状态矩阵 |
 | `docs/stm32f407-port-log.md` | STM32F407 实机端口：硬件身份、链接布局（CCM 放启动栈与 RTT 缓冲）、release 自测（25 条时 25/25）、工具现象 |
-| **`docs/kernel-completion-plan.md`** | **内核补全计划（K1–K12）**：把内核机制补齐到 1.0 的清单、验收标准与进度日志（K1–K5、K7、K8 已完成；K11 部分完成） |
+| **`docs/kernel-completion-plan.md`** | **内核补全计划（K1–K12）**：把内核机制补齐到 1.0 的清单、验收标准与进度日志（K1–K8 已完成；K11 部分完成） |
 | `docs/stm32h743-port-log.md` | STM32H743 实机端口：硬件/工具链事实、RTT、链接布局、LED 与 GPIO 分工、已验证与未验证清单 |
 | `docs/realtime-measurements-f407.md` | F407 实机实时性实测：方法、原始 RTT 日志、release/debug 对照、边界 |
 | `docs/realtime.md` | 实时性结构保证、已观测证据、待测指标 |
