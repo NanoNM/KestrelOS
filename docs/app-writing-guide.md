@@ -87,7 +87,7 @@ RISC-V 同一份代码同样运行（`架构：RISC-V RV32IMAC / QEMU virt (M-mo
 | `xTaskNotify(h, v, eSetBits)` / `xTaskNotifyWait(clear, wait, ticks)` | `notify_bits(idx, bits)` / `notify_wait_bits(clear_mask, wait_mask, timeout)` | 任务通知·位掩码型（K7）；`notify_set(idx, value)` 为 `eSetValue` |
 | `vTaskDelete(NULL)` | `task_delete_self()` | 删除自己，永不返回（K5）：内核代释放仍持有的（已登记的）互斥锁，槽位与栈块在下一次 `task_create` 时复用 |
 | `configTICK_RATE_HZ` | `tick_hz()` | 当前 200 Hz（QEMU 限制，见 KI-015） |
-| — | `task_count()` / `current_state_tag()` / `current_is_running()` | 诊断用 |
+| `vTaskGetRunTimeStats` / `uxTaskGetSystemState` | `task_stats(index)` / `cpu_ticks(index)` / `task_count()` / `current_state_tag()` / `current_is_running()` | 诊断：状态、优先级、栈高水位/容量、栈底哨兵、被换出次数、累计 CPU 时间（tick，按节拍归属，K11） |
 
 IPC / 同步对象的写法（与内核既有 API 一致，都是 `static` + 无堆）：
 
@@ -241,7 +241,7 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
    `Queue<CAP, WORDS>`（有界、异步、带超时与 ISR 安全）。
 7. **没有 C 头文件级别的二进制兼容**：这是 Rust 风格的等价门面，不是 FreeRTOS 移植层。
 8. **验证范围**：功能自测在 QEMU（mps2-an386 / virt）上全部通过；STM32H743 与 STM32F407 实机上演示固件与应用固件
-   已实测；**STM32F407 release 自测通过（25 条时 25/25；现 33 条待复测）**，STM32H743 release 22/25、实机 debug 自测停滞（KI-031）；时钟未用外部仪器校准（KI-008）。
+   已实测；**STM32F407 release 自测通过（25 条时 25/25；现 34 条待复测）**，STM32H743 release 22/25、实机 debug 自测停滞（KI-031）；时钟未用外部仪器校准（KI-008）。
 
 ## 5. 任务表容量
 

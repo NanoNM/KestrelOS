@@ -82,6 +82,8 @@
 //!     它持有的互斥锁、TCB 退役；下一次 `task_create` 复用同一槽位与同一块栈且不泄漏。
 //! 30. `api.stack_size_classes`：多尺寸静态栈池（K4）——200/400/1024 字请求分别拿到 256/512/1024 字栈并真能运行，
 //!     退役后 `reclaim_stack_blocks()` 归还全部栈块（小/中/大三类都归零）。
+//! 34. `api.task_cpu_time`：每任务 CPU 时间（K11）——自旋任务在 10 tick 窗口内被记 8..=11 tick，
+//!     同时阻塞的 orch 一拍都不被记（CPU 时间 ≠ 墙钟时间）；退出后不再增长。
 //! 33. `api.software_timer`：软件定时器（K6）——周期型每 4 tick 到点、单次型 3 tick 后只到点一次并失活；
 //!     回调在守护任务 `timer_svc` 上下文执行且收到原样 param；`stop()` 后不再触发；`reset()` 推后到期时刻。
 //! 32. `api.recursive_mutex_and_lock_timeout`：递归锁 N 层需 N 次解锁；`lock_timeout(Ticks(3))` 对持有的
@@ -445,6 +447,22 @@ extern "C" fn tmr_periodic_cb(param: *mut u8) {
 /// 单次型定时器的回调。
 extern "C" fn tmr_oneshot_cb(_param: *mut u8) {
     TMR_O_FIRES.fetch_add(1, Ordering::AcqRel);
+}
+
+// ---- K11 每任务 CPU 时间用例（T34）资源 ----
+/// 探针（自旋任务）是否已经开始运行。
+static CPU_SPIN_RUNNING: AtomicU32 = AtomicU32::new(0);
+/// 置位后探针停止自旋并自删除。
+static CPU_SPIN_STOP: AtomicBool = AtomicBool::new(false);
+
+/// T34 的自旋任务：置位"已运行"后原地自旋（不阻塞、不让出），直到 `CPU_SPIN_STOP` 置位，
+/// 随后自删除。它在自旋期间应把每一拍 CPU 时间都记到自己头上。
+extern "C" fn cpu_spin_entry(_param: *mut u8) -> ! {
+    CPU_SPIN_RUNNING.store(1, Ordering::Release);
+    while !CPU_SPIN_STOP.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    crate::tasks::task_delete_self()
 }
 
 /// 永久停放：阻塞在一个永远不会到来的超时上，不再参与调度。
@@ -1569,6 +1587,97 @@ fn check_software_timers(tally: &mut Tally) {
     );
 }
 
+/// T34 的实现（独立栈帧）：每任务 CPU 时间统计（K11 剩余：按节拍归属的 CPU 时间）。
+///
+/// 场景（双 ISA 架构无关）：
+///
+/// 1. 记录 orch 与"当前任务总数"基线；创建一个低优先级（2）自旋任务 `cpu_spin`；
+/// 2. orch 叫醒自己睡 10 tick（`delay(10)`）：期间自旋任务独占 CPU（idle 不运行），
+///    每一拍的节拍中断都应把 1 tick 记给自旋任务；
+/// 3. 校验：自旋任务的 `cpu_ticks` 增量在 8..=11 之间（约等于窗口长度），而**orch 自己在阻塞
+///    期间一拍都没被记**（`cpu_ticks` 不变）——证明它是"CPU 时间"而不是墙钟时间；
+/// 4. 让自旋任务退出后再观察 5 tick：它的 `cpu_ticks` 不再增长（它已阻塞/退出，不再占 CPU）；
+/// 5. `tasks::cpu_ticks(index) == Some(task_stats(index).cpu_ticks)`（两个入口同源），越界返回 `None`。
+fn check_cpu_time(tally: &mut Tally) {
+    CPU_SPIN_RUNNING.store(0, Ordering::Release);
+    CPU_SPIN_STOP.store(false, Ordering::Release);
+    let me = sched::current_index();
+    let orch_before = crate::tasks::cpu_ticks(me).unwrap_or(0);
+    let live0 = crate::tasks::live_task_count();
+
+    // 栈取 1024 字（大栈块）：最初写 256 字，ARM debug 通过，但 RISC-V **debug** 下它在
+    // `task_delete_self` 的切换路径上先把 1 KiB 栈踩穿，被 K3 的哨兵检查当场抓住
+    // （FAIL-FAST: 任务栈溢出）——K3 的哨兵检查又一次抓到真实溢出。
+    let created = crate::tasks::task_create(cpu_spin_entry, "cpu_spin", 1024, core::ptr::null_mut(), 2);
+    let idx = crate::tasks::task_find("cpu_spin").unwrap_or(usize::MAX);
+    // 等它真正跑起来（置位）再开始计时窗口。
+    let mut running = false;
+    for _ in 0..10 {
+        if CPU_SPIN_RUNNING.load(Ordering::Acquire) == 1 {
+            running = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    let spin_before = crate::tasks::cpu_ticks(idx).unwrap_or(0);
+    let orch_sleep_before = crate::tasks::cpu_ticks(me).unwrap_or(0);
+    let t0 = time::ticks();
+    sched::delay(10); // orch 阻塞 10 tick，自旋任务独占 CPU
+    let elapsed = time::ticks().wrapping_sub(t0);
+    let spin_after = crate::tasks::cpu_ticks(idx).unwrap_or(0);
+    let orch_after_sleep = crate::tasks::cpu_ticks(me).unwrap_or(0);
+    let spin_delta = spin_after.wrapping_sub(spin_before);
+    let orch_delta_while_sleeping = orch_after_sleep.wrapping_sub(orch_sleep_before);
+
+    // 让它停下（自删除），再观察 5 tick：CPU 时间不应再涨。
+    CPU_SPIN_STOP.store(true, Ordering::Release);
+    let mut retired = false;
+    for _ in 0..10 {
+        if crate::tasks::task_stats(idx).map(|st| st.retired).unwrap_or(true) {
+            retired = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    let spin_at_retire = crate::tasks::cpu_ticks(idx).unwrap_or(0);
+    sched::delay(5);
+    let spin_later = crate::tasks::cpu_ticks(idx).unwrap_or(0);
+
+    let same_entry = crate::tasks::cpu_ticks(me) == crate::tasks::task_stats(me).map(|st| st.cpu_ticks);
+    let oob = crate::tasks::cpu_ticks(usize::MAX).is_none();
+    let spin_ok = (elapsed.saturating_sub(2)..=elapsed + 1).contains(&spin_delta) && spin_delta >= 6;
+    let orch_blocked_not_charged = orch_delta_while_sleeping == 0;
+    let stable_after_retire = spin_later == spin_at_retire;
+    let _ = orch_before;
+    let live_back = crate::tasks::live_task_count() == live0;
+
+    crate::kprintln!(
+        "  [diag] cpu_time created={} running={} elapsed={} spin_delta={} orch_delta_while_sleeping={} spin_ok={} retired={} stable_after_retire={} same_entry={} live_back={}",
+        created,
+        running,
+        elapsed,
+        spin_delta,
+        orch_delta_while_sleeping,
+        spin_ok,
+        retired,
+        stable_after_retire,
+        same_entry,
+        live_back
+    );
+    tally.check(
+        "api.task_cpu_time",
+        created
+            && running
+            && spin_ok
+            && orch_blocked_not_charged
+            && retired
+            && stable_after_retire
+            && same_entry
+            && oob
+            && live_back,
+    );
+}
+
 /// 编排者（最高优先级）：顺序执行全部用例。
 ///
 /// 每个用例结束时都确保辅助任务回到"已阻塞"的静止状态，下一个用例才能从确定
@@ -2346,6 +2455,9 @@ extern "C" fn orch_entry() -> ! {
 
     // ---------------- T33: 软件定时器（K6：周期/单次、stop/reset、回调在守护任务上下文）----------------
     check_software_timers(&mut tally);
+
+    // ---------------- T34: 每任务 CPU 时间（K11 剩余）----------------
+    check_cpu_time(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

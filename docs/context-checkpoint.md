@@ -6,6 +6,17 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
+### 第十三轮（续 5，最新，2026-12-19）—— 内核补全 K11 剩余：每任务 CPU 时间（自测 ARM 34 / RISC-V 32）
+
+- `src/kernel/task.rs`：`Task.cpu_ticks: AtomicU32` + `cpu_ticks()/bump_cpu_ticks()`（`Task::new` 初始化为 0；槽位复用时新 TCB 自然清零）。
+- `src/kernel/sched.rs::on_tick`：在 `t.state() == Some(Running)` 分支里 `t.bump_cpu_ticks()` —— 每拍把 1 tick 记给当时正在运行的任务。
+- `src/tasks.rs`：`TaskStats.cpu_ticks: u32`、`tasks::cpu_ticks(index) -> Option<u32>`。
+- 断言 `api.task_cpu_time`（`check_cpu_time`；静态 `CPU_SPIN_RUNNING`/`CPU_SPIN_STOP`，`cpu_spin_entry` 自旋到 stop 后 `task_delete_self`）：diag（ARM 与 RISC-V 相同）
+  `cpu_time created=true running=true elapsed=10 spin_delta=10 orch_delta_while_sleeping=0 spin_ok=true retired=true stable_after_retire=true same_entry=true live_back=true`。
+- 插曲：`cpu_spin` 起初 256 字栈，ARM debug 通过，但 **RISC-V debug** 下在切换路径上踩穿 1 KiB 栈（K3 哨兵检查 `FAIL-FAST: 任务栈溢出`）→ 改为 1024 字大栈块后 RISC-V debug 连续 3 次 32/32。
+- 实测：ARM debug/release **34/34**、英文 all checks passed；RISC-V debug/release **32/32**；负向 6 条全过；0 warning。K11 标 ✅。
+- 剩余：K9 FPU（KI-007）、K10 tickless、K12 按任务 MPU；KI-002（死锁检测/天花板）、KI-032（删除其它任务）仍 OPEN。
+
 ### 第十三轮（续 4，最新，2026-12-19）—— 内核补全 K6：软件定时器（自测 ARM 33 / RISC-V 31）
 
 - 新文件 `src/kernel/timer.rs`（`kernel/mod.rs` 加 `pub mod timer;`）：`Timer`（`period/expire_at/active/callback/param/fires/slot` 原子字段 + `reload: bool`；`const fn new(period_ticks, reload)`）；

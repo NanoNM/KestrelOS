@@ -511,6 +511,11 @@ pub struct TaskStats {
     pub switches_out: u32,
     /// 是否已退役（已删除/已退出；槽位可以被下一次 `task_create` 复用）。
     pub retired: bool,
+    /// 累计 CPU 时间（K11，单位 tick）：该任务被节拍中断抓到"正在运行"的拍数。
+    ///
+    /// 是 CPU 时间不是墙钟时间（阻塞/就绪等待不计）。分辨率 1 tick；`cpu_ticks / elapsed_ticks`
+    /// 就是粗略的 CPU 占用率。新任务从 0 开始。
+    pub cpu_ticks: u32,
 }
 
 /// 取任务 `index` 的运行时统计快照；下标越界返回 `None`。
@@ -531,7 +536,15 @@ pub fn task_stats(index: usize) -> Option<TaskStats> {
         stack_guard_ok: t.stack_guard_intact(),
         switches_out: t.switches_out(),
         retired: t.is_retired(),
+        cpu_ticks: t.cpu_ticks(),
     })
+}
+
+/// 任务 `index` 的累计 CPU 时间（K11，单位 tick）；下标越界返回 `None`。
+///
+/// 与 [`TaskStats::cpu_ticks`] 同源，供只需要 CPU 占用、不想扫描栈水位的调用者使用（O(1)）。
+pub fn cpu_ticks(index: usize) -> Option<u32> {
+    sched::task_at(index).map(|t| t.cpu_ticks())
 }
 
 /// 按名字查找任务槽位下标；找不到返回 `None`。

@@ -244,6 +244,12 @@ pub struct Task {
     /// 用 [`TaskTable::replace_at`] 就地把新 TCB 写进这里（见 [`TaskSlot::replace`] 的
     /// 内存序约定）。
     retired: AtomicBool,
+    /// 该任务被节拍中断"抓到正在运行"的累计次数（K11：每任务 CPU 时间占用，单位 tick）。
+    ///
+    /// 归账点只在 `sched::on_tick`：每一拍把 1 tick 记给当时**正在运行**的那个任务
+    /// （`state == Running`）。因此它是"CPU 时间"而不是"墙钟时间"：阻塞/就绪等待的时间
+    /// 不计入。分辨率是 1 tick（QEMU 200 Hz → 5 ms；H743 1 kHz → 1 ms）。
+    cpu_ticks: AtomicU32,
     /// **任务通知值**（K7）：`vTaskNotifyGive` / `xTaskNotify` 投递到该任务的一个 32 位字。
     /// 计数型语义（`notify_give`/`notify_take`）把它当计数器，位掩码语义（`notify_bits`/
     /// `notify_wait_bits`）把它当位图；两种语义共用同一个字，由使用者自行选择其一。
@@ -309,6 +315,7 @@ impl Task {
             app_param: AtomicUsize::new(0),
             switches_out: AtomicU32::new(0),
             retired: AtomicBool::new(false),
+            cpu_ticks: AtomicU32::new(0),
             notify_value: AtomicU32::new(0),
             external_token: AtomicUsize::new(NO_TOKEN),
         }
@@ -447,6 +454,18 @@ impl Task {
     #[inline]
     pub fn mark_retired(&self) {
         self.retired.store(true, Ordering::Release);
+    }
+
+    /// 累计 CPU 时间（tick，K11）：被节拍中断抓到"正在运行"的次数。
+    #[inline]
+    pub fn cpu_ticks(&self) -> u32 {
+        self.cpu_ticks.load(Ordering::Relaxed)
+    }
+
+    /// 记 1 tick 的 CPU 时间（只应由调度器在节拍记账里调用）。
+    #[inline]
+    pub fn bump_cpu_ticks(&self) {
+        self.cpu_ticks.fetch_add(1, Ordering::Relaxed);
     }
 
     /// 当前任务通知值（K7）。

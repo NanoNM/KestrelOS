@@ -372,6 +372,8 @@ pub fn on_tick() -> bool {
         let mut cur_prio: Option<u8> = None;
         if let Some(t) = TASKS.get(cur) {
             if t.state() == Some(TaskState::Running) {
+                // K11：每一拍把 1 tick 的 CPU 时间记给当时正在运行的任务（按需归账，无副作用）。
+                t.bump_cpu_ticks();
                 cur_prio = Some(t.effective_priority());
                 if t.tick_slice() == 0 {
                     t.reload_slice();

@@ -175,14 +175,25 @@
 ### K10 — tickless idle / 低功耗节拍 ⬜
 - 空闲时根据下一个截止时刻重编程 SysTick（或平台提供的低功耗定时器）并在唤醒时补偿 tick；平台抽象一个 `tick_reprogram` 钩子。
 
-### K11 — 运行时统计与可观测性 🟡 部分
+### K11 — 运行时统计与可观测性 ✅
 - ✅ 已完成（可观测性快照 API）：`kernel::task::STACK_PATTERN_WORD` 上收内核（两架构 `TaskStack::prepare` 引用）；`Task::switches_out()/bump_switches_out()`
   （`sched::on_context_saved` 每换出一次 +1）、`Task::stack_high_water_words()`（volatile 扫填充图案）、`Task::stack_capacity_words()`；
   用户门面 `tasks::TaskStats { index, name, state, priority, effective_priority, stack_used_words, stack_capacity_words, stack_guard_ok, switches_out }`、
   `tasks::task_stats(index) -> Option<TaskStats>`、`tasks::task_find(name) -> Option<usize>`。
 - 断言 `api.task_stats_snapshot`（双 ISA）：`app_param` → `state=BLOCKED prio=2 eff=2 stack=167/1024 guard=true switches_out=2`；
   当前任务 orch → `state=RUNNING prio=7 eff=7 stack=1116/1536 guard=true switches_out=48+`（ARM debug 实测值）；越界返回 `None`。
-- ⬜ 未做：每任务 **CPU 时间/占用**统计（需要 `kernel::port` 增加时间基钩子；DWT/`mcycle` 在 `realtime` 已具备，但 QEMU 无周期计数器时要优雅降级）。
+- ✅ **每任务 CPU 时间**（第十三轮续 5）：`Task.cpu_ticks: AtomicU32`，在 `sched::on_tick` 的节拍记账里
+  把 **1 tick 记给当时 `state == Running` 的那个任务**（`Task::bump_cpu_ticks/cpu_ticks`）。这是 **CPU 时间**而不是
+  墙钟时间：阻塞/就绪等待不计；分辨率 1 tick（QEMU 200 Hz → 5 ms，H743 1 kHz → 1 ms）。选择"按节拍归属"而不是
+  "读周期计数器"的理由：它**架构无关**（同一份代码在 ARM/RISC-V、QEMU 无周期计数器的环境都能给出正确数字，无需
+  `kernel::port` 新增时间基钩子、无需优雅降级路径），代价是粒度只有 1 tick。门面 `TaskStats.cpu_ticks` 与
+  `tasks::cpu_ticks(index) -> Option<u32>`（O(1)）。`cpu_ticks / elapsed_ticks` 即粗略 CPU 占用率。
+- 断言 `api.task_cpu_time`（双 ISA，`check_cpu_time` 独立栈帧）：创建优先级 2 的自旋任务 `cpu_spin`（`spin_loop`，
+  1024 字栈——最初给 256 字：ARM debug 通过，但 RISC-V **debug** 下它在 `task_delete_self` 的切换路径上
+  先踩穿 1 KiB 栈，被 K3 的哨兵检查当场抓住 `FAIL-FAST: 任务栈溢出`，遂改用大栈块；这是 K3 再次抓到真实溢出），
+  orch `delay(10)`；期间自旋任务独占 CPU → 其 `cpu_ticks` 增量 **10**（== 窗口 `elapsed=10`），
+  而 orch 在阻塞期间被记 **0** 拍；自旋任务自删除后再等 5 tick，其 `cpu_ticks` 不再增长；两个入口同源；越界 `None`。
+  diag（ARM debug）：`cpu_time created=true running=true elapsed=10 spin_delta=10 orch_delta_while_sleeping=0 spin_ok=true retired=true stable_after_retire=true same_entry=true live_back=true`。
 
 ### K12 — 保护域补全：按任务 MPU 区域 + 故障隔离策略（KI-001 剩余）⬜
 - 每任务一组可配置 MPU 区域（或至少"非特权应用的通用创建 API" + 每任务栈护栏）；
@@ -198,6 +209,7 @@
 
 | 日期 | 项 | 结果 / 证据 |
 | --- | --- | --- |
+| 2026-12-19 | K11 剩余（每任务 CPU 时间） | `Task.cpu_ticks: AtomicU32`（`bump_cpu_ticks/cpu_ticks`），`sched::on_tick` 每拍记给 `state==Running` 的任务（CPU 时间≠墙钟时间，架构无关，分辨率 1 tick）；`TaskStats.cpu_ticks` + `tasks::cpu_ticks(index) -> Option<u32>`。新断言 `api.task_cpu_time`（`elapsed=10 spin_delta=10 orch_delta_while_sleeping=0 …`）→ 自测数 ARM **34** / RISC-V **32**。K11 标 ✅。 |
 | 2026-12-19 | K6（软件定时器） | 新内核模块 `src/kernel/timer.rs`：`Timer`（静态对象；`new(period,reload)`/`set_callback`/`start`/`stop`/`reset`/`fires`）、全局表 `MAX_TIMERS=8`、到期位图 `DUE`、`on_tick(now)`（在 `sched::on_tick` 内 O(8) 原子扫描，周期型落后一个以上周期时从 now 重算不补拍，单次型失活）、`next_deadline`、`dispatch_due`；到点用 `sched::notify_give` 唤醒守护任务。门面 `tasks::timer_service_start/timer_service_stop` + `pub use Timer`。新断言 `api.software_timer` → 自测数 ARM **33** / RISC-V **31**。实测见下方证据栏。 |
 | 2026-12-19 | K8（递归锁 + 锁超时） | `sync.rs` 锁协议抽成共享 `MutexCore`（`levels[MAX_MUTEX_NESTING]` 所有者栈 + `depth`/`depth_seen`/`recursive`），新增 `RecursiveMutex`（递归加锁，8 层上限，超限 `fail_fast(ASSERT_MUTEX_NESTING_DEPTH)`，中英文案）；`Mutex::lock_timeout`/`RecursiveMutex::lock_timeout`（`Result<(), WaitError>`；被定向移交优先于超时判定；超时撤回继承提升）；`Mutex::depth()`；K5 的代释放按新的 core 处理。新断言 `api.recursive_mutex_and_lock_timeout` → 自测数 ARM **32** / RISC-V **30**。顺带把 K7 的 `api.task_notification` 前置等待改成轮询（修掉偶发 `[失败]`）。实测：见下方"证据"栏。未做：优先级天花板、死锁检测。 |
 | 2026-12-19 | K7（任务通知） | TCB 加 `notify_value: AtomicU32` + `notify_or/notify_increment/notify_store`；`sched::notify_give/notify_bits/notify_set/notify_value/notify_take/notify_wait_bits`（临界区内"检查+登记阻塞"，投递先写值再唤醒，不丢通知）；门面 `tasks::notify_*`。新断言 `api.task_notification` → 自测数 ARM **31** / RISC-V **29**。实测：ARM debug/release 31/31、英文 all checks passed；RISC-V debug/release 29/29；负向 6 条全过；0 warning。未做：EventGroup。 |
