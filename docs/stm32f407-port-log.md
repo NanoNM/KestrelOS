@@ -139,3 +139,19 @@ probe-rs attach   --chip STM32F407VE --protocol swd $ELF > log &
 - **事故记录**：手工把 `neg-usage-fault` 固件烧到 F407 后，用 `probe-rs attach` 抓 RTT 时被 `pkill`；之后目标对 `probe-rs read/reset/download`（含 `--connect-under-reset`、100/1000 kHz）一律 `Target device responded with a WAIT response`，探针本身仍在（`probe-rs list` 正常；`info --connect-under-reset -v` 仍能看到 DPv1）。判断为"DAP 粘滞错误 + 目标停在故障后的 `wfi`"叠加，**需要手动按板子复位键或拔插 J-Link USB 恢复**。
 - 缓解（已进代码，待实机确认）：`console::halt()` 在 `DHCSR.C_DEBUGEN=1`（有调试器）时用 `cpsid i; nop` 忙等而非 `wfi`，让 FAIL-FAST 之后 SWD 仍可读/可重烧。
 - 恢复后的复测步骤：`./hw.sh --neg usage-fault --speed 1000 --log f407-neg-usage-fault.log`（期望 `FAIL-FAST: UsageFault…` + `CFSR=0x00010000` + `OK: 实机负向测试已触发 FAIL-FAST 并停机`），随后 `./hw.sh --selftest` 确认 38/38。
+
+## 8. 2026-12-20 深夜：板子再次进入 SWD `WAIT`（用户现场复现 + 恢复手册）
+
+- 现象（`./hw.sh --app` / `probe-rs reset`）：`first download` 重试后仍 `Target device responded with a WAIT response`；`probe-rs reset` 报 `Failed to read component information at 0xe00ff000` + `DAP FAULT … sticky_err: true sticky_orun: true orun_detect: true`；`Unable to load specification for chip / connected chip could not automatically be determined`（这句只是没自动识别芯片名，不是根因）。
+- 诊断（本机实测，2026-12-20 03:38）：
+  - `probe-rs list` 正常列出 `J-Link -- 1366:0101:000000123456`；macOS `system_profiler SPUSBDataType` 也仍枚举到 J-Link（USB 未掉线）；
+  - `probe-rs info --protocol swd --speed 1000 --connect-under-reset -v` 能读到 **`Debug Port: DPv1, Designer: ARM Ltd`**（DP 活着、IDCODE 可读）；
+  - 但任何 AP 事务（`read` / `reset` / `erase` / `download`，100 kHz 或 1 MHz、带不带 `--connect-under-reset`）都是 `WAIT response`。
+  - → 结论：**Debug Port 在，Access Port 被粘滞错误/目标睡眠挡住**。触发条件：目标在 `FAIL-FAST → console::halt()` 进入 `cpsid i; wfi`，同时 SWD 会话被强行终止（`pkill probe-rs attach`）→ J-Link 驱动侧留下 sticky overrun。`--connect-under-reset` 依赖 nRST 线真正连到目标（本板只接了 SWDIO/SWCLK/GND/VCC 时无效）。
+- **恢复步骤（按顺序试，前两步需要动手）**：
+  1. **按键/断电**：按板载 RESET 键；或拔掉板子 USB 供电再插回（清掉目标的 WFI 睡眠与 SWD-DP 状态）。
+  2. **拔插 J-Link USB**（macOS 侧重新枚举 J-Link，清掉其 sticky overrun 状态）。
+  3. `probe-rs list` 确认探针在 → `./hw.sh --selftest --speed 1000` 直接烧录（内部会先 `reset`）；若仍报 WAIT，加 `./hw.sh --selftest --speed 1000 --under-reset`（本轮给 `hw.sh` 新加的选项，会加 `--connect-under-reset`）。
+  4. 仍然不行：把 J-Link 插到另一个 USB 口 / 换一条数据线；用 SEGGER JLinkExe 的 `connect → unlock → r → h`（本机未装 SEGGER 套件）。
+- **预防（已进代码）**：`console::halt()` 在有调试器（`DHCSR.C_DEBUGEN=1`）时忙等而不是 `wfi`（第十八轮）；`hw.sh --neg` 会按协议收完日志再结束 attach，**不要手工 `pkill`**。应用/自测类固件结束时没有调试器就仍走 `wfi`（产品语义不变）。
+- `hw.sh` 本轮新增 `--under-reset` 选项（`PROBE_ARGS+=(--connect-under-reset)`），烧录失败时的提示也补上了上面的恢复顺序。

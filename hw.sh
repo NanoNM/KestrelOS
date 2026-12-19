@@ -18,6 +18,7 @@
 #   ./hw.sh --build-only           # 只编译，不烧录
 #   ./hw.sh --no-build             # 跳过编译，直接烧录已有固件
 #   ./hw.sh --speed 1000           # 指定 SWD 速度（kHz，默认 probe-rs 自动）
+#   ./hw.sh --under-reset          # 探测/烧录时加 --connect-under-reset（目标睡眠或 DAP 粘滞错误后恢复用）
 #   ./hw.sh --help
 #
 # 说明：
@@ -39,6 +40,7 @@ TIMEOUT=""
 TIMEOUT_SET=0
 LOG_FILE=""
 SPEED=""
+UNDER_RESET=0
 
 usage() { awk 'NR>=2 { if ($0 !~ /^#/) exit; print }' "$0"; }
 
@@ -69,6 +71,7 @@ while [[ $# -gt 0 ]]; do
         --timeout)  TIMEOUT="${2:?--timeout 需要一个秒数}"; TIMEOUT_SET=1; shift ;;
         --log)      LOG_FILE="${2:?--log 需要一个文件路径}"; shift ;;
         --speed)    SPEED="${2:?--speed 需要 kHz}"; shift ;;
+        --under-reset) UNDER_RESET=1 ;;
         -h|--help)  usage; exit 0 ;;
         *) echo "未知参数: $1（用 --help 看用法）" >&2; exit 2 ;;
     esac
@@ -98,6 +101,7 @@ TARGET=thumbv7em-none-eabihf
 ELF="target/$TARGET/$PROFILE/KestrelOS"
 PROBE_ARGS=(--chip "$PROBE_CHIP" --protocol swd)
 if [[ -n "$SPEED" ]]; then PROBE_ARGS+=(--speed "$SPEED"); fi
+if [[ "$UNDER_RESET" -eq 1 ]]; then PROBE_ARGS+=(--connect-under-reset); fi
 
 if ! command -v probe-rs >/dev/null 2>&1; then
     echo "找不到 probe-rs（需要 J-Link + probe-rs，见 docs/stm32f407-port-log.md §1）" >&2
@@ -136,6 +140,8 @@ if ! probe-rs download "${PROBE_ARGS[@]}" "$ELF" >"$DL_LOG" 2>&1; then
     if ! probe-rs download "${PROBE_ARGS[@]}" "$ELF" >"$DL_LOG" 2>&1; then
         tail -n 4 "$DL_LOG" >&2
         echo "!! 烧录失败（探针/目标状态？先 probe-rs reset 再试；USB 报 0xe00002c5 说明有别的 probe-rs 进程占着探针）" >&2
+        echo "   若报 'WAIT response' / 'DAP FAULT … sticky_err: true'（目标停在故障停机后的 WFI，或 attach 被强杀留下粘滞错误）：" >&2
+        echo "   1) 按板子 RESET 键或断电重插；2) 仍不行就拔插 J-Link USB；3) 再试可加 --under-reset。" >&2
         rm -f "$DL_LOG"
         exit 1
     fi

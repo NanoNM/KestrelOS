@@ -159,6 +159,7 @@
     —— 任务以非特权模式真正跑起来并写下自己的数据区两个字（`faults=1` 是更早 T24 `unpriv_bad` 的累计值，不是本任务），随后被 `tasks::task_terminate` 终止（KI-032）。
   - **踩坑记录**：初版用 `TaskStack::prepare` 的寄存器捕获包装，任务第一条 `stmia r1!,{r4-r11}` 写 `EntryRegs`（`UAPP_STACK+0x1000`，在 MPU 栈区域之外）→ 立刻 MemManage（`faults` +1、`faddr=0x20009000`）→ 改 `prepare_raw` 后通过。
   - **实测（2026-12-20，QEMU）**：ARM debug **40/40** ×3、release **40/40** ×3、英文通过；RISC-V debug/release **32/32**（T40 仅 ARM）；负向 8 项全过。**实机待 F407 复位后复测**（板子仍 SWD WAIT）。
+  - **F407 实机固件链接注意**：`UserStack1024` 因 4096 对齐实际占 8 KiB，加入后 F407 release 自测固件 `.bss` 溢出 5392 B → 自测里的 `UAPP_STACK` 用 `#[cfg_attr(feature = "platform-stm32f407", link_section = ".ccmram")]` 放进 CCM（`.ccmram` 由 8 KiB 变 16 KiB：RTT 8 KiB + UAPP_STACK 8 KiB；SRAM：release `.bss 0x1d510` + `.data 0x318`、debug `.bss 0x1dd18` + `.data 0x318` 均 < 128 KiB）。**边界**：Cortex-M4 的 CCM 不被 MPU 检查 → F407 上 T40 只证明"经 API 创建的非特权任务能写自己受 MPU 区域 5 管控的数据区"；"栈访问受 MPU 区域 4 限定"由 QEMU/H743 证明。
   - **仍 OPEN 的余项**（KI-001 不关闭）：指针类 syscall 校验、用户态同步/IPC 的封装、特权任务之间仍共享全地址空间、RISC-V 无 U 模式/PMP 按任务区域、故障恢复策略只有"非特权 MemManage → 终止 / 特权 → 停机"两档。
 
 ### KI-024

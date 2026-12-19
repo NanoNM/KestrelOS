@@ -335,7 +335,13 @@ static KILL_WAITER_GOT: AtomicU32 = AtomicU32::new(0);
 
 // ---- KI-001 非特权应用任务创建 API 用例（T40，仅 ARM）资源 ----
 /// 非特权应用任务的栈（4 KiB、4096 对齐；由 `apply_thread_privilege` 装入 MPU 区域 4）。
+///
+/// F407（128 KiB SRAM）放不下它（`UserStack1024` 因 4096 对齐实际占 8 KiB，实机 release 自测
+/// `.bss` 溢出 5392 B）→ 放进 CCM（`.ccmram`，64 KiB，不占 SRAM）。**注意**：Cortex-M4 的 CCM
+/// 不被 MPU 检查，所以 F407 上这条用例只验证"非特权任务经 API 创建、能写自己的数据区（数据区在
+/// SRAM，受 MPU 区域 5 管控）"，"栈访问被 MPU 限定"的完整语义由 QEMU/H743 证明。
 #[cfg(feature = "arch-armv7m")]
+#[cfg_attr(feature = "platform-stm32f407", unsafe(link_section = ".ccmram"))]
 static UAPP_STACK: crate::tasks::UserStack1024 = crate::tasks::UserStack1024::new();
 /// 它的私有数据区（256 B、256 对齐；装入 MPU 区域 5）。
 #[cfg(feature = "arch-armv7m")]
