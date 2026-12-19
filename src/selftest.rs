@@ -82,6 +82,8 @@
 //!     它持有的互斥锁、TCB 退役；下一次 `task_create` 复用同一槽位与同一块栈且不泄漏。
 //! 30. `api.stack_size_classes`：多尺寸静态栈池（K4）——200/400/1024 字请求分别拿到 256/512/1024 字栈并真能运行，
 //!     退役后 `reclaim_stack_blocks()` 归还全部栈块（小/中/大三类都归零）。
+//! 36. （ARM 专属）`api.tickless_idle`：空闲时 SysTick 被重编程为"下一个截止时刻才响"（tickless）；
+//!     `delay(20)` 期间 `suspend_count` 增加、`credited_ticks` 增加 ≥4，醒来时 tick 恰好前进 20..=21 拍。
 //! 35. （ARM 专属）`api.fpu_context_saved_on_switch`：两个同优先级浮点任务交替 `x *= 1.5` 六轮后与
 //!     `seed * 1.5^6` 逐位相等；各自 `CONTROL.FPCA = 1`、被换出 ≥ 6 次（K9：FPU 上下文随切换保存/恢复）。
 //! 34. `api.task_cpu_time`：每任务 CPU 时间（K11）——自旋任务在 10 tick 窗口内被记 8..=11 tick，
@@ -1789,7 +1791,44 @@ fn check_fpu_context(tally: &mut Tally) {
     );
 }
 
-/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。
+/// T36 的实现（独立栈帧）：tickless idle（K10，**仅 ARM** —— RISC-V 端口未注册 tickless 钩子）。
+///
+/// 场景：orch `delay(20)` 让系统只剩 idle 能跑 → idle 把 SysTick 重编程为"下一个截止时刻才响"。
+/// 校验：
+///
+/// 1. tickless 真的被启用：`tickless::suspend_count()` 增加 ≥1，`credited_ticks()` 增加 ≥4
+///    （以批量方式补记的拍数），单次最大批量 `max_bulk() >= 2`；
+/// 2. 时间语义不变：`delay(20)` 醒来时 `ticks()` 恰好前进 20..=21 拍（没有因为少响中断而变慢，也没有多记）；
+/// 3. 之后一次短的 `delay(1)` 仍能准时醒来（常规节拍已恢复）。
+#[cfg(feature = "arch-armv7m")]
+fn check_tickless(tally: &mut Tally) {
+    use crate::kernel::tickless;
+    let s0 = tickless::suspend_count();
+    let c0 = tickless::credited_ticks();
+    let t0 = time::ticks();
+    sched::delay(20);
+    let elapsed = time::ticks().wrapping_sub(t0);
+    let suspends = tickless::suspend_count().wrapping_sub(s0);
+    let credited = tickless::credited_ticks().wrapping_sub(c0);
+    let max_bulk = tickless::max_bulk();
+    // 常规节拍已恢复：再睡 1 拍应准时。
+    let t1 = time::ticks();
+    sched::delay(1);
+    let one = time::ticks().wrapping_sub(t1);
+    let ok = suspends >= 1 && credited >= 4 && max_bulk >= 2 && (20..=21).contains(&elapsed) && (1..=2).contains(&one);
+    crate::kprintln!(
+        "  [diag] tickless suspends={} credited={} max_bulk={} delay20_elapsed={} delay1_elapsed={} ok={}",
+        suspends,
+        credited,
+        max_bulk,
+        elapsed,
+        one,
+        ok
+    );
+    tally.check("api.tickless_idle", ok);
+}
+
+/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。
 ///
 /// 每个用例结束时都确保辅助任务回到"已阻塞"的静止状态，下一个用例才能从确定
 /// 的状态开始。
@@ -2573,6 +2612,10 @@ extern "C" fn orch_entry() -> ! {
     // ---------------- T35（仅 ARM）：硬件 FPU 上下文（K9）----------------
     #[cfg(feature = "arch-armv7m")]
     check_fpu_context(&mut tally);
+
+    // ---------------- T36（仅 ARM）：tickless idle（K10）----------------
+    #[cfg(feature = "arch-armv7m")]
+    check_tickless(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

@@ -177,8 +177,31 @@
 - **断言 `api.fpu_context_saved_on_switch`（ARM 专属）**：两个同优先级(5)浮点任务 `fpu_a`(种子3.0)/`fpu_b`(7.0)，各 6 轮 `x = black_box(x)*1.5; delay_ticks(1)`（每轮真正执行 `vmul.f32`；debug/release 均不被折叠），轮转共用 FPU 寄存器；结束与 `black_box(seed)*11.390625`（1.5^6，二进制精确）按 `to_bits()` 逐位比较。diag：debug `fpu_frame_saves=20 ctrl_readback=0x6 a_switches=11`；release `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`，均 `a_ok=true b_ok=true`。`fpu_frame_saves>=8` 证明扩展帧路径真的被走到。
 - **边界（如实）**：S0–S15/FPSCR 的保存/恢复由逐位结果直接验证；S16–S31 的 `vstmdb/vldmia` 与保存/恢复对称、已实现，但自测里编译器把累乘值主要分配在 S0–S15，未单独构造"s16–s31 跨切换"断言。浮点任务栈需求更大（每个异常帧多 104 B），小栈类(256 字)不适宜放浮点任务。RISC-V `rv32imac` 无 FPU（编译期不会生成硬件浮点，任务里用 `f32` 走软浮点库），该断言 ARM 专属。
 
-### K10 — tickless idle / 低功耗节拍 ⬜
-- 空闲时根据下一个截止时刻重编程 SysTick（或平台提供的低功耗定时器）并在唤醒时补偿 tick；平台抽象一个 `tick_reprogram` 钩子。
+### K10 — tickless idle / 低功耗节拍 ✅（ARM SysTick；RISC-V 自动退化）
+
+- **端口钩子**（`src/kernel/port.rs`）：`install_tickless(reprogram, elapsed, rearm)` 三个可选钩子；
+  `tickless_installed()`、`tick_reprogram(ticks) -> Option<u32>`、`tick_elapsed() -> u32`、`tick_rearm()`。
+  未注册钩子的端口（RISC-V）→ `prepare()` 返回 `None`，空闲照旧逐拍节拍，行为不变。
+- **内核**（新模块 `src/kernel/tickless.rs` + `sched::next_wakeup`/`sched::wake_expired` + `time::advance`）：
+  `prepare() -> Option<u32>`：只有"没有任何就绪任务（`highest_ready_priority().is_none()`）"时才把
+  `next_wakeup()`（所有 `Blocked` 任务的 `wake_tick` 与 `timer::next_deadline()` 取最早）换算成"还要睡多少拍"，
+  截到 `MAX_SLEEP_TICKS = 32`；< 2 拍不折腾；`port::tick_reprogram(want)` 成功后记 `BULK_IN_FLIGHT` 并计数 `suspend_count`。
+  `on_tick_isr()`：节拍中断入口取走批量标记；`publish_skipped(first, n)`；`resume(programmed)`：清标记、
+  若被**提前**唤醒（不是定时器到期）则 `port::tick_elapsed()` 补记已过拍数 + `wake_expired()` + `request_switch()`，
+  最后 `tick_rearm()` 恢复逐拍。
+- **ARM 端口**（`src/arch/armv7m/mod.rs`）：`init_tick_timer` 记 `TICK_PERIOD_CYCLES = reload + 1` 并注册钩子；
+  `cpu::tick_reprogram`（`RVR = n*period - 1`、写 `CVR=0` 重启，24 位上限截断并返回实际拍数）、`cpu::tick_elapsed`
+  （`(RVR+1-CVR)/period`）、`cpu::tick_rearm`（`RVR = period-1`、`CVR=0`）。`SysTick` 入口：先 `tickless::on_tick_isr()`，
+  批量到期时 `time::advance(bulk-1)` + `publish_skipped(first, bulk-1)` + `note_credited(bulk)`，再照常 `time::on_tick()`（+1）→ 合计 `bulk` 拍。
+  `runtime::idle_entry`：`prepare()` → `arch::cpu::idle()`（wfi）→ `resume(n)`。
+- **语义不变量**：所有基于绝对 tick 的延时/超时不变——`delay(20)` 醒来 `ticks()` 恰好前进 20 拍；被跨过的拍仍发布节拍事件
+  （`ipc.isr_tick_events` 断言不回归：3 拍窗口内事件数仍 3..=4、无丢弃）。
+- **断言 `api.tickless_idle`（ARM 专属，`check_tickless` 独立栈帧）**：`delay(20)` 期间
+  `tickless::suspend_count()` 增加 **1**、`credited_ticks()` 增加 **19**（debug，release 为 20）、`max_bulk()=19/20 >= 2`，
+  `delay20_elapsed=20`、随后 `delay1_elapsed=1`。diag（ARM debug）：
+  `tickless suspends=1 credited=19 max_bulk=19 delay20_elapsed=20 delay1_elapsed=1 ok=true`。
+- **边界（如实）**：实现的是"SysTick 重编程 + 补记"的 tickless（不进入深度睡眠/STOP 模式，也不关外设时钟——
+  真正的低功耗模式属平台功耗管理，本内核只做节拍层面的省中断）；RISC-V 未实现钩子；提前唤醒依赖读 `CVR` 反推已过拍数。
 
 ### K11 — 运行时统计与可观测性 ✅
 - ✅ 已完成（可观测性快照 API）：`kernel::task::STACK_PATTERN_WORD` 上收内核（两架构 `TaskStack::prepare` 引用）；`Task::switches_out()/bump_switches_out()`
@@ -214,6 +237,7 @@
 
 | 日期 | 项 | 结果 / 证据 |
 | --- | --- | --- |
+| 2026-12-19 | K10（tickless idle） | `kernel/port::install_tickless/tick_reprogram/tick_elapsed/tick_rearm`；新 `kernel/tickless.rs`（`prepare/resume/on_tick_isr/publish_skipped/note_credited` + 诊断计数）；`sched::next_wakeup/wake_expired`、`time::advance`；ARM `cpu::tick_reprogram/tick_elapsed/tick_rearm` + `init_tick_timer` 注册钩子 + `SysTick` 入口批量补记；`runtime::idle_entry` 走 prepare→wfi→resume。新断言 `api.tickless_idle`（ARM 专属；debug `suspends=1 credited=19 max_bulk=19 delay20_elapsed=20 delay1_elapsed=1`，release credited=20）→ ARM **36/36**（debug/release/英文）、RISC-V **32/32**（自动退化，0 warning）；负向 6 条全过；F407/H743 构建 0 warning，F407 `.text 0x1a6a8` `.data 0x2e8` `.bss 0x1d334`。 |
 | 2026-12-19 | K9（FPU 上下文） | ARM 目标切 `thumbv7em-none-eabihf`；`cpu::enable_fpu()`（CPACR、清 LSPEN 保留 ASPEN）+ `cpu::control()`；`PendSV` 按 `EXC_RETURN` bit4 识别基本/扩展帧，扩展帧额外 `vstmdb/vldmia {d8-d15}` 保存 S16–S31 并把帧类型编进 context bit0，恢复时重建 `EXC_RETURN`（0xFFFFFFFD / 0xFFFFFFED）；`apply_thread_privilege` 置 FPCA；修掉启动 `svc` 与 SysTick 尾链（启动前临时关 SysTick、SVCall 里恢复）。新断言 `api.fpu_context_saved_on_switch`（ARM 专属）→ ARM **35/35**（debug/release/英文）、RISC-V **32/32**；负向 6 条全过；0 warning。F407 `.bss 0x1d334` 链接通过。KI-007 在 ARM 上关闭。 |
 | 2026-12-19 | K11 剩余（每任务 CPU 时间） | `Task.cpu_ticks: AtomicU32`（`bump_cpu_ticks/cpu_ticks`），`sched::on_tick` 每拍记给 `state==Running` 的任务（CPU 时间≠墙钟时间，架构无关，分辨率 1 tick）；`TaskStats.cpu_ticks` + `tasks::cpu_ticks(index) -> Option<u32>`。新断言 `api.task_cpu_time`（`elapsed=10 spin_delta=10 orch_delta_while_sleeping=0 …`）→ 自测数 ARM **34** / RISC-V **32**。K11 标 ✅。 |
 | 2026-12-19 | K6（软件定时器） | 新内核模块 `src/kernel/timer.rs`：`Timer`（静态对象；`new(period,reload)`/`set_callback`/`start`/`stop`/`reset`/`fires`）、全局表 `MAX_TIMERS=8`、到期位图 `DUE`、`on_tick(now)`（在 `sched::on_tick` 内 O(8) 原子扫描，周期型落后一个以上周期时从 now 重算不补拍，单次型失活）、`next_deadline`、`dispatch_due`；到点用 `sched::notify_give` 唤醒守护任务。门面 `tasks::timer_service_start/timer_service_stop` + `pub use Timer`。新断言 `api.software_timer` → 自测数 ARM **33** / RISC-V **31**。实测见下方证据栏。 |

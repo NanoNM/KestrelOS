@@ -32,6 +32,7 @@
 //! - [`ipc`]：有界异步消息队列（非阻塞 + 阻塞/超时 + ISR 安全 + 优先级唤醒）。
 //! - [`sync`]：计数信号量与带优先级继承的非递归互斥锁（M7 同步原语）。
 //! - [`timer`]：软件定时器（K6）：节拍驱动的到点记账 + 守护任务派发回调。
+//! - [`tickless`]：tickless idle（K10）：空闲时把节拍定时器重编程到下一个截止时刻再响。
 //! - [`port`]：内核与架构端口之间唯一的函数指针契约（请求切换、临界区）。
 //!
 //! # 已验证范围
@@ -46,4 +47,5 @@ pub mod sync;
 pub mod syscall;
 pub mod task;
 pub mod time;
+pub mod tickless;
 pub mod timer;

@@ -6,6 +6,17 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
+### 第十三轮（续 7，最新，2026-12-19）—— 内核补全 K10：tickless idle（ARM 自测 36 / RISC-V 32）
+
+- `src/kernel/port.rs`：`install_tickless(reprogram: fn(u32)->u32, elapsed: fn()->u32, rearm: fn())`、`tickless_installed()`、`tick_reprogram(ticks)->Option<u32>`、`tick_elapsed()->u32`、`tick_rearm()`。
+- 新文件 `src/kernel/tickless.rs`（`kernel/mod.rs` 加 `pub mod tickless;`）：`MAX_SLEEP_TICKS=32`；`prepare() -> Option<u32>`（未装钩子/未启动/有就绪任务 → None；`next = sched::next_wakeup()`；want = 距最近截止的拍数截到 32，<2 → None；`port::tick_reprogram(want)` 成功则 `BULK_IN_FLIGHT=programmed`、`SUSPENDS+1`）；`on_tick_isr()`（swap 取批量标记）；`publish_skipped(first, n)`（逐拍 `ipc::publish_tick`）；`note_credited(n)`；`resume(programmed)`（若标记还在=提前唤醒：`tick_elapsed().min(programmed)` → `time::advance` + `publish_skipped` + `note_credited` + `sched::wake_expired()` → `port::request_switch()`；最后 `tick_rearm()`）。诊断 `suspend_count()/credited_ticks()/max_bulk()/bulk_in_flight()`。
+- `src/kernel/sched.rs`：`next_wakeup() -> Option<u32>`（Blocked 任务 wake_tick 与 `timer::next_deadline()` 取最早，回绕安全 `earlier`）、`wake_expired() -> bool`（一次唤醒全部到期阻塞任务）。`src/kernel/time.rs`：`advance(n)`（只加 TICK_COUNT；事件由 tickless 补发）。
+- `src/arch/armv7m/mod.rs`：`init_tick_timer` 末尾 `cpu::TICK_PERIOD_CYCLES.store(reload+1)` + `port::install_tickless(cpu::tick_reprogram, cpu::tick_elapsed, cpu::tick_rearm)`；`SysTick()` 开头 `if let Some(bulk)=tickless::on_tick_isr() && bulk>1 { let first=time::ticks(); time::advance(bulk-1); publish_skipped(first, bulk-1); note_credited(bulk); }`；`pub mod cpu` 内新增 `SYST_RVR/SYST_CVR/SYST_CSR_K10` 常量、`TICK_PERIOD_CYCLES`、`tick_reprogram/tick_elapsed/tick_rearm`（`use super::{AtomicU32, Ordering};`）。
+- `src/runtime.rs::idle_entry`：循环 `let programmed = tickless::prepare(); arch::cpu::idle(); if let Some(n)=programmed { tickless::resume(n); }`。
+- 断言 `api.tickless_idle`（ARM 专属 `check_tickless`）：diag debug `tickless suspends=1 credited=19 max_bulk=19 delay20_elapsed=20 delay1_elapsed=1 ok=true`；release `credited=20 max_bulk=20`。期间 `ipc.isr_tick_events` 一度失败（跳过的拍没发事件）→ 在批量补记时 `publish_skipped` 补发 → 不回归。
+- 实测：ARM debug/release **36/36**、英文 all checks passed；RISC-V debug/release **32/32**（未装钩子自动退化，0 warning）；负向 6 条全过；F407/H743 各 release 构建 0 warning；F407 release 自测固件 `.text 0x1a6a8` `.data 0x2e8` `.bss 0x1d334`（实机未复测）。
+- 最后 1 轮剩余：**K12 按任务 MPU 区域（KI-001 剩余）**。
+
 ### 第十三轮（续 6，最新，2026-12-19）—— 内核补全 K9：硬件 FPU 上下文（自测 ARM 35 / RISC-V 32）
 
 - **目标**：ARM 全部构建改为 `thumbv7em-none-eabihf`（`.cargo/config.toml` 的 `[build] target`、`[target.thumbv7em-none-eabihf] rustflags`、`run.sh` 的 `TARGET`、`hw.sh` 的 `TARGET` 与 ELF 路径 `target/thumbv7em-none-eabihf/...`）；`rustup +stable target add thumbv7em-none-eabihf` 已装。RISC-V 目标不变。

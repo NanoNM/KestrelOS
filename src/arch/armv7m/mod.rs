@@ -70,6 +70,8 @@
 //! 任务里执行浮点指令会直接进入 `UsageFault` —— 这与"FPU 上下文未实现"的
 //! 限制是一致的，而不是配置疏漏。
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use cortex_m::peripheral::{SCB, SYST};
 use cortex_m_rt::exception;
 
@@ -160,6 +162,15 @@ pub fn init_tick_timer(syst: &mut SYST, reload: u32) {
 
     // 5. 使能中断：从这一拍起，每次减到 0 都会触发 SysTick 异常。
     syst.enable_interrupt();
+
+    // K10：记下"一拍 = 多少个核心时钟周期"，并把 tickless 的三个钩子注册给内核。
+    // reload + 1 是计数器的完整周期（reload 是重装值，本身也被数一次）。
+    cpu::TICK_PERIOD_CYCLES.store(reload.saturating_add(1), Ordering::Release);
+    crate::kernel::port::install_tickless(
+        cpu::tick_reprogram,
+        cpu::tick_elapsed,
+        cpu::tick_rearm,
+    );
 }
 
 /// 配置 SysTick 与 PendSV 的中断优先级。
@@ -271,6 +282,17 @@ pub fn request_reschedule() {
 /// 这里的函数名没被改。
 #[exception]
 fn SysTick() {
+    // 0. K10 tickless：这次中断若是"批量到期"（空闲期间节拍定时器被重编程为 n 拍后到期），
+    //    先补记 n-1 拍；下面常规的 `time::on_tick()` 再 +1 → 合计 n 拍。普通单拍节拍这里什么也不做。
+    if let Some(bulk) = crate::kernel::tickless::on_tick_isr()
+        && bulk > 1
+    {
+        let first = time::ticks();
+        crate::kernel::time::advance(bulk - 1);
+        // 被跨过的拍仍要各发一个节拍事件（对外语义：每拍一个事件；队列满时照常丢弃计数）。
+        crate::kernel::tickless::publish_skipped(first, bulk - 1);
+        crate::kernel::tickless::note_credited(bulk);
+    }
     // 1. 时间语义前进（并发布节拍事件到有界 IPC 通道）。
     time::on_tick();
     // 2. 调度记账：超时唤醒 / 同优先级时间片 / 更高优先级抢占。
@@ -312,6 +334,7 @@ use switch::PendSV as _;
 /// [`irq_restore`] / [`super::request_reschedule`] 注册进 `kernel::port`。
 /// 内核自身永远不直接引用它们。
 pub mod cpu {
+    use super::{AtomicU32, Ordering};
     use cortex_m::peripheral::SCB;
 
     /// 处理器空闲：等下一个中断到来。
@@ -406,6 +429,80 @@ pub mod cpu {
         // SAFETY: 只读特殊寄存器。
         unsafe { core::arch::asm!("mrs {}, control", out(reg) v, options(nomem, nostack, preserves_flags)) };
         v
+    }
+
+    // ---- K10 tickless：SysTick 重编程（SysTick 寄存器块 0xE000_E010）----
+    /// `SYST_CSR`：控制与状态（这里只用它做诊断；重编程通过 RVR/CVR 完成，ENABLE 保持不动）。
+    const SYST_CSR_K10: *mut u32 = 0xE000_E010 as *mut u32;
+    /// `SYST_RVR`：重装值（计数器数到 0 后从这里重装，周期 = RVR + 1 个时钟）。
+    const SYST_RVR: *mut u32 = 0xE000_E014 as *mut u32;
+    /// `SYST_CVR`：当前值（写任意值清零；读回的是剩余计数）。
+    const SYST_CVR: *mut u32 = 0xE000_E018 as *mut u32;
+
+    /// 一拍 = 多少个核心时钟周期（由 `init_tick_timer` 写入；0 = 尚未初始化）。
+    pub(crate) static TICK_PERIOD_CYCLES: AtomicU32 = AtomicU32::new(0);
+
+    /// K10 tickless：把 SysTick 改成"`ticks` 拍之后到期"，返回实际覆盖的拍数（0 = 拒绝）。
+    ///
+    /// 做法：`RVR = ticks * period - 1`，写 `CVR = 0` 让计数器立即从重装值开始递减。中断使能
+    /// 保持原样（仍是每周期一次，只是这个周期被拉长了）。24 位计数器限制了单次最大拍数：
+    /// 超过 `(2^24) / period` 的请求会被截断到该上限，返回值告诉调用方实际覆盖了多少拍。
+    pub fn tick_reprogram(ticks: u32) -> u32 {
+        let period = TICK_PERIOD_CYCLES.load(Ordering::Acquire);
+        if period == 0 || ticks == 0 {
+            return 0;
+        }
+        let max_reload = 0x00FF_FFFFu32;
+        if period > max_reload + 1 {
+            return 0;
+        }
+        let max_ticks = (max_reload + 1) / period;
+        let t = ticks.min(max_ticks);
+        if t < 1 {
+            return 0;
+        }
+        let reload = t * period - 1;
+        // SAFETY: SysTick 是内核私有 PPB 寄存器；只在临界区外被 tickless::prepare（空闲任务上下文）调用，
+        // 此时调度器没有别的可运行任务；写 RVR/CVR 是 Cortex-M 重编程 SysTick 的标准做法。
+        unsafe {
+            core::ptr::write_volatile(SYST_RVR, reload);
+            core::ptr::write_volatile(SYST_CVR, 0);
+        }
+        t
+    }
+
+    /// K10 tickless：自上次 [`tick_reprogram`]（或 [`tick_rearm`]）以来已经过去的拍数（向下取整）。
+    ///
+    /// 读 `CVR`（剩余计数）反推：已过拍数 = `(RVR + 1 - CVR) / period`。被提前唤醒时用它补记。
+    pub fn tick_elapsed() -> u32 {
+        let period = TICK_PERIOD_CYCLES.load(Ordering::Acquire);
+        if period == 0 {
+            return 0;
+        }
+        // SAFETY: 只读 SysTick 寄存器。
+        let (rvr, cvr) = unsafe {
+            (core::ptr::read_volatile(SYST_RVR), core::ptr::read_volatile(SYST_CVR))
+        };
+        let total = rvr as u64 + 1;
+        let cur = (cvr & 0x00FF_FFFF) as u64;
+        if cur >= total {
+            return 0;
+        }
+        (((total - cur) / period as u64) as u32).min(0xFFFF)
+    }
+
+    /// K10 tickless：恢复常规的"1 拍一中断"节拍（`RVR = period - 1`，计数器清零重启）。
+    pub fn tick_rearm() {
+        let period = TICK_PERIOD_CYCLES.load(Ordering::Acquire);
+        if period == 0 {
+            return;
+        }
+        // SAFETY: 同 `tick_reprogram`。`SYST_CSR_K10` 仅用于确认计数器仍使能（诊断）。
+        unsafe {
+            let _ = core::ptr::read_volatile(SYST_CSR_K10);
+            core::ptr::write_volatile(SYST_RVR, period - 1);
+            core::ptr::write_volatile(SYST_CVR, 0);
+        }
     }
 
     /// `DEMCR`（调试异常与监控控制寄存器）：bit24 = `TRCENA`，打开 DWT 的时钟。

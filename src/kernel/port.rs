@@ -40,6 +40,67 @@ type IrqSaveHook = fn() -> u32;
 /// 按保存的状态恢复中断屏蔽。
 type IrqRestoreHook = fn(u32);
 
+/// K10 tickless：把节拍定时器改为"`ticks` 拍之后到期"，返回实际覆盖的拍数（0 = 不支持）。
+type TickReprogramHook = fn(u32) -> u32;
+/// K10 tickless：自上次 reprogram 起已经过的拍数（向下取整，用于被提前唤醒时的补记）。
+type TickElapsedHook = fn() -> u32;
+/// K10 tickless：恢复 1 拍一周期的常规定时。
+type TickRearmHook = fn();
+
+static TICK_REPROGRAM_HOOK: AtomicUsize = AtomicUsize::new(0);
+static TICK_ELAPSED_HOOK: AtomicUsize = AtomicUsize::new(0);
+static TICK_REARM_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// 注册 K10 tickless 的三个可选钩子（端口在启动时调用；未注册 = 不支持 tickless，空闲时照常逐拍节拍）。
+pub fn install_tickless(reprogram: TickReprogramHook, elapsed: TickElapsedHook, rearm: TickRearmHook) {
+    TICK_ELAPSED_HOOK.store(elapsed as usize, Ordering::Release);
+    TICK_REARM_HOOK.store(rearm as usize, Ordering::Release);
+    TICK_REPROGRAM_HOOK.store(reprogram as usize, Ordering::Release);
+}
+
+/// 端口是否支持 tickless（三个钩子都已注册）。
+#[inline]
+pub fn tickless_installed() -> bool {
+    TICK_REPROGRAM_HOOK.load(Ordering::Acquire) != 0
+}
+
+/// 请端口把节拍定时器改成"`ticks` 拍后到期"。`None` = 不支持或参数被拒。
+#[inline]
+pub fn tick_reprogram(ticks: u32) -> Option<u32> {
+    let h = TICK_REPROGRAM_HOOK.load(Ordering::Acquire);
+    if h == 0 {
+        return None;
+    }
+    // SAFETY: 地址只来自 `install_tickless` 存入的同签名函数指针。
+    let f: TickReprogramHook = unsafe { core::mem::transmute::<usize, TickReprogramHook>(h) };
+    let n = f(ticks);
+    if n == 0 { None } else { Some(n) }
+}
+
+/// 自上次 reprogram 起已经过的拍数（未安装钩子时返回 0）。
+#[inline]
+pub fn tick_elapsed() -> u32 {
+    let h = TICK_ELAPSED_HOOK.load(Ordering::Acquire);
+    if h == 0 {
+        return 0;
+    }
+    // SAFETY: 同 `tick_reprogram`。
+    let f: TickElapsedHook = unsafe { core::mem::transmute::<usize, TickElapsedHook>(h) };
+    f()
+}
+
+/// 恢复常规逐拍节拍（未安装钩子时无操作）。
+#[inline]
+pub fn tick_rearm() {
+    let h = TICK_REARM_HOOK.load(Ordering::Acquire);
+    if h == 0 {
+        return;
+    }
+    // SAFETY: 同 `tick_reprogram`。
+    let f: TickRearmHook = unsafe { core::mem::transmute::<usize, TickRearmHook>(h) };
+    f();
+}
+
 static SWITCH_HOOK: AtomicUsize = AtomicUsize::new(0);
 static IRQ_SAVE_HOOK: AtomicUsize = AtomicUsize::new(0);
 static IRQ_RESTORE_HOOK: AtomicUsize = AtomicUsize::new(0);

@@ -85,6 +85,19 @@ pub fn on_tick() {
     let _ = crate::kernel::ipc::publish_tick(now);
 }
 
+/// K10 tickless：一次补记 `n` 拍（`n ≥ 1`）。用于空闲期间节拍定时器被重新编程为多拍后到期：
+/// 硬件只产生了一次中断，但时间前进了 `n` 拍。**只应由 tickless 的恢复路径调用**（中断上下文、
+/// 临界区内），普通节拍仍走 [`on_tick`]。
+///
+/// 注意：不向 `TICK_EVENTS` 队列补发这 `n` 拍的节拍事件（那些事件本来就"迟到"了，补发只会
+/// 造成突发），语义与节拍事件在队列满时被丢弃一致。
+#[inline]
+pub fn advance(n: u32) {
+    if n > 0 {
+        TICK_COUNT.fetch_add(n, Ordering::Relaxed);
+    }
+}
+
 /// 读取自启动以来的累计 tick 数。
 ///
 /// # 调用者与上下文

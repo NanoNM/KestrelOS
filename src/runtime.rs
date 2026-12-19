@@ -155,7 +155,13 @@ pub fn spawn<const WORDS: usize>(
 /// 空闲任务优先级恒为 0，永远就绪 —— 它保证就绪位图不会为空，调度器总有人可跑。
 pub extern "C" fn idle_entry() -> ! {
     loop {
+        // K10 tickless：能重编程就把节拍定时器改成"下一个截止时刻再响"，然后 `wfi`；
+        // 醒来后补记被跨过的拍数（端口不支持时 `prepare()` 返回 `None`，退化为逐拍节拍）。
+        let programmed = crate::kernel::tickless::prepare();
         arch::cpu::idle();
+        if let Some(n) = programmed {
+            crate::kernel::tickless::resume(n);
+        }
     }
 }
 

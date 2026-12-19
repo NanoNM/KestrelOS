@@ -401,6 +401,79 @@ pub fn on_tick() -> bool {
     need
 }
 
+/// 最近的**将来时刻**（绝对 tick）的一览：所有阻塞任务的截止 tick 与所有软件定时器的到期
+/// 时刻里最小的那个。没有任何将来事件时返回 `None`。
+///
+/// 供 K10 tickless 空闲决定"还要睡多久"用。回绕安全：只做差值比较（`wrapping_sub < 2^31`）。
+pub fn next_wakeup() -> Option<u32> {
+    let now = time::ticks();
+    port::critical(|| {
+        let count = COUNT.load(Ordering::Acquire);
+        let mut best: Option<u32> = None;
+        let mut i = 0;
+        while i < count {
+            if let Some(t) = TASKS.get(i) {
+                let deadline = t.wake_tick();
+                if t.state() == Some(TaskState::Blocked)
+                    && deadline != 0
+                    && earlier(now, best, deadline)
+                {
+                    best = Some(deadline);
+                }
+            }
+            i += 1;
+        }
+        if let Some(d) = crate::kernel::timer::next_deadline()
+            && earlier(now, best, d)
+        {
+            best = Some(d);
+        }
+        best
+    })
+}
+
+/// 判断 `candidate` 是否比当前的 `best` 更早（相对 `now` 的差值更小）。
+#[inline]
+fn earlier(now: u32, best: Option<u32>, candidate: u32) -> bool {
+    let cand = candidate.wrapping_sub(now);
+    match best {
+        None => true,
+        Some(b) => cand < b.wrapping_sub(now),
+    }
+}
+
+/// 把**所有已经到期**的阻塞任务唤醒（一次性批量），返回是否唤醒了任何一个。
+///
+/// K10 tickless 在"补记了 n 拍"之后调用它：一次扫描就够，不需要真的把 n 个节拍各走一遍。
+/// 与 `on_tick` 的超时扫描同一判据（`deadline_reached`）。
+pub fn wake_expired() -> bool {
+    let mut woke = false;
+    port::critical(|| {
+        if !STARTED.load(Ordering::Acquire) {
+            return;
+        }
+        let now = time::ticks();
+        let count = COUNT.load(Ordering::Acquire);
+        let mut i = 0;
+        while i < count {
+            if let Some(t) = TASKS.get(i) {
+                let blocked = t.state() == Some(TaskState::Blocked);
+                let deadline = t.wake_tick();
+                if blocked && deadline != 0 && deadline_reached(now, deadline) {
+                    t.set_wake_reason(WakeReason::Timeout);
+                    t.clear_wait();
+                    t.mark_ready();
+                    set_ready_bit(i);
+                    woke = true;
+                }
+            }
+            i += 1;
+        }
+        recompute_effective_priorities();
+    });
+    woke
+}
+
 /// 运行时修改任务 `index` 的**基础**优先级（`vTaskPrioritySet` 的对应物）。
 ///
 /// 语义：
