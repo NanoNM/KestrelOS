@@ -82,6 +82,8 @@
 //!     它持有的互斥锁、TCB 退役；下一次 `task_create` 复用同一槽位与同一块栈且不泄漏。
 //! 30. `api.stack_size_classes`：多尺寸静态栈池（K4）——200/400/1024 字请求分别拿到 256/512/1024 字栈并真能运行，
 //!     退役后 `reclaim_stack_blocks()` 归还全部栈块（小/中/大三类都归零）。
+//! 32. `api.recursive_mutex_and_lock_timeout`：递归锁 N 层需 N 次解锁；`lock_timeout(Ticks(3))` 对持有的
+//!     非递归/递归锁都在 3..=4 tick 返回 `Err(Timeout)` 且不破坏持有者状态；`Immediate` 语义。
 //! 31. `api.task_notification`：任务通知（K7）——计数型连投 3 次一次拿到 3；位掩码等 0b1010 看到清除前 0b1011；
 //!     `Ticks(3)` 超时实测 3..=4 tick；清除后再等立即失败；助手自删除并归还栈块。
 
@@ -91,7 +93,7 @@ use crate::arch::{TaskStack, current as arch};
 use crate::kernel::ipc::{
     Queue, RecvError, SendError, TICK_EVENTS, Timeout, WaitError, tick_dropped,
 };
-use crate::kernel::sync::{Mutex, Semaphore};
+use crate::kernel::sync::{Mutex, RecursiveMutex, Semaphore};
 use crate::kernel::task::{TaskState, WaitKind};
 use crate::kernel::{sched, time};
 use crate::text::*;
@@ -384,6 +386,35 @@ extern "C" fn notify_helper_entry(_param: *mut u8) -> ! {
     let again = crate::tasks::notify_wait_bits(0, 0b1010, Timeout::Immediate);
     NOTIFY_CLEARED.store(if again.is_err() { 1 } else { 0 }, Ordering::Release);
     NOTIFY_DONE.store(1, Ordering::Release);
+    crate::tasks::task_delete_self()
+}
+
+// ---- K8 递归锁 + 锁超时用例（T32）资源 ----
+/// 递归互斥锁（同一任务可重复加锁，按层数解锁）。
+static REC_LOCK: RecursiveMutex = RecursiveMutex::new();
+/// 普通（非递归）互斥锁：用来验证 `lock_timeout` 对"被他人持有"的锁超时。
+static TO_LOCK: Mutex = Mutex::new();
+/// 助手的 `lock_timeout` 是否成功（1 = 成功，0 = 超时失败）。
+static K8_TO_OK: AtomicU32 = AtomicU32::new(0);
+/// 助手 `lock_timeout` 实测经过的 tick 数。
+static K8_TO_TICKS: AtomicU32 = AtomicU32::new(0);
+/// 助手收到哪个 param：1 = 等 `TO_LOCK`，2 = 等 `REC_LOCK`。
+static K8_CASE: AtomicU32 = AtomicU32::new(0);
+
+/// T32 的等待助手：对指定锁做 `lock_timeout(Ticks(3))`，记录结果与耗时后自删除。
+/// 它比 orch 优先级低（5 < 7），所以不会抢占 orch，只会在 orch 阻塞期间尝试。
+extern "C" fn k8_helper_entry(param: *mut u8) -> ! {
+    let which = param as usize;
+    K8_CASE.store(which as u32, Ordering::Release);
+    let t0 = time::ticks();
+    let r = if which == 1 {
+        TO_LOCK.lock_timeout(Timeout::Ticks(3))
+    } else {
+        REC_LOCK.lock_timeout(Timeout::Ticks(3))
+    };
+    let dt = time::ticks().wrapping_sub(t0);
+    K8_TO_OK.store(if r.is_ok() { 1 } else { 0 }, Ordering::Release);
+    K8_TO_TICKS.store(dt.max(1), Ordering::Release);
     crate::tasks::task_delete_self()
 }
 
@@ -1202,9 +1233,19 @@ fn check_notifications(tally: &mut Tally) {
     let idx = crate::tasks::task_find("notify_helper").unwrap_or(usize::MAX);
     // 让助手先跑到并阻塞在通知等待上。
     sched::delay(1);
-    let armed = sched::task_at(idx)
-        .map(|t| t.state() == Some(TaskState::Blocked) && t.wait_kind() == Some(WaitKind::Notification))
-        .unwrap_or(false);
+    // 让助手先跑到并阻塞在通知等待上。注意不能只 `delay(1)` 一次就检查：如果节拍恰好在
+    // "orch 已阻塞、PendSV 还没执行"的窗口里到达，`on_tick` 会先把 orch 自己唤醒并置就绪，
+    // 于是 orch 以更高优先级直接恢复，助手虽然已就绪但还没轮到运行。轮询到它真正阻塞为止。
+    let mut armed = false;
+    for _ in 0..10 {
+        armed = sched::task_at(idx)
+            .map(|t| t.state() == Some(TaskState::Blocked) && t.wait_kind() == Some(WaitKind::Notification))
+            .unwrap_or(false);
+        if armed {
+            break;
+        }
+        sched::delay(1);
+    }
 
     // 阶段 1：连投 3 次（同一临界区语义：orch 不让出，助手看不到中间态）。
     let g1 = crate::tasks::notify_give(idx);
@@ -1286,6 +1327,112 @@ fn check_notifications(tally: &mut Tally) {
     tally.check(
         "api.task_notification",
         created && armed && count_ok && bits_ok && timeout_ok && done && invalid && retired && live_back,
+    );
+}
+
+/// T32 的实现（独立栈帧）：递归互斥锁 + 锁超时（K8）。
+///
+/// 场景（双 ISA 架构无关）：
+///
+/// 1. **递归 N 层必须 N 次解锁**：orch 连续 `REC_LOCK.lock()` 3 次 → `depth()==3`、`depth_seen()>=3`；
+///    解 2 次后 `depth()==1` 且 `owner()` 仍是 orch（没有被提前释放），第 3 次才归零；
+/// 2. **非递归锁的超时**：orch 持有 `TO_LOCK`，助手（优先级 5）`lock_timeout(Ticks(3))` 必须
+///    返回 `Err(Timeout)`、实测 3..=4 tick，且锁仍由 orch 持有（`owner()==Some(orch)`、`depth()==1`）；
+///    超时撤回继承提升后 orch 的有效优先级仍等于基础值；
+/// 3. **递归锁的超时**：orch 持有 `REC_LOCK` 两层，助手 `lock_timeout(Ticks(3))` 超时；
+///    orch 的 `depth()` 必须仍是 2（超时方没有破坏持有者的层数），解锁两层后才 `owner()==None`；
+/// 4. `Timeout::Immediate` 对空闲的 `REC_LOCK` 立即成功（`Ok`），随后解锁；对仍被他人持有的锁立即 `Err`。
+fn check_recursive_and_timeout(tally: &mut Tally) {
+    let me = sched::current_index();
+    K8_TO_OK.store(2, Ordering::Release);
+    K8_TO_TICKS.store(0, Ordering::Release);
+
+    // ---- 1) 递归三层 ----
+    let idle_before = REC_LOCK.owner().is_none();
+    REC_LOCK.lock();
+    REC_LOCK.lock();
+    REC_LOCK.lock();
+    let depth3 = REC_LOCK.depth() == 3 && REC_LOCK.owner() == Some(me) && REC_LOCK.depth_seen() >= 3;
+    REC_LOCK.unlock();
+    REC_LOCK.unlock();
+    let still_held = REC_LOCK.depth() == 1 && REC_LOCK.owner() == Some(me);
+    REC_LOCK.unlock();
+    let fully_released = REC_LOCK.depth() == 0 && REC_LOCK.owner().is_none();
+    let rec_ok = idle_before && depth3 && still_held && fully_released;
+
+    // ---- 2) 非递归锁的限时等待：orch 持有 TO_LOCK，助手等 3 tick 后超时 ----
+    TO_LOCK.lock();
+    let to_held = TO_LOCK.owner() == Some(me) && TO_LOCK.depth() == 1;
+    let c1 = crate::tasks::task_create(k8_helper_entry, "k8_helper", 512, 1usize as *mut u8, 5);
+    let mut helper1_done = false;
+    for _ in 0..30 {
+        if K8_TO_TICKS.load(Ordering::Acquire) != 0 {
+            helper1_done = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    let ok1 = K8_TO_OK.load(Ordering::Acquire);
+    let ticks1 = K8_TO_TICKS.load(Ordering::Acquire);
+    let to_timeout_ok = c1
+        && helper1_done
+        && ok1 == 0
+        && (3..=4).contains(&ticks1)
+        && TO_LOCK.owner() == Some(me)
+        && TO_LOCK.depth() == 1;
+    // 超时方离开后，orch 的有效优先级应回到基础值（没有残留的继承提升）。
+    let prio_restored = sched::task_at(me)
+        .map(|t| t.effective_priority() == t.priority())
+        .unwrap_or(false);
+    TO_LOCK.unlock();
+    let to_released = TO_LOCK.owner().is_none() && TO_LOCK.depth() == 0;
+
+    // ---- 3) 递归锁的限时等待：orch 持有两层，助手等 3 tick 超时 ----
+    K8_TO_TICKS.store(0, Ordering::Release);
+    REC_LOCK.lock();
+    REC_LOCK.lock();
+    let c2 = crate::tasks::task_create(k8_helper_entry, "k8_helper2", 512, 2usize as *mut u8, 5);
+    let mut helper2_done = false;
+    for _ in 0..30 {
+        if K8_TO_TICKS.load(Ordering::Acquire) != 0 {
+            helper2_done = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    let ok2 = K8_TO_OK.load(Ordering::Acquire);
+    let ticks2 = K8_TO_TICKS.load(Ordering::Acquire);
+    let depth_intact = REC_LOCK.depth() == 2 && REC_LOCK.owner() == Some(me);
+    REC_LOCK.unlock();
+    let after_one = REC_LOCK.depth() == 1 && REC_LOCK.owner() == Some(me);
+    REC_LOCK.unlock();
+    let rec_released = REC_LOCK.depth() == 0 && REC_LOCK.owner().is_none();
+    let rec_timeout_ok = c2 && helper2_done && ok2 == 0 && (3..=4).contains(&ticks2) && depth_intact && after_one && rec_released;
+
+    // ---- 4) Immediate 语义：对空闲的递归锁立即成功（不阻塞）；随后解锁回空闲 ----
+    let imm_ok = REC_LOCK.lock_timeout(Timeout::Immediate).is_ok()
+        && REC_LOCK.depth() == 1
+        && REC_LOCK.owner() == Some(me);
+    REC_LOCK.unlock();
+    let immediate_ok = imm_ok && REC_LOCK.owner().is_none() && TO_LOCK.owner().is_none();
+
+    crate::kprintln!(
+        "  [diag] k8 rec_ok={} to_held={} to_timeout ok={} ticks={} prio_restored={} released={} rec_timeout ok={} ticks={} depth_intact={} released={} immediate_ok={}",
+        rec_ok,
+        to_held,
+        to_timeout_ok,
+        ticks1,
+        prio_restored,
+        to_released,
+        rec_timeout_ok,
+        ticks2,
+        depth_intact,
+        rec_released,
+        immediate_ok
+    );
+    tally.check(
+        "api.recursive_mutex_and_lock_timeout",
+        rec_ok && to_held && to_timeout_ok && prio_restored && to_released && rec_timeout_ok && immediate_ok,
     );
 }
 
@@ -2060,6 +2207,9 @@ extern "C" fn orch_entry() -> ! {
 
     // ---------------- T31: 任务通知（K7：计数型 `notify_give`/`notify_take` + 位掩码 `notify_bits`/`notify_wait_bits`）----------------
     check_notifications(&mut tally);
+
+    // ---------------- T32: 递归互斥锁 + 锁超时（K8）----------------
+    check_recursive_and_timeout(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

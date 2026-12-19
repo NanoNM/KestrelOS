@@ -30,7 +30,7 @@
 | --- | --- | --- | --- | --- |
 | [KI-001](#ki-001) | 🟥 OPEN（ARM 已落"非特权任务 + SVC 门"） | 高（安全） | ARM 已有**非特权任务 + 最小 SVC 系统调用**并自证 `CONTROL.nPRIV=1`；仍无按任务的动态 MPU 区域、无指针类 syscall 校验、无用户态同步/IPC、捕获后停机（KI-024）、RISC-V 无 U 模式 | `src/kernel/syscall.rs`、`src/arch/armv7m/task.rs`（`SVCall`）、`src/arch/armv7m/switch.rs`（`apply_thread_privilege`）、`src/selftest.rs`（`unpriv_entry`） |
 | [KI-030](#ki-030) | 🟥 OPEN（K5 已缩小边界） | 中（应用层边界） | `tasks::task_create` 的"FreeRTOS 风格"API 有硬边界：静态栈池 7 块分三个尺寸类（K4 起按 `stack_words` 取够用最小类，最大 4 KiB）、任务删除仅支持**自删除**（`task_delete_self`，槽位/栈块已可复用）、无堆/动态加载、无软件定时器/事件组、无 C ABI 兼容层 | `src/tasks.rs`、`docs/app-writing-guide.md` |
-| [KI-002](#ki-002) | 🟥 OPEN | 高（可用性） | 互斥锁无超时、不可递归、无死锁检测；优先级继承只治反转不防死锁 | `src/kernel/sync.rs:289`（`Mutex::lock`） |
+| [KI-002](#ki-002) | 🟥 OPEN（K8 已补超时与递归；仍无天花板/死锁检测） | 高（可用性） | 互斥锁已可限时等待（`lock_timeout`）且提供递归锁 `RecursiveMutex`；仍**无死锁检测/等待图环检测/多锁原子获取**——超时只是逃生口，不是防死锁 | `src/kernel/sync.rs`（`MutexCore::acquire` / `MutexCore::handoff`）、`docs/kernel-completion-plan.md` K8 |
 | [KI-004](#ki-004) | 🟥 OPEN | 中 | 优先级继承只沿"互斥锁等待链"传播，不覆盖信号量/队列/IPC 等待 | `src/kernel/sched.rs:388`（`recompute_effective_priorities`） |
 | [KI-006](#ki-006) | 🟥 OPEN | 中 | 内核不变式基本靠 `debug_assert!`，release 下其余 15 处断言仍全部消失（3 处调用方违约已改为始终生效） | `grep -rn debug_assert src/kernel` |
 | [KI-007](#ki-007) | 🟥 OPEN | 中 | 无 FPU/向量寄存器上下文保存；任务里用浮点会破坏状态（RISC-V 直接非法指令停机） | `src/arch/armv7m/switch.rs`、`src/arch/riscv32/mod.rs` |
@@ -261,8 +261,12 @@
   取证方法：halt 后读各任务 TCB 的 PSP/使用字数与栈哨兵、读 `SCB->ICSR`/`SysTick->VAL`。
 
 ### KI-002
-- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：高（可用性 / 实时性） ｜ 登记：2026-12-18 第三轮
-- **goto**：`src/kernel/sync.rs:289`（`Mutex::lock`，注释明确"不会超时"）、`src/kernel/sync.rs:329`（`unlock`）
+- **状态**：🟥 **部分修复（OPEN：超时与递归已落地〔K8〕；死锁检测/优先级天花板仍未做）** ｜ 严重度：高（可用性 / 实时性） ｜ 登记：2026-12-18 第三轮
+- **K8 已实现**（2026-12-19 第十三轮续 3）：`Mutex::lock_timeout(Timeout) -> Result<(), WaitError>`（到期返回 `Err(Timeout)`，
+  被定向移交优先于超时判定；超时撤回继承提升），新增 `RecursiveMutex`（递归加锁、按层数解锁，`MAX_MUTEX_NESTING=8`）。
+  断言 `api.recursive_mutex_and_lock_timeout`（双 ISA）。**这不能防止死锁**——它只是让等待方可以限时放弃；
+  死锁检测/等待图环检测/优先级天花板仍是下面的原始问题。
+- **goto**：`src/kernel/sync.rs`（`MutexCore::acquire` / `MutexCore::handoff` / `Mutex::lock_timeout`）、`src/kernel/sync.rs`（`unlock`）
 - **问题**：`lock()` 定义为永久等待。两个任务以不同顺序各持一把锁再申请对方 → 循环等待，
   双方永久 `Blocked+WaitKind::Mutex`，优先级继承会正确地"把两人的优先级互相传"但**不解除死锁**；
   系统没有任何超时、没有等待图检测、没有诊断输出，表现为"任务悄无声息地不再运行"。
@@ -635,3 +639,4 @@
 | 2026-12-19 | 第十三轮（内核补全 K5） | **任务删除 + 槽位/栈池块复用**：内核 `Task.retired`/`external_token`、`TaskTable::replace_at`（就地复用已退役 TCB）；`sched::register` 支持复用安装并在新任务更高优先级时立即抢占、`vacant_slot()`、`live_task_count()`、`exit_current()` 代释放内核互斥锁并标记退役；`sync` 全局锁表（首次获取自动登记，16 槽）+ `release_mutexes_owned_by(owner)`（定向移交/置空闲 + 重算继承）；门面 `tasks::task_delete_self()`、栈池位图 `POOL_USED`/`pool_used_mask()`/`live_task_count()`、`TaskStats.stack_lower/retired`。新断言 `api.task_delete_reuse` → 自测 ARM **29/29**、RISC-V **27/27**（debug/release/英文）；负向 6 条全过；0 warning；F407 release 自测固件 `.bss 0x1d9c4` 链接通过（实机未复测，探针无响应）。登记 **KI-032**（删除其它任务未实现）；KI-030 / KI-024 相应缩小边界。 |
 | 2026-12-19 | 第十三轮（续，内核补全 K4 剩余） | **多尺寸静态栈池**：`src/tasks.rs` 以三张定长 `TaskStack<W>` 阵列取代原来的 6×4 KiB 单尺寸池——`SMALL_STACK_WORDS=256`×2、`MEDIUM_STACK_WORDS=512`×2、`LARGE_STACK_WORDS=1024`×3（`APP_TASK_POOL=7`，静态 18 KiB，比原来少 6 KiB）；`Block::{Small,Medium,Large}` 统一视图 + `prepare_block<W>`；`task_create(stack_words)` 按"够用的最小类"分配，某类用尽返回 `false`；新增 `pool_block_words(block)`、`reclaim_stack_blocks()`（显式归还退役任务占的块；`task_create` 仍内建惰性回收）。新断言 `api.stack_size_classes`（双 ISA）：`caps=256/512/1024 distinct=true used_during=0x15 freed=3 used_after=0x000000 live=16`。自测数 ARM **30/30**（debug/release/英文）、RISC-V **28/28**（debug/release）；负向 6 条全过；0 warning。 |
 | 2026-12-19 | 第十三轮（续 2，内核补全 K7） | **任务通知**：TCB 新增 `notify_value: AtomicU32`（`notify_value/notify_store/notify_or/notify_increment`，饱和加一）；`sched::notify_give(index)`（`vTaskNotifyGive`）、`notify_bits(index, bits)`（`eSetBits`）、`notify_set(index, value)`（`eSetValue`）、`notify_take(clear_on_exit, timeout)`（`ulTaskNotifyTake`）、`notify_wait_bits(clear_mask, wait_mask, timeout)`（`xTaskNotifyWait`，返回清除前的值）、`notify_value(index)`；投递先写值再唤醒、等待方"检查+登记阻塞"同一临界区 → 不丢通知，可挂起；用 `wait_obj == 自身 TCB` 把通知等待者与信号量等待者区分开。门面 `tasks::notify_give/notify_bits/notify_set/notify_take/notify_wait_bits/notify_value/self_notify_value`。新断言 `api.task_notification`（diag `count=3 bits=0xb timed_out_ticks=3 cleared=true … retired=true live_back=true`）→ 自测数 ARM **31/31**（debug/release/英文）、RISC-V **29/29**（debug/release）；负向 6 条全过；0 warning。未做：EventGroup。 |
+| 2026-12-19 | 第十三轮（续 3，内核补全 K8） | **递归互斥锁 + 锁超时**：`src/kernel/sync.rs` 抽出共享内核 `MutexCore`（`levels[MAX_MUTEX_NESTING=8]` 所有者栈 + `depth`/`depth_seen`/`recursive`；`handoff` 把剩余整组层定向移交给等待者），上层 `Mutex`（非递归，重复加锁仍 `fail_fast`，负向 `recursive` 保持通过）与新增 `RecursiveMutex`（递归，超限 `fail_fast(ASSERT_MUTEX_NESTING_DEPTH)`，中英文案已加）；`Mutex::lock_timeout` / `RecursiveMutex::lock_timeout -> Result<(), WaitError>`（被定向移交优先，超时撤回继承提升并清等待位）；`MutexCore::acquire_once_or_block` 保持系统调用门语义。新断言 `api.recursive_mutex_and_lock_timeout`（diag `k8 rec_ok=true to_held=true to_timeout ok=true ticks=3 prio_restored=true released=true rec_timeout ok=true ticks=3 depth_intact=true released=true immediate_ok=true`，ARM 与 RISC-V 相同）→ 自测数 ARM **32/32**（debug/release/英文）、RISC-V **30/30**（debug/release）；负向 6 条全过；0 warning；F407 release 自测固件 `.bss 0x1d310` / `.data 0x2b0` 链接通过（实机未复测）。顺带修复 `api.task_notification` 的偶发不稳定（等待助手就绪改为轮询，不再假设一次 `delay(1)` 必然让它阻塞；连续 8 次 ARM debug 均 32/32）。KI-002 改为"部分修复：超时与递归已落地，死锁检测/天花板仍未做"。 |

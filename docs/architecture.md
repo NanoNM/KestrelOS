@@ -25,7 +25,7 @@ KestrelOS/
 │   ├── bin/arm.rs                Cortex-M4 固件入口（#[entry] → runtime::boot）
 │   ├── bin/riscv.rs              RISC-V RV32 固件入口（自有 _start → runtime::boot）
 │   ├── runtime.rs                启动装配、M2 自检、spawn、start_scheduler、idle_entry
-│   ├── selftest.rs               自测套件（18 个静态任务 + task_create 用例；ARM 31 条 / RISC-V 29 条断言）
+│   ├── selftest.rs               自测套件（18 个静态任务 + task_create 用例；ARM 32 条 / RISC-V 30 条断言）
 │   ├── demo.rs                   常驻演示（优先级 + 异步日志服务 + 节拍通道）
 │   ├── console.rs                256 B 定长缓冲格式化输出；平台后端单选；exit()
 │   ├── text/                     面向人的文本（mod/zh/en），叶子模块，只依赖 core
@@ -61,7 +61,7 @@ bin ─▶ runtime ─▶ platform ─▶ arch ─▶ kernel ─▶ text
 - `kernel` 需要 CPU 帮忙时（请求切换、关/开中断）只调用 `kernel::port` 中注册的**函数指针**，
   不知道实现者是谁（依赖倒置）。
 - `arch` 可以调用 `kernel`（通知 tick、保存上下文后调用 `sched::on_context_saved`）。
-- 同步原语（`kernel::sync`）以 `static` 对象提供；自测套件现在注册 18 个静态任务（含 ARM 专属 `unpriv`/`unpriv_bad`）并用 `tasks::task_create` 再建任务（K5 起可自删除并复用槽位），ARM 31 条 / RISC-V 29 条断言；应用固件（`--app`）走 `src/tasks.rs` 的 FreeRTOS 风格 API，见 `docs/app-writing-guide.md`。
+- 同步原语（`kernel::sync`）以 `static` 对象提供；自测套件现在注册 18 个静态任务（含 ARM 专属 `unpriv`/`unpriv_bad`）并用 `tasks::task_create` 再建任务（K5 起可自删除并复用槽位），ARM 32 条 / RISC-V 30 条断言；应用固件（`--app`）走 `src/tasks.rs` 的 FreeRTOS 风格 API，见 `docs/app-writing-guide.md`。
 - `platform` 负责把端口钩子注册进 `kernel::port`，并提供时钟频率/重装值/控制台后端。
 - `./run.sh --check` 机械扫描 `src/kernel/` 的架构/平台关键字（排除 `//!` 文档行）。
 

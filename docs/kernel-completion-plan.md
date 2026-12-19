@@ -126,9 +126,30 @@
 - ⬜ **未提供**：FreeRTOS 的 `EventGroup`（多任务等待同一组位）；当前用"每任务通知位 + 需要时广播若干 `notify_bits`"即可表达同类场景。
   中断上下文投递：`notify_*` 只做临界区内的原子操作与 `wake`（ISR 安全路径，与 `Semaphore::give` 相同），但自测只在任务上下文验证。
 
-### K8 — 互斥锁增强：递归 + 超时（KI-002 部分）⬜
-- `Mutex::lock_timeout(Timeout)`（超时/被定向移交的仲裁）、可选递归计数（同一持有者重复加锁）。
-- 断言：超时返回 `Timeout` 且不破坏继承链；递归 N 层需 N 次解锁才释放；非持有者解锁仍 fail_fast。
+### K8 — 互斥锁增强：递归 + 超时（KI-002 部分）✅（优先级天花板/死锁检测仍未做）
+
+- **内核**（`src/kernel/sync.rs`）：锁协议抽成共享内核 `MutexCore`（`#[repr(C)]`，两个上层类型的**唯一字段**），
+  两个类型只在递归策略上不同：`Mutex`（非递归，重复加锁仍 `fail_fast`，保留 KI-003 与负向 `recursive`）与
+  新增 `RecursiveMutex`（同一任务可重复加锁，`MAX_MUTEX_NESTING = 8` 层，超限 `fail_fast(ASSERT_MUTEX_NESTING_DEPTH)`）。
+- **所有者栈**：`levels[0..depth]` 逐层记录持有者（`owner` 与 `levels[0]` 保持一致）+ `depth: AtomicU8` + 诊断
+  `depth_seen`（历史最大层数）。为什么不能只记"持有者 + 计数"：被删除的持有者会把**剩余的整组层**定向移交给
+  等待者，移交前的层数必须原样跟着新持有者走，而不是把旧计数绑到新持有者。
+- **超时**：`Mutex::lock_timeout(Timeout)` / `RecursiveMutex::lock_timeout(Timeout)` → `Result<(), WaitError>`。
+  仲裁规则：被唤醒时**先看 owner 是否已是自己**——是则成功返回（移交可能恰好与超时同时发生），否则再判断是否到期；
+  到期返回 `Err(Timeout)` 且不持有锁、不残留等待位，并立刻 `recompute_effective_priorities()` 撤回自己曾给持有者
+  带来的继承提升。`Timeout::Immediate` 等价于非阻塞尝试。
+- `release_mutexes_owned_by`（K5）现在按 `MutexCore` 处理，自然覆盖递归锁的"多层代释放"（剩余层整体转交等待者）。
+- 断言 `api.recursive_mutex_and_lock_timeout`（双 ISA，`check_recursive_and_timeout` 独立栈帧）：递归 3 层
+  `depth()==3`、解 2 次后仍 `depth()==1 && owner()==orch`、第 3 次才归零；非递归锁被 orch 持有时助手
+  `lock_timeout(Ticks(3))` 返回 `Err`、实测 **3 tick**、锁仍由 orch 持有且其有效优先级回到基础值；递归锁持有 2 层时
+  助手超时后 `depth()` 仍为 2（超时方没有破坏持有者层数），两次解锁才释放；`Immediate` 对空闲递归锁立即成功。
+  diag（ARM debug）：`k8 rec_ok=true to_held=true to_timeout ok=true ticks=3 prio_restored=true released=true
+  rec_timeout ok=true ticks=3 depth_intact=true released=true immediate_ok=true`。
+- **顺带修掉一条不稳定断言**（K7 的 `api.task_notification`）：原先"创建助手后只 `delay(1)` 一次就检查它是否已阻塞"，
+  在节拍恰好落在"orch 已阻塞、切换还没执行"的窗口时会读到 `READY`（`on_tick` 先把 orch 唤醒并置就绪，orch 以更高
+  优先级直接恢复，助手还没轮到运行）。改为轮询最多 10 tick 直到它真正 `Blocked + Notification`——同一现象也是
+  T31/T32 类断言写成"一次 `delay(1)` 就够了"的通用陷阱（见 `docs/known-issues.md` KI-031 的时序说明）。
+- ⬜ 仍未做：优先级天花板（KI-013）、死锁检测/多锁原子获取。
 
 ### K9 — FPU 上下文保存/恢复（KI-007；也是飞控路线 M8）⬜
 - 目标切 `thumbv7em-none-eabihf`、`CPACR`、PendSV 惰性/显式保存 FPU 寄存器、初始 `EXC_RETURN` 语义。
@@ -160,6 +181,7 @@
 
 | 日期 | 项 | 结果 / 证据 |
 | --- | --- | --- |
+| 2026-12-19 | K8（递归锁 + 锁超时） | `sync.rs` 锁协议抽成共享 `MutexCore`（`levels[MAX_MUTEX_NESTING]` 所有者栈 + `depth`/`depth_seen`/`recursive`），新增 `RecursiveMutex`（递归加锁，8 层上限，超限 `fail_fast(ASSERT_MUTEX_NESTING_DEPTH)`，中英文案）；`Mutex::lock_timeout`/`RecursiveMutex::lock_timeout`（`Result<(), WaitError>`；被定向移交优先于超时判定；超时撤回继承提升）；`Mutex::depth()`；K5 的代释放按新的 core 处理。新断言 `api.recursive_mutex_and_lock_timeout` → 自测数 ARM **32** / RISC-V **30**。顺带把 K7 的 `api.task_notification` 前置等待改成轮询（修掉偶发 `[失败]`）。实测：见下方"证据"栏。未做：优先级天花板、死锁检测。 |
 | 2026-12-19 | K7（任务通知） | TCB 加 `notify_value: AtomicU32` + `notify_or/notify_increment/notify_store`；`sched::notify_give/notify_bits/notify_set/notify_value/notify_take/notify_wait_bits`（临界区内"检查+登记阻塞"，投递先写值再唤醒，不丢通知）；门面 `tasks::notify_*`。新断言 `api.task_notification` → 自测数 ARM **31** / RISC-V **29**。实测：ARM debug/release 31/31、英文 all checks passed；RISC-V debug/release 29/29；负向 6 条全过；0 warning。未做：EventGroup。 |
 | 2026-12-19 | K4 剩余（多尺寸静态栈池） | `tasks.rs` 栈池改为三类静态阵列：`SMALL_STACK_WORDS=256`×2、`MEDIUM_STACK_WORDS=512`×2、`LARGE_STACK_WORDS=1024`×3（`APP_TASK_POOL=7`，静态 18 KiB，比原 6×4 KiB 少 6 KiB）；`task_create(stack_words)` 按够用最小类分配（`Block::{Small,Medium,Large}` 统一视图 + `prepare_block<W>`），该类满时向上借用更大的类，三类全满才返回 `false`；新增 `pool_block_words`、`reclaim_stack_blocks`（显式惰性回收）。新断言 `api.stack_size_classes`（200→256 / 400→512 / 1024→1024、三类位图 `0x15`、退役后 `freed=3 used_after=0x000000 live=16`）→ 自测数 ARM **30** / RISC-V **28**。实测：ARM debug/release 30/30、英文 all checks passed；RISC-V debug/release 28/28；负向 6 条全过；0 warning。 |
 | 2026-12-19 | K5 | **任务删除 + 槽位/栈池块复用**。内核：`Task.retired`/`mark_retired`/`is_retired`、`Task.external_token`、`TaskTable::replace_at`（就地复用已退役 TCB）；`sched::register` 支持复用安装并在新任务更高优先级时立即抢占、`vacant_slot()`、`live_task_count()`、`exit_current()` 代释放内核互斥锁并标记退役；`sync` 全局锁表（首次获取自动登记，16 槽）+ `release_mutexes_owned_by(owner)`（定向移交/置空闲 + 重算继承）。门面：`tasks::task_delete_self()`、栈池位图 `POOL_USED`/`pool_used_mask()`、`live_task_count()`、`TaskStats.stack_lower/retired`，`task_create` 在一次临界区内"回收→选槽→取栈→注册"。新断言 `api.task_delete_reuse` → 自测数 ARM **29** / RISC-V **27**。实测：ARM debug/release 29/29、英文 all checks passed；RISC-V debug/release 27/27；负向 `recursive/unlock-not-owner/mpu-guard/unpriv/stack-overflow`（+RISC-V mpu-guard/stack-overflow）全过；0 warning；F407 release 自测固件 `.bss 0x1d9c4`、`.data 0xa8`（链接通过，实机未复测）；H743/F407 各构建 0 warning。未做：删除其它任务（KI-032）。 |

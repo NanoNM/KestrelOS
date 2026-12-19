@@ -106,6 +106,8 @@ pub(crate) mod strs {
     /// K3: task stack guard word was overwritten (stack overflow) → fail_fast.
     pub(crate) const ASSERT_STACK_OVERFLOW: &str = "task stack overflow: stack guard word corrupted (detected on context switch, see docs/known-issues.md)";
     /// Mutex protocol assertion.
+    /// K8: recursive mutex nesting depth exceeded MAX_MUTEX_NESTING.
+    pub(crate) const ASSERT_MUTEX_NESTING_DEPTH: &str = "recursive mutex nesting too deep (MAX_MUTEX_NESTING exceeded)";
     pub(crate) const ASSERT_MUTEX_UNLOCK_NOT_OWNER: &str = "only the owning task may unlock this mutex";
 
     // ---- negative tests (./run.sh --neg <case>, see src/negative.rs) ----

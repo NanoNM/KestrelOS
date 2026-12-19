@@ -33,12 +33,12 @@
 //!
 //! # 已知边界
 //!
-//! - 互斥锁非递归：同一任务重复 `lock` 会触发 `debug_assert` 并直接返回（避免自锁死）；
+//! - `Mutex` 非递归：同一任务重复 `lock` 会 `fail_fast`（要递归请用 `RecursiveMutex`，K8）；
 //! - 没有优先级天花板、没有死锁检测、没有多锁原子获取；
 //! - 优先级继承是"等待者 → 持有者"的直接传播，链式（A 等 B 的锁、B 等 C 的锁）由
 //!   重算的不动点迭代覆盖，但没有传递到"持有者又在等队列"的情形（那不是锁依赖）。
 
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 
 use crate::kernel::ipc::{Timeout, WaitError};
 use crate::kernel::port;
@@ -222,20 +222,339 @@ impl Default for Semaphore {
 // 带优先级继承的互斥锁
 // ---------------------------------------------------------------------------
 
-/// 非递归互斥锁，等待期间对持有者做**优先级继承**。
+/// 递归互斥锁的嵌套层数上限（K8）。超过时 `fail_fast`，而不是静默截断。
+///
+/// 8 层足够表达"外层 API 持锁 → 内层回调再取同一把锁"这类真实用法；每个 TCB 只多一个
+/// `[AtomicUsize; 8]` 的所有者栈。
+pub const MAX_MUTEX_NESTING: usize = 8;
+
+/// 互斥锁的共享内核（`Mutex` 与 [`RecursiveMutex`] 都是它的**唯一字段**）。
+///
+/// # 为什么两种锁共用同一个内核
+///
+/// 锁协议、定向移交、优先级继承与"任务被删除时代释放"都只应有一份实现。两种类型只在
+/// **递归策略**上不同：`Mutex` 规定重复加锁是调用方违约（`fail_fast`），`RecursiveMutex`
+/// 允许同一任务按嵌套层数重复加锁、按层数解锁。内核里用一个 `recursive` 标志 + 一个
+/// 所有者栈表达差异，避免两份几乎相同的协议代码各自演化。
+///
+/// # 所有者栈（K8）
+///
+/// `levels[0..depth]` 依次记录每一层的持有者。典型情形所有层都是同一任务（递归加锁）；
+/// 但**被删除的持有者**可以把尚未解锁的层次整体转交给等待者（见 [`MutexCore::handoff`]），
+/// 所以这里的"层"不等于"任务"，必须逐层记录——只记一个"当前持有者 + 计数"在移交时会把
+/// 移交前的深度错误地绑到新持有者身上。
+///
+/// # 原子性
+///
+/// 所有字段只在临界区内读写；对外只暴露原子读（诊断）。多字段一致更新（owner / levels /
+/// depth / 等待位图 / 就绪位图）由**一次** `port::critical` 保证。
+#[repr(C)]
+struct MutexCore {
+    /// 当前（最外层）持有者；`NO_TASK` 表示未持有。与 `levels[0]` 保持一致。
+    owner: AtomicUsize,
+    /// 等待者位图（bit i = 任务 i 正在等这把锁）。
+    waiters: AtomicU32,
+    /// 所有者栈：`levels[i]` 是第 i 层的持有者。
+    levels: [AtomicUsize; MAX_MUTEX_NESTING],
+    /// 当前嵌套层数（0 = 未持有）。
+    depth: AtomicU8,
+    /// 这把锁历史上达到过的最大层数（诊断用：证明递归真的发生过）。
+    depth_seen: AtomicU8,
+    /// 是否允许递归加锁（`Mutex` = false，[`RecursiveMutex`] = true）。
+    recursive: AtomicBool,
+}
+
+// SAFETY: 同 `Semaphore`：字段只在临界区内访问。
+unsafe impl Sync for MutexCore {}
+
+impl MutexCore {
+    /// 构造一个未持有的锁内核（`const fn`）。
+    const fn new(recursive: bool) -> Self {
+        Self {
+            owner: AtomicUsize::new(NO_TASK),
+            waiters: AtomicU32::new(0),
+            levels: [const { AtomicUsize::new(NO_TASK) }; MAX_MUTEX_NESTING],
+            depth: AtomicU8::new(0),
+            depth_seen: AtomicU8::new(0),
+            recursive: AtomicBool::new(recursive),
+        }
+    }
+
+    /// 当前最外层持有者下标（无临界区读；仅诊断/自测断言用）。
+    #[inline]
+    fn owner(&self) -> Option<usize> {
+        let o = self.owner.load(Ordering::Acquire);
+        if o == NO_TASK { None } else { Some(o) }
+    }
+
+    /// 当前嵌套层数（诊断用）。
+    #[inline]
+    fn depth(&self) -> u32 {
+        self.depth.load(Ordering::Acquire) as u32
+    }
+
+    /// 历史最大嵌套层数（诊断用）。
+    #[inline]
+    fn depth_seen(&self) -> u32 {
+        self.depth_seen.load(Ordering::Acquire) as u32
+    }
+
+    /// 是否有等待者（近似值；诊断用）。
+    #[inline]
+    fn has_waiters(&self) -> bool {
+        self.waiters.load(Ordering::Acquire) != 0
+    }
+
+    /// 记录"曾经达到的深度"（只在获取路径上调用）。
+    #[inline]
+    fn note_depth(&self, d: u32) {
+        let d = d as u8;
+        if self.depth_seen.load(Ordering::Relaxed) < d {
+            self.depth_seen.store(d, Ordering::Relaxed);
+        }
+    }
+
+    /// 尝试在临界区内获取一层（不阻塞）。返回 `true` = 已获取。
+    ///
+    /// 三种情况：
+    ///
+    /// | 现场 | 动作 |
+    /// | --- | --- |
+    /// | 未被持有 | 置 `owner`/`levels[0]`/`depth = 1`，登记进全局锁表 |
+    /// | 已被**自己**持有 | 递归锁 → 压一层（`depth+1`）；非递归锁 → `fail_fast` |
+    /// | 被他人持有 | 返回 `false`（调用者决定阻塞或失败） |
+    fn try_acquire_layer(&self, me: usize) -> bool {
+        let depth = self.depth.load(Ordering::Relaxed);
+        if depth == 0 {
+            self.owner.store(me, Ordering::Release);
+            self.levels[0].store(me, Ordering::Release);
+            self.depth.store(1, Ordering::Release);
+            self.note_depth(1);
+            self.register_self();
+            return true;
+        }
+        if self.owner.load(Ordering::Relaxed) == me {
+            // 递归加锁是调用方违约（非递归锁）→ 快速失败，绝不"静默成功"（KI-003 / 负向 `recursive`）。
+            if !self.recursive.load(Ordering::Relaxed) {
+                crate::fail_fast(crate::text::ASSERT_MUTEX_NOT_RECURSIVE);
+            }
+            let d = depth as usize;
+            if d >= MAX_MUTEX_NESTING {
+                crate::fail_fast(crate::text::ASSERT_MUTEX_NESTING_DEPTH);
+            }
+            self.levels[d].store(me, Ordering::Release);
+            self.depth.store((d + 1) as u8, Ordering::Release);
+            self.note_depth((d + 1) as u32);
+            return true;
+        }
+        false
+    }
+
+    /// 登记为等待者并阻塞**一次**（调用者必须已在临界区内，且确认锁被他人持有）。
+    ///
+    /// `remaining == 0` 表示无限等待。登记等待位、记 `wait_owner`、进入阻塞三件事在同一个
+    /// 临界区内完成，因此不存在"刚检查完就被唤醒、却还没登记"的丢唤醒窗口。
+    fn register_waiter_and_block(&self, me: usize, owner: usize, remaining: u32) {
+        self.waiters.fetch_or(1u32 << me, Ordering::AcqRel);
+        if let Some(t) = sched::current_task() {
+            t.set_wait_owner(owner);
+        }
+        sched::block_current(WaitKind::Mutex, remaining, self as *const Self as usize);
+    }
+
+    /// 清掉自己的等待位（幂等；移交路径可能已经清过）。
+    fn clear_own_waiter(&self, me: usize) {
+        port::critical(|| {
+            self.waiters.fetch_and(!(1u32 << me), Ordering::AcqRel);
+        });
+    }
+
+    /// 阻塞获取一层；`timeout` 决定是否限时（K8）。
+    ///
+    /// 返回 `Ok(())` = 已持有（可能是被**定向移交**的，因此不能再走"owner == 自己算递归"
+    /// 的检查）；`Err(WaitError::Timeout)` = 限时等待到期且未拿到。
+    fn acquire(&self, timeout: Timeout) -> Result<(), WaitError> {
+        let deadline = match timeout {
+            Timeout::Immediate => Some(time::ticks()),
+            Timeout::Ticks(n) => Some(time::ticks().wrapping_add(n).max(1)),
+            Timeout::Forever => None,
+        };
+        loop {
+            let mut blocked = false;
+            let fast = port::critical(|| {
+                let me = sched::current_index();
+                if self.try_acquire_layer(me) {
+                    return Some(Ok(()));
+                }
+                if matches!(timeout, Timeout::Immediate) {
+                    return Some(Err(WaitError::Timeout));
+                }
+                let owner = self.owner.load(Ordering::Relaxed);
+                let remaining = match deadline {
+                    None => 0,
+                    Some(d) => {
+                        let now = time::ticks();
+                        let rem = d.wrapping_sub(now);
+                        if rem == 0 || rem > 0x8000_0000 {
+                            return Some(Err(WaitError::Timeout));
+                        }
+                        rem.max(1)
+                    }
+                };
+                self.register_waiter_and_block(me, owner, remaining);
+                blocked = true;
+                None
+            });
+            if let Some(result) = fast {
+                return result;
+            }
+            debug_assert!(blocked);
+            // 被唤醒（或被超时唤醒）：清自己的等待位，再看是否已成为持有者。
+            self.clear_own_waiter(sched::current_index());
+            let me = sched::current_index();
+            if self.owner.load(Ordering::Acquire) == me {
+                return Ok(());
+            }
+            // 定向移交把剩余层数整体给了自己时，owner 已经是自己，上面已返回；
+            // 走到这里说明只是超时/伪唤醒，继续循环（下一轮会重新判断是否到期）。
+            // 超时/伪唤醒且未拿到锁：撤回自己作为等待者曾给持有者带来的优先级提升
+            // （否则低优先级的持有者会一直背着"已经离开的等待者"留下的提升）。
+            sched::recompute_effective_priorities();
+            // 限时等待则回到循环顶部判断是否到期；永久等待则继续等。
+        }
+    }
+
+    /// 供**系统调用门**使用的阻塞入口：尝试取得一层；若被占用则登记为等待者并阻塞当前
+    /// 任务**一次**，随即返回 `true` 表示"本次调用已经登记并阻塞"。
+    ///
+    /// # 为什么不能直接用 [`MutexCore::acquire`]
+    ///
+    /// `acquire` 在 `port::critical` 返回后会循环重试：它依赖"阻塞后调用者马上被切走"。
+    /// 在**任务（线程模式）**里这成立（挂起的重调度会立刻抢占线程）；但系统调用处理器运行在
+    /// **Handler 模式**，挂起的重调度不能抢占该处理器 —— 循环重试会让处理器永远不返回、
+    /// 重调度永远等不到 → 实测整机挂死。因此系统调用路径只做"登记+阻塞一次"就返回。
+    fn acquire_once_or_block(&self) -> bool {
+        let me = sched::current_index();
+        let mut blocked = false;
+        port::critical(|| {
+            if self.try_acquire_layer(me) {
+                return;
+            }
+            let owner = self.owner.load(Ordering::Relaxed);
+            self.register_waiter_and_block(me, owner, 0);
+            blocked = true;
+        });
+        blocked
+    }
+
+    /// 解锁最外层一层（仅持有者可调用）。
+    ///
+    /// `depth` 减一；减到 0 时把锁交出去（[`MutexCore::handoff`]），否则什么都不做
+    /// （递归锁：还有更深的层次由持有者继续持有）。
+    fn release(&self) {
+        let me = sched::current_index();
+        port::critical(|| {
+            if self.owner.load(Ordering::Relaxed) != me {
+                // 非持有者解锁若被忽略，锁会永远保持被占用（静默死锁）。快速失败。
+                crate::fail_fast(crate::text::ASSERT_MUTEX_UNLOCK_NOT_OWNER);
+            }
+            let depth = self.depth.load(Ordering::Relaxed);
+            debug_assert!(depth > 0);
+            if depth > 1 {
+                let d = depth as usize - 1;
+                self.levels[d].store(NO_TASK, Ordering::Release);
+                self.depth.store(d as u8, Ordering::Release);
+                return;
+            }
+            self.handoff();
+        });
+    }
+
+    /// 把锁从当前记录的所有者手里交出去（调用者必须在临界区内）。
+    ///
+    /// - 有等待者 → **定向移交**：先写 `owner` 与 `levels[0..depth]`，再清等待位，再唤醒。
+    ///   顺序保证被唤醒者一定看到"自己已经是 owner"，不会重新阻塞。移交的是**剩余的整个
+    ///   层次栈**（典型 1 层；被删除的持有者可能留下 2 层以上，整体转交 —— 接手者要按同样的
+    ///   层数解锁）。
+    /// - 无等待者 → 清空层次栈与 `owner`。
+    ///
+    /// 最后重算继承优先级：撤回原持有者因等待者获得的提升（链式等待靠不动点迭代）。
+    fn handoff(&self) {
+        let depth = self.depth.load(Ordering::Relaxed);
+        let mask = self.waiters.load(Ordering::Relaxed);
+        if depth > 0
+            && mask != 0
+            && let Some(index) = sched::select_highest_waiter(mask)
+        {
+            self.owner.store(index, Ordering::Release);
+            let mut i = 0;
+            while i < depth as usize {
+                self.levels[i].store(index, Ordering::Release);
+                i += 1;
+            }
+            self.depth.store(depth, Ordering::Release);
+            self.note_depth(depth as u32);
+            self.waiters.fetch_and(!(1u32 << index), Ordering::AcqRel);
+            let _ = sched::wake(index);
+        } else {
+            let mut i = 0;
+            while i < MAX_MUTEX_NESTING {
+                self.levels[i].store(NO_TASK, Ordering::Release);
+                i += 1;
+            }
+            self.owner.store(NO_TASK, Ordering::Release);
+            self.depth.store(0, Ordering::Release);
+        }
+        sched::recompute_effective_priorities();
+    }
+
+    /// 把本锁登记进全局表（K5：任务被删除时内核据此代释放它持有的锁）。
+    ///
+    /// 只在锁**成功获取**的那条路径上调用；幂等（表中已有本地址则直接返回）。表满时不登记；
+    /// 是否登记的可观测性见 [`tracked_mutex_count`]。
+    fn register_self(&self) {
+        let me = self as *const Self as usize;
+        let mut i = 0;
+        while i < TRACKED_MUTEXES {
+            let cur = TRACKED[i].load(Ordering::Acquire);
+            if cur == me {
+                return;
+            }
+            if cur == 0 {
+                let _ = TRACKED[i].compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire);
+                return;
+            }
+            i += 1;
+        }
+    }
+
+    /// 内核代任务 `owner` 释放本锁（K5）：仅当 `owner` 确实持有最外层时移交/置空并返回 `true`。
+    fn release_owned_by(&self, owner: usize) -> bool {
+        port::critical(|| {
+            if self.owner.load(Ordering::Relaxed) != owner {
+                return false;
+            }
+            self.handoff();
+            true
+        })
+    }
+}
+
+/// **非递归**互斥锁，等待期间对持有者做**优先级继承**。
 ///
 /// # 协议（全部在一个临界区内完成）
 ///
-/// `lock`：
+/// `lock` / `lock_timeout` / `try_lock`：
 ///
 /// ```text
-/// owner == NONE        → owner = 当前任务；成功
-/// owner == 当前任务    → 非递归：debug_assert 后成功返回（避免自锁死）
-/// 其他                 → 登记等待位图；set_wait_owner(owner)；block(Mutex)
-///                        （调度器把 owner 的有效优先级提升到 ≥ 本任务）
+/// 未被持有             → owner = 当前任务；depth = 1；成功
+/// 被自己持有           → 非递归锁：调用方违约 → fail_fast（KI-003 / 负向 `recursive`）
+/// 被他人持有           → 登记等待位图；set_wait_owner(owner)；
+///                        block(Mutex, 剩余 tick)   ← 调度器把 owner 的有效优先级提升到 ≥ 本任务
+/// 限时等待到期         → 返回 Err(Timeout)，并清掉自己的等待位
 /// ```
 ///
-/// `unlock`（仅持有者可以调用；非持有者调用是协议错误，被忽略并 debug_assert）：
+/// `unlock`（仅持有者可以调用；非持有者调用是协议错误 → `fail_fast`）：
 ///
 /// ```text
 /// 有等待者 → 选出有效优先级最高者 w；owner = w；清 w 的等待位；
@@ -250,218 +569,165 @@ impl Default for Semaphore {
 /// 另一种表现，而且会随调度抖动随机发生。把 owner 直接写成选中者，配合"被唤醒者
 /// 发现自己已是 owner 就直接返回"，就消除了这个窗口。
 ///
+/// # 超时（K8）
+///
+/// [`Mutex::lock_timeout`] 给等待加上限。**仲裁规则**：被唤醒时先看
+/// "owner 是否已经是我"——是则**成功返回**（移交可能恰好与超时同时发生），否则再判断是否
+/// 到期；到期返回 `Err(Timeout)` 且不持有锁、不残留等待位。因此"超时返回 Err"永远是
+/// 真话：返回时这把锁不在我手里。
+///
 /// # 已知限制
 ///
-/// 非递归；无超时；无优先级天花板；无死锁检测。等待者只按有效优先级排序（同优先级
-/// 取槽位下标小者），不是 FIFO。
+/// 无优先级天花板、无死锁检测；非递归锁重复加锁是违约（要用递归请用 [`RecursiveMutex`]）；
+/// 等待者只按有效优先级排序（同优先级取槽位下标小者），不是 FIFO。
 pub struct Mutex {
-    /// 当前持有者任务下标；`NO_TASK` 表示未持有。
-    owner: AtomicUsize,
-    /// 等待者位图。
-    waiters: AtomicU32,
+    core: MutexCore,
 }
 
-// SAFETY: 同 `Semaphore`：字段只在临界区内访问。
+// SAFETY: 见 `MutexCore`：字段只在临界区内访问。
 unsafe impl Sync for Mutex {}
 
 impl Mutex {
     /// 创建未持有的互斥锁（`const fn`）。
     pub const fn new() -> Self {
-        Self {
-            owner: AtomicUsize::new(NO_TASK),
-            waiters: AtomicU32::new(0),
-        }
+        Self { core: MutexCore::new(false) }
     }
 
     /// 当前持有者下标（无临界区读；仅诊断/自测断言用）。
     #[inline]
     pub fn owner(&self) -> Option<usize> {
-        let o = self.owner.load(Ordering::Acquire);
-        if o == NO_TASK { None } else { Some(o) }
+        self.core.owner()
+    }
+
+    /// 当前嵌套层数（非递归锁恒为 0 或 1）。
+    #[inline]
+    pub fn depth(&self) -> u32 {
+        self.core.depth()
     }
 
     /// 是否有等待者（近似值；诊断用）。
     #[inline]
     pub fn has_waiters(&self) -> bool {
-        self.waiters.load(Ordering::Acquire) != 0
+        self.core.has_waiters()
     }
 
     /// 非阻塞获取。成功返回 `true`；已被他人持有返回 `false`。
-    ///
-    /// 同一任务重复获取会成功返回（非递归语义，见 [`Mutex`] 文档）。
     pub fn try_lock(&self) -> bool {
-        let me = sched::current_index();
-        port::critical(|| {
-            let owner = self.owner.load(Ordering::Relaxed);
-            if owner == NO_TASK {
-                self.owner.store(me, Ordering::Release);
-                self.register_self();
-                return true;
-            }
-            if owner == me {
-                // 递归加锁是调用方违约：release 也快速失败（KI-003），绝不"静默成功"。
-                crate::fail_fast(crate::text::ASSERT_MUTEX_NOT_RECURSIVE);
-            }
-            false
-        })
+        port::critical(|| self.core.try_acquire_layer(sched::current_index()))
     }
 
-    /// 阻塞获取锁，直到成功（或对象被关闭 —— 当前不提供关闭语义）。
-    ///
-    /// 返回时一定是持有者。**不会**超时：互斥锁等待定义为永久等待（见模块文档）。
-    ///
-    /// # 为什么"被唤醒后 owner == 自己"不是递归加锁
-    ///
-    /// 解锁时做的是**定向移交**：等待者还在阻塞时，`owner` 就已经写成它的下标。
-    /// 因此被唤醒的路径上必须**直接认领**（返回），不能再走"看到 owner == 自己就
-    /// 当作重复加锁"的检查 —— 那是早期实现的一个真实 bug：高优先级等待者一被唤醒
-    /// 就触发 `ASSERT_MUTEX_NOT_RECURSIVE` 停机。只有"未经历阻塞、调用时锁已在自己
-    /// 手里"才是真正的递归加锁。
+    /// 阻塞获取锁，直到成功（永久等待）。
     pub fn lock(&self) {
         loop {
-            let mut blocked = false;
-            let done = port::critical(|| {
-                let me = sched::current_index();
-                let owner = self.owner.load(Ordering::Relaxed);
-                if owner == NO_TASK {
-                    self.owner.store(me, Ordering::Release);
-                    self.register_self();
-                    return Some(());
-                }
-                if owner == me {
-                    // 同 try_lock：只有"调用时锁已在自己手里"才走到这里（定向移交的
-                    // 唤醒路径在下面直接认领）。release 下也必须停机而不是假装成功。
-                    crate::fail_fast(crate::text::ASSERT_MUTEX_NOT_RECURSIVE);
-                }
-                // 登记 + 记录持有者 + 阻塞，全部在同一临界区。
-                self.waiters.fetch_or(1u32 << me, Ordering::AcqRel);
-                if let Some(t) = sched::current_task() {
-                    t.set_wait_owner(owner);
-                }
-                sched::block_current(WaitKind::Mutex, 0, self as *const Self as usize);
-                blocked = true;
-                None
-            });
-            if done.is_some() {
-                return;
-            }
-            debug_assert!(blocked);
-            // 被唤醒后：定向移交已把 owner 改成自己。先清自己的等待位（移交路径已清，
-            // 幂等），然后直接认领。没有"伪唤醒"路径会走到这里还不拥有锁。
-            let me = sched::current_index();
-            port::critical(|| {
-                self.waiters.fetch_and(!(1u32 << me), Ordering::AcqRel);
-            });
-            if self.owner.load(Ordering::Acquire) == me {
+            if self.core.acquire(Timeout::Forever).is_ok() {
                 return;
             }
         }
     }
 
-    /// 供**系统调用门**使用的阻塞入口：尝试取得锁；若被占用则登记为等待者并阻塞当前
-    /// 任务**一次**，随即返回 `true`（调用者必须立刻返回 —— 切换将在异常返回时由挂起
-    /// 的重调度完成；被定向移交唤醒后 `owner` 已是当前任务）。
+    /// 限时阻塞获取锁（K8）。到期返回 `Err(WaitError::Timeout)`，返回时**不**持有锁。
     ///
-    /// # 为什么不能直接用 [`Mutex::lock`]
-    ///
-    /// `lock()` 在 `port::critical` 返回后会循环重试：它依赖"阻塞后调用者马上被切走"。
-    /// 在**任务（线程模式）**里这成立（挂起的重调度会立刻抢占线程）；但系统调用处理器运行在
-    /// **Handler 模式**，挂起的重调度不能抢占该处理器 —— `lock()` 会再次看到
-    /// 锁被占用、再次阻塞、再次循环，处理器永远不返回、重调度永远等不到 → 实测整机挂死。
-    /// 因此系统调用路径只做"登记+阻塞一次"就返回，把切换留给异常返回边界。
+    /// `Timeout::Immediate` 等价于 [`Mutex::try_lock`]，失败返回 `Err(Timeout)`。
+    pub fn lock_timeout(&self, timeout: Timeout) -> Result<(), WaitError> {
+        self.core.acquire(timeout)
+    }
+
+    /// 供**系统调用门**使用的阻塞入口（语义见 `MutexCore::acquire_once_or_block`）。
     pub fn lock_once_or_block(&self) -> bool {
-        let me = sched::current_index();
-        let mut blocked = false;
-        port::critical(|| {
-            let owner = self.owner.load(Ordering::Relaxed);
-            if owner == NO_TASK {
-                self.owner.store(me, Ordering::Release);
-                self.register_self();
-                return;
-            }
-            if owner == me {
-                crate::fail_fast(crate::text::ASSERT_MUTEX_NOT_RECURSIVE);
-            }
-            // 与 lock() 相同的原子登记协议：登记等待位 + 记 wait_owner + 阻塞 在同一临界区。
-            self.waiters.fetch_or(1u32 << me, Ordering::AcqRel);
-            if let Some(t) = sched::current_task() {
-                t.set_wait_owner(owner);
-            }
-            sched::block_current(WaitKind::Mutex, 0, self as *const Self as usize);
-            blocked = true;
-        });
-        blocked
+        self.core.acquire_once_or_block()
     }
 
-    /// 释放锁。只有持有者应当调用；非持有者调用会被忽略（debug 构建下有断言）。
+    /// 释放锁。只有持有者应当调用；非持有者调用会 `fail_fast`。
     pub fn unlock(&self) {
-        let me = sched::current_index();
-        port::critical(|| {
-            let owner = self.owner.load(Ordering::Relaxed);
-            if owner != me {
-                // 非持有者解锁若被忽略，锁会永远保持被占用（静默死锁）。快速失败。
-                crate::fail_fast(crate::text::ASSERT_MUTEX_UNLOCK_NOT_OWNER);
-            }
-            self.handoff();
-        });
-    }
-
-    /// 把锁从当前记录的所有者手里交出去：有等待者则**定向移交**给有效优先级最高者
-    /// （先写 `owner`、再清等待位、再唤醒，顺序保证被唤醒者一定看到"自己已是 owner"），
-    /// 否则置为空闲；最后重算继承优先级（撤回原持有者的提升，链式等待靠不动点迭代）。
-    ///
-    /// 调用者必须已确认锁确实由某个任务持有，并处于临界区内。
-    fn handoff(&self) {
-        let mask = self.waiters.load(Ordering::Relaxed);
-        if mask != 0
-            && let Some(index) = sched::select_highest_waiter(mask)
-        {
-            self.owner.store(index, Ordering::Release);
-            self.waiters.fetch_and(!(1u32 << index), Ordering::AcqRel);
-            let _ = sched::wake(index);
-        } else {
-            self.owner.store(NO_TASK, Ordering::Release);
-        }
-        sched::recompute_effective_priorities();
-    }
-
-    /// 把本锁登记进全局表（K5：任务被删除时内核据此代释放它持有的锁）。
-    ///
-    /// 只在锁**成功获取**的那条路径上调用；幂等（表中已有本地址则直接返回）。表满时
-    /// 不登记 —— 该锁在持有者被删除时不会被代释放（当前内核与自测里的静态互斥锁数量
-    /// 远小于 [`TRACKED_MUTEXES`]，并把是否登记的可观测性留给诊断函数
-    /// [`tracked_mutex_count`]）。
-    fn register_self(&self) {
-        let me = self as *const Self as usize;
-        let mut i = 0;
-        while i < TRACKED_MUTEXES {
-            let cur = TRACKED[i].load(Ordering::Acquire);
-            if cur == me {
-                return;
-            }
-            if cur == 0 {
-                // 获取路径都在临界区内，单核下 CAS 不会失败；仍用 CAS 保持形式上的幂等。
-                let _ = TRACKED[i].compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire);
-                return;
-            }
-            i += 1;
-        }
-    }
-
-    /// 内核代任务 `owner` 释放本锁（K5）：仅当 `owner` 确实持有本锁时按正常解锁协议
-    /// 移交/置空并返回 `true`；否则不动它并返回 `false`。
-    fn release_owned_by(&self, owner: usize) -> bool {
-        port::critical(|| {
-            if self.owner.load(Ordering::Relaxed) != owner {
-                return false;
-            }
-            self.handoff();
-            true
-        })
+        self.core.release();
     }
 }
 
 impl Default for Mutex {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// **递归**互斥锁（K8，`xSemaphoreCreateRecursiveMutex` 的对应物）：同一任务可以多次加锁，
+/// 必须按同样的层数解锁；最后一次解锁才把锁移交/释放。
+///
+/// 除递归策略外与 [`Mutex`] 完全同构：同样的优先级继承、定向移交、超时语义，以及
+/// "任务被删除时由内核代释放"（剩余层次整体转交给等待者）。
+///
+/// 嵌套上限 [`MAX_MUTEX_NESTING`]（8 层），超过即 `fail_fast`（而不是静默丢弃加锁）。
+///
+/// ```ignore
+/// static REC: RecursiveMutex = RecursiveMutex::new();
+///
+/// REC.lock();        // 第 1 层
+/// REC.lock();        // 第 2 层（同一任务）
+/// REC.unlock();      // 还持有 1 层
+/// REC.unlock();      // 真正释放（有等待者则定向移交给它）
+/// ```
+pub struct RecursiveMutex {
+    core: MutexCore,
+}
+
+// SAFETY: 同 `Mutex`。
+unsafe impl Sync for RecursiveMutex {}
+
+impl RecursiveMutex {
+    /// 创建未持有的递归互斥锁（`const fn`）。
+    pub const fn new() -> Self {
+        Self { core: MutexCore::new(true) }
+    }
+
+    /// 当前最外层持有者下标（诊断用）。
+    #[inline]
+    pub fn owner(&self) -> Option<usize> {
+        self.core.owner()
+    }
+
+    /// 当前嵌套层数（0 = 未持有）。
+    #[inline]
+    pub fn depth(&self) -> u32 {
+        self.core.depth()
+    }
+
+    /// 历史最大嵌套层数（诊断用：证明递归真的发生过）。
+    #[inline]
+    pub fn depth_seen(&self) -> u32 {
+        self.core.depth_seen()
+    }
+
+    /// 是否有等待者（诊断用）。
+    #[inline]
+    pub fn has_waiters(&self) -> bool {
+        self.core.has_waiters()
+    }
+
+    /// 非阻塞获取一层。成功返回 `true`（含"已由自己持有、再压一层"）。
+    pub fn try_lock(&self) -> bool {
+        port::critical(|| self.core.try_acquire_layer(sched::current_index()))
+    }
+
+    /// 阻塞获取一层（永久等待）。
+    pub fn lock(&self) {
+        loop {
+            if self.core.acquire(Timeout::Forever).is_ok() {
+                return;
+            }
+        }
+    }
+
+    /// 限时阻塞获取一层（K8）。
+    pub fn lock_timeout(&self, timeout: Timeout) -> Result<(), WaitError> {
+        self.core.acquire(timeout)
+    }
+
+    /// 解锁一层；最后一层真正释放。
+    pub fn unlock(&self) {
+        self.core.release();
+    }
+}
+
+impl Default for RecursiveMutex {
     fn default() -> Self {
         Self::new()
     }
@@ -474,7 +740,7 @@ impl Default for Mutex {
 /// 能参与"任务删除时自动释放"的内核互斥锁上限（静态表、无堆）。
 pub const TRACKED_MUTEXES: usize = 16;
 
-/// 已登记互斥锁的地址表（0 = 空位）。只有 [`Mutex::register_self`] 写入。
+/// 已登记锁内核的地址表（0 = 空位）。只有 [`MutexCore::register_self`] 写入。
 static TRACKED: [AtomicUsize; TRACKED_MUTEXES] = [const { AtomicUsize::new(0) }; TRACKED_MUTEXES];
 
 /// 已登记进全局表的互斥锁个数（诊断/自测用）。
@@ -505,9 +771,9 @@ pub fn release_mutexes_owned_by(owner: usize) -> u32 {
     while i < TRACKED_MUTEXES {
         let ptr = TRACKED[i].load(Ordering::Acquire);
         if ptr != 0 {
-            // SAFETY: 表中地址只由 `Mutex::register_self` 从 `&self` 取得，而参与登记的
-            // 互斥锁都是 `static`（活到程序结束），所以该地址始终指向一个有效的 `Mutex`。
-            let m = unsafe { &*(ptr as *const Mutex) };
+            // SAFETY: 表中地址只由 `MutexCore::register_self` 从 `&self` 取得，而参与登记的
+            // 锁都是 `static`（活到程序结束），所以该地址始终指向一个有效的 `MutexCore`。
+            let m = unsafe { &*(ptr as *const MutexCore) };
             if m.release_owned_by(owner) {
                 released += 1;
             }

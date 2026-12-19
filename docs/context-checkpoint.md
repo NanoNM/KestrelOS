@@ -6,6 +6,20 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
+### 第十三轮（续 3，最新，2026-12-19）—— 内核补全 K8：递归互斥锁 + 锁超时（自测 ARM 32 / RISC-V 30）
+
+- `src/kernel/sync.rs`：锁协议抽成 `#[repr(C)] struct MutexCore { owner, waiters, levels: [AtomicUsize; MAX_MUTEX_NESTING=8], depth: AtomicU8, depth_seen: AtomicU8, recursive: AtomicBool }`；
+  `pub struct Mutex { core: MutexCore }`（非递归）与 `pub struct RecursiveMutex { core: MutexCore }`（递归），二者 `Sync`/`Default`。
+  核心方法：`try_acquire_layer(me)`（depth==0 置 owner/levels[0]/depth=1 并 `register_self`；owner==me 时递归锁压一层、非递归锁 `fail_fast(ASSERT_MUTEX_NOT_RECURSIVE)`；超 `MAX_MUTEX_NESTING` → `fail_fast(ASSERT_MUTEX_NESTING_DEPTH)`）；`acquire(timeout) -> Result<(), WaitError>`；
+  `acquire_once_or_block`；`release()`（depth>1 仅减一层，否则 `handoff()`）；`handoff()`（把剩余整组 `levels[0..depth]` 转给有效优先级最高等待者并唤醒，或清空；随后 `recompute_effective_priorities`）。
+  新方法：`Mutex::lock_timeout`、`RecursiveMutex::{new,owner,depth,depth_seen,has_waiters,try_lock,lock,lock_timeout,unlock}`、`Mutex::depth`。`TRACKED` 现在存 `*const MutexCore`，K5 代释放自然覆盖递归锁。
+- 文案：`text::ASSERT_MUTEX_NESTING_DEPTH`（zh/en）。
+- 断言 `api.recursive_mutex_and_lock_timeout`（`check_recursive_and_timeout`；静态 `REC_LOCK: RecursiveMutex`、`TO_LOCK: Mutex`、`k8_helper_entry`）：diag（ARM 与 RISC-V 相同）
+  `k8 rec_ok=true to_held=true to_timeout ok=true ticks=3 prio_restored=true released=true rec_timeout ok=true ticks=3 depth_intact=true released=true immediate_ok=true`。
+- 顺带：`api.task_notification` 曾偶发 `[失败]`（`armed=false`，state=READY）——原因：orch `delay(1)` 后若节拍恰好先到，`on_tick` 把 orch 自己唤醒并置就绪，PendSV 执行时 orch(7) 直接压过尚未运行过的助手(4)。改为轮询最多 10 tick 直到助手 `Blocked+Notification`；连跑 8 次均 32/32。
+- 实测：ARM debug/release **32/32**、英文 all checks passed；RISC-V debug/release **30/30**；负向 6 条全过；0 warning；F407 release 自测固件 `.bss 0x1d310` / `.data 0x2b0` 链接通过（实机未复测）。
+- 剩余：K6 软件定时器、K9 FPU（KI-007）、K10 tickless、K11 剩余（每任务 CPU 时间）、K12 按任务 MPU；KI-002 仍 OPEN（死锁检测/优先级天花板）。
+
 ### 第十三轮（续 2，最新，2026-12-19）—— 内核补全 K7：任务通知（自测 ARM 31 / RISC-V 29）
 
 - `src/kernel/task.rs`：`Task.notify_value: AtomicU32` + `notify_value()/notify_store()/notify_or()/notify_increment()`（CAS 饱和加一）。

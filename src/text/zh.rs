@@ -138,6 +138,8 @@ pub(crate) mod strs {
     /// K3：切换时发现任务栈底哨兵被破坏（栈溢出）→ fail_fast。
     pub(crate) const ASSERT_STACK_OVERFLOW: &str = "任务栈溢出：任务栈底哨兵被破坏（在上下文切换时检测到，见 docs/known-issues.md）";
     /// Mutex protocol assertion.
+    /// K8：递归互斥锁的嵌套层数超过 MAX_MUTEX_NESTING。
+    pub(crate) const ASSERT_MUTEX_NESTING_DEPTH: &str = "递归互斥锁嵌套层数超过上限（MAX_MUTEX_NESTING）";
     pub(crate) const ASSERT_MUTEX_UNLOCK_NOT_OWNER: &str = "只有互斥锁的持有者才能解锁";
 
     // ---- 负向测试（./run.sh --neg <case>，见 src/negative.rs）----
