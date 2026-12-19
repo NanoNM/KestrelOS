@@ -106,9 +106,25 @@
 - `Timer::new(period, oneshot/reload)`、`start/stop/reset`；守护任务由 tick 驱动到期唤醒；回调在守护任务上下文执行。
 - 断言：单次/周期到期时间准确（±1 tick）、停止后不再触发、回调中不能用阻塞 API 的约定写入文档。
 
-### K7 — 任务通知 / 事件组（轻量同步）⬜
-- `tasks::notify(task_idx)` / `tasks::wait_notification(timeout)`（计数或位掩码语义），或 `EventGroup`（位等待/设置/清除）。
-- 断言：ISR 投递的 tick 事件类场景能从阻塞中唤醒；超时语义正确；不使用动态内存。
+### K7 — 任务通知 / 事件组（轻量同步）✅（任务通知；EventGroup 未提供，见下）
+
+- **内核**（`src/kernel/task.rs` + `src/kernel/sched.rs`）：TCB 新增 `notify_value: AtomicU32`（任务自带的 32 位通知字，
+  不需要先创建同步对象）与 `notify_value()/notify_store()/notify_or()/notify_increment()`（饱和加一）。
+  `sched` 新增四个原语：`notify_give(index)`（`vTaskNotifyGive`，计数 +1）、`notify_bits(index, bits)`（`xTaskNotify(eSetBits)`，按位或）、
+  `notify_set(index, value)`（`eSetValue`）、`notify_value(index)`（诊断读）；等待方 `notify_take(clear_on_exit, timeout) -> Result<u32, WaitError>`
+  （`ulTaskNotifyTake`：清空取走整个计数 / 取走 1）与 `notify_wait_bits(clear_mask, wait_mask, timeout) -> Result<u32, WaitError>`
+  （`xTaskNotifyWait`：返回**清除前**的值并按 `clear_mask` 清位；超时不清任何位）。全部返回 `false`/`Err(Timeout)` 处理非法或已退役下标。
+- **不丢通知**：投递方先写值再唤醒（同一临界区）；等待方"检查条件 `value & wait_mask != 0` + 登记阻塞"也在同一个临界区里完成。
+  通知可以**挂起**（先投递、后等待也能收到）。等待原因复用 `WaitKind::Notification`，并用 `wait_obj == 自己的 TCB 地址` 与计数信号量的等待者区分
+  （信号量登记的是信号量对象地址），所以投递只会唤醒真正等通知的任务。
+- **门面**（`src/tasks.rs`）：`notify_give / notify_bits / notify_set / notify_take / notify_wait_bits / notify_value / self_notify_value`。
+- 断言 `api.task_notification`（双 ISA，`check_notifications` 独立栈帧）：助手任务先阻塞在 `notify_take(true, Forever)`；orch 连投 3 次 `notify_give`
+  （其间不让出，助手看不到中间态）→ 助手一次拿到 **3**；再连投 `notify_bits` 0b0001/0b0010/0b1000 → 助手等 0b1010，醒来看到清除前的 **0b1011**；
+  随后 `notify_take(false, Ticks(3))` 超时且实测 **3 tick**；`Immediate` 位等待立即失败（位已清）；非法下标返回 `false`/`None`；助手 `task_delete_self()` 后
+  `retired=true`、`live_task_count()` 回到基线。diag（ARM debug）：
+  `notification created=true armed=true count=3 bits=0xb timed_out_ticks=3 cleared=true done=true invalid_ok=true retired=true live_back=true`。
+- ⬜ **未提供**：FreeRTOS 的 `EventGroup`（多任务等待同一组位）；当前用"每任务通知位 + 需要时广播若干 `notify_bits`"即可表达同类场景。
+  中断上下文投递：`notify_*` 只做临界区内的原子操作与 `wake`（ISR 安全路径，与 `Semaphore::give` 相同），但自测只在任务上下文验证。
 
 ### K8 — 互斥锁增强：递归 + 超时（KI-002 部分）⬜
 - `Mutex::lock_timeout(Timeout)`（超时/被定向移交的仲裁）、可选递归计数（同一持有者重复加锁）。
@@ -144,6 +160,7 @@
 
 | 日期 | 项 | 结果 / 证据 |
 | --- | --- | --- |
+| 2026-12-19 | K7（任务通知） | TCB 加 `notify_value: AtomicU32` + `notify_or/notify_increment/notify_store`；`sched::notify_give/notify_bits/notify_set/notify_value/notify_take/notify_wait_bits`（临界区内"检查+登记阻塞"，投递先写值再唤醒，不丢通知）；门面 `tasks::notify_*`。新断言 `api.task_notification` → 自测数 ARM **31** / RISC-V **29**。实测：ARM debug/release 31/31、英文 all checks passed；RISC-V debug/release 29/29；负向 6 条全过；0 warning。未做：EventGroup。 |
 | 2026-12-19 | K4 剩余（多尺寸静态栈池） | `tasks.rs` 栈池改为三类静态阵列：`SMALL_STACK_WORDS=256`×2、`MEDIUM_STACK_WORDS=512`×2、`LARGE_STACK_WORDS=1024`×3（`APP_TASK_POOL=7`，静态 18 KiB，比原 6×4 KiB 少 6 KiB）；`task_create(stack_words)` 按够用最小类分配（`Block::{Small,Medium,Large}` 统一视图 + `prepare_block<W>`），该类满时向上借用更大的类，三类全满才返回 `false`；新增 `pool_block_words`、`reclaim_stack_blocks`（显式惰性回收）。新断言 `api.stack_size_classes`（200→256 / 400→512 / 1024→1024、三类位图 `0x15`、退役后 `freed=3 used_after=0x000000 live=16`）→ 自测数 ARM **30** / RISC-V **28**。实测：ARM debug/release 30/30、英文 all checks passed；RISC-V debug/release 28/28；负向 6 条全过；0 warning。 |
 | 2026-12-19 | K5 | **任务删除 + 槽位/栈池块复用**。内核：`Task.retired`/`mark_retired`/`is_retired`、`Task.external_token`、`TaskTable::replace_at`（就地复用已退役 TCB）；`sched::register` 支持复用安装并在新任务更高优先级时立即抢占、`vacant_slot()`、`live_task_count()`、`exit_current()` 代释放内核互斥锁并标记退役；`sync` 全局锁表（首次获取自动登记，16 槽）+ `release_mutexes_owned_by(owner)`（定向移交/置空闲 + 重算继承）。门面：`tasks::task_delete_self()`、栈池位图 `POOL_USED`/`pool_used_mask()`、`live_task_count()`、`TaskStats.stack_lower/retired`，`task_create` 在一次临界区内"回收→选槽→取栈→注册"。新断言 `api.task_delete_reuse` → 自测数 ARM **29** / RISC-V **27**。实测：ARM debug/release 29/29、英文 all checks passed；RISC-V debug/release 27/27；负向 `recursive/unlock-not-owner/mpu-guard/unpriv/stack-overflow`（+RISC-V mpu-guard/stack-overflow）全过；0 warning；F407 release 自测固件 `.bss 0x1d9c4`、`.data 0xa8`（链接通过，实机未复测）；H743/F407 各构建 0 warning。未做：删除其它任务（KI-032）。 |
 | 2026-12-19 | 计划建立 | 定义 K1–K12 与"100%"判据。 |

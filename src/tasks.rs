@@ -35,6 +35,8 @@
 //! | `taskYIELD()` | `task_yield()` | 同优先级轮转 |
 //! | `xTaskGetTickCount()` | `ticks()` | 自启动起累计节拍 |
 //! | `vTaskStartScheduler()` | `start_scheduler()` | 永不返回 |
+//! | `vTaskNotifyGive(h)` / `ulTaskNotifyTake()` | `notify_give(idx)` / `notify_take(clear,timeout)` | 直接投递到一个任务的通知计数（K7） |
+//! | `xTaskNotify(h,v,eSetBits)` / `xTaskNotifyWait()` | `notify_bits(idx, bits)` / `notify_wait_bits(clear,wait,timeout)` | 位掩码语义的任务通知（K7） |
 //! | `vTaskDelete(NULL)` | `task_delete_self()` | 删除自己，永不返回；栈块与槽位被回收 |
 //! | `vTaskDelete(handle)` | （未提供） | 目前只支持任务删除**自己**；删除其它任务需先解决其等待对象里残留的等待位，属后续工作 |
 //! | 空闲任务 | 内核自动有一个 idle 任务 | 与 demo/selftest 一致 |
@@ -54,11 +56,12 @@
 //! - **任务函数运行在特权线程模式**（与 demo/selftest 一样）；非特权任务目前仍只能按
 //!   `selftest.rs` 里 `unpriv_entry` 的方式手工建模（见 `docs/known-issues.md` KI-001）。
 //! - 没有与 FreeRTOS API 字节级同名同签名的 C 头文件/兼容层；这是 Rust 风格的等价门面。
-//! - 所有对象都是静态的、单核的；不含 FreeRTOS 的软件定时器、任务通知、事件组等。
+//! - 所有对象都是静态的、单核的；软件定时器与事件组尚未提供（任务通知已提供，见 K7）。
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::arch::TaskStack;
+use crate::kernel::ipc::{Timeout, WaitError};
 use crate::kernel::port;
 use crate::kernel::sched;
 use crate::kernel::task::Task;
@@ -540,6 +543,56 @@ pub fn task_find(name: &str) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+// ---------------------------------------------------------------------------
+// K7：任务通知 / 轻量事件（`xTaskNotifyGive` / `xTaskNotifyWait` 对应物）
+// ---------------------------------------------------------------------------
+
+/// 给任务 `index` 的通知计数加一（`vTaskNotifyGive` 的对应物，K7）。
+///
+/// 通知是**直接投递到一个任务**的 32 位字，不需要先创建信号量对象：适合"中断/高优先级
+/// 任务叫我干活"这类一对一场景。若对方正阻塞在 [`notify_take`] 上，会被唤醒并按优先级
+/// 规则决定是否立即抢占当前任务。返回 `false` 表示下标非法或该任务已退出。
+#[inline]
+pub fn notify_give(index: usize) -> bool {
+    sched::notify_give(index)
+}
+
+/// 给任务 `index` 的通知值按位或 `bits`（`xTaskNotify(eSetBits)` 的对应物，K7）。返回 `bool` 同上。
+#[inline]
+pub fn notify_bits(index: usize, bits: u32) -> bool {
+    sched::notify_bits(index, bits)
+}
+
+/// 把任务 `index` 的通知值直接写成 `value`（`xTaskNotify(eSetValue)` 的对应物，K7）。
+#[inline]
+pub fn notify_set(index: usize, value: u32) -> bool {
+    sched::notify_set(index, value)
+}
+
+/// 计数型等待（`ulTaskNotifyTake` 的对应物，K7）。语义见 [`kernel::sched::notify_take`]。
+#[inline]
+pub fn notify_take(clear_on_exit: bool, timeout: Timeout) -> Result<u32, WaitError> {
+    sched::notify_take(clear_on_exit, timeout)
+}
+
+/// 位掩码等待（`xTaskNotifyWait` 的对应物，K7）。语义见 [`kernel::sched::notify_wait_bits`]。
+#[inline]
+pub fn notify_wait_bits(clear_mask: u32, wait_mask: u32, timeout: Timeout) -> Result<u32, WaitError> {
+    sched::notify_wait_bits(clear_mask, wait_mask, timeout)
+}
+
+/// 读任务 `index` 当前的通知值（诊断用；不消费）。`None` = 下标非法或已退出。
+#[inline]
+pub fn notify_value(index: usize) -> Option<u32> {
+    sched::notify_value(index)
+}
+
+/// 当前任务的通知值（诊断用；不消费）。
+#[inline]
+pub fn self_notify_value() -> u32 {
+    sched::current_task().map(|t| t.notify_value()).unwrap_or(0)
 }
 
 /// 内核自动补的 idle 任务栈（与 demo/selftest 的 idle 任务一致：优先级 0）。

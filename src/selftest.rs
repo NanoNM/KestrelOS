@@ -82,6 +82,8 @@
 //!     它持有的互斥锁、TCB 退役；下一次 `task_create` 复用同一槽位与同一块栈且不泄漏。
 //! 30. `api.stack_size_classes`：多尺寸静态栈池（K4）——200/400/1024 字请求分别拿到 256/512/1024 字栈并真能运行，
 //!     退役后 `reclaim_stack_blocks()` 归还全部栈块（小/中/大三类都归零）。
+//! 31. `api.task_notification`：任务通知（K7）——计数型连投 3 次一次拿到 3；位掩码等 0b1010 看到清除前 0b1011；
+//!     `Ticks(3)` 超时实测 3..=4 tick；清除后再等立即失败；助手自删除并归还栈块。
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -340,6 +342,48 @@ extern "C" fn probe_entry(param: *mut u8) -> ! {
     while !PROBE_STOP.load(Ordering::Acquire) {
         sched::delay(2);
     }
+    crate::tasks::task_delete_self()
+}
+
+// ---- K7 任务通知用例（T31）资源 ----
+/// 计数型等待的返回值（0 = 未完成/出错）。
+static NOTIFY_COUNT: AtomicU32 = AtomicU32::new(0);
+/// 位掩码等待返回的原始通知值（清除前）。
+static NOTIFY_BITS: AtomicU32 = AtomicU32::new(0);
+/// 超时等待实测经过的 tick 数（0 = 未超时，即出错）。
+static NOTIFY_TIMEOUT: AtomicU32 = AtomicU32::new(0);
+/// 清除后第二次位等待是否立即失败（1 = 位确实被清了）。
+static NOTIFY_CLEARED: AtomicU32 = AtomicU32::new(0);
+/// 助手是否跑完全部阶段。
+static NOTIFY_DONE: AtomicU32 = AtomicU32::new(0);
+
+/// T31 的通知助手：依次做 计数型等待 → 位掩码等待 → 超时等待 → 清除校验，然后自删除。
+extern "C" fn notify_helper_entry(_param: *mut u8) -> ! {
+    // 阶段 1：计数型等待（清空语义）；orch 会连投 3 次 → 期望拿到 3。
+    let n = crate::tasks::notify_take(true, Timeout::Forever);
+    NOTIFY_COUNT.store(match n {
+        Ok(v) => v,
+        Err(_) => 0,
+    }, Ordering::Release);
+    // 阶段 2：位掩码等待（只等 bit1|bit3，成功后清掉全部位）；orch 投 0b1011 → 期望看到 0b1011。
+    let bits = crate::tasks::notify_wait_bits(0xFFFF_FFFF, 0b1010, Timeout::Forever);
+    NOTIFY_BITS.store(match bits {
+        Ok(v) => v,
+        Err(_) => 0,
+    }, Ordering::Release);
+    // 阶段 3：没有任何通知，等待 Ticks(3) 必须超时；记下实际经过的 tick 数。
+    let t0 = time::ticks();
+    let r = crate::tasks::notify_take(false, Timeout::Ticks(3));
+    let dt = time::ticks().wrapping_sub(t0);
+    NOTIFY_TIMEOUT.store(match r {
+        Ok(_) => 0,
+        Err(WaitError::Timeout) => dt.max(1),
+        Err(_) => 99,
+    }, Ordering::Release);
+    // 阶段 4：位已被阶段 2 清除 → Immediate 位等待必须立即失败。
+    let again = crate::tasks::notify_wait_bits(0, 0b1010, Timeout::Immediate);
+    NOTIFY_CLEARED.store(if again.is_err() { 1 } else { 0 }, Ordering::Release);
+    NOTIFY_DONE.store(1, Ordering::Release);
     crate::tasks::task_delete_self()
 }
 
@@ -1131,6 +1175,120 @@ fn check_stack_classes(tally: &mut Tally) {
     );
 }
 
+/// T31 的实现（独立栈帧）：任务通知（K7，计数型 + 位掩码型）。
+///
+/// 场景（双 ISA 架构无关）：
+///
+/// 1. 创建助手（优先级 4）→ 它阻塞在 `notify_take(true, Forever)` 上；
+/// 2. orch（优先级 7）连投 3 次 `notify_give`（其间不阻塞，助手不会抢占）→ 助手一次拿到 3；
+/// 3. orch 连投 `notify_bits` 0b0001 / 0b0010 / 0b1000 → 助手等 0b1010，醒来看到清除前的 0b1011；
+/// 4. 助手等 `Ticks(3)` 必须超时且耗时 3..=4 tick；随后 Immediate 位等待立即失败（位已清）；
+/// 5. 助手自删除归还槽位/栈块；`notify_*(usize::MAX, ..)` 返回 `false`。
+fn check_notifications(tally: &mut Tally) {
+    NOTIFY_COUNT.store(0, Ordering::Release);
+    NOTIFY_BITS.store(0, Ordering::Release);
+    NOTIFY_TIMEOUT.store(0, Ordering::Release);
+    NOTIFY_CLEARED.store(0, Ordering::Release);
+    NOTIFY_DONE.store(0, Ordering::Release);
+    let live0 = crate::tasks::live_task_count();
+
+    let created = crate::tasks::task_create(
+        notify_helper_entry,
+        "notify_helper",
+        1024,
+        core::ptr::null_mut(),
+        4,
+    );
+    let idx = crate::tasks::task_find("notify_helper").unwrap_or(usize::MAX);
+    // 让助手先跑到并阻塞在通知等待上。
+    sched::delay(1);
+    let armed = sched::task_at(idx)
+        .map(|t| t.state() == Some(TaskState::Blocked) && t.wait_kind() == Some(WaitKind::Notification))
+        .unwrap_or(false);
+
+    // 阶段 1：连投 3 次（同一临界区语义：orch 不让出，助手看不到中间态）。
+    let g1 = crate::tasks::notify_give(idx);
+    let g2 = crate::tasks::notify_give(idx);
+    let g3 = crate::tasks::notify_give(idx);
+    let mut count = 0u32;
+    for _ in 0..20 {
+        count = NOTIFY_COUNT.load(Ordering::Acquire);
+        if count != 0 {
+            break;
+        }
+        sched::delay(1);
+    }
+    let count_ok = g1 && g2 && g3 && count == 3;
+
+    // 阶段 2：位掩码。等助手回到阻塞再投。
+    for _ in 0..20 {
+        let waiting = sched::task_at(idx)
+            .map(|t| t.state() == Some(TaskState::Blocked))
+            .unwrap_or(false);
+        if waiting && NOTIFY_COUNT.load(Ordering::Acquire) == 3 {
+            break;
+        }
+        sched::delay(1);
+    }
+    let b1 = crate::tasks::notify_bits(idx, 0b0001);
+    let b2 = crate::tasks::notify_bits(idx, 0b0010);
+    let b3 = crate::tasks::notify_bits(idx, 0b1000);
+    let mut bits = 0u32;
+    for _ in 0..20 {
+        bits = NOTIFY_BITS.load(Ordering::Acquire);
+        if bits != 0 {
+            break;
+        }
+        sched::delay(1);
+    }
+    let bits_ok = b1 && b2 && b3 && bits == 0b1011;
+
+    // 阶段 3/4：超时与清除校验。
+    let mut done = false;
+    for _ in 0..40 {
+        if NOTIFY_DONE.load(Ordering::Acquire) == 1 {
+            done = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    let timed_out = NOTIFY_TIMEOUT.load(Ordering::Acquire);
+    let cleared = NOTIFY_CLEARED.load(Ordering::Acquire) == 1;
+    let timeout_ok = (3..=4).contains(&timed_out) && cleared;
+    let invalid = !crate::tasks::notify_give(usize::MAX)
+        && !crate::tasks::notify_bits(usize::MAX, 1)
+        && !crate::tasks::notify_set(usize::MAX, 1)
+        && crate::tasks::notify_value(usize::MAX).is_none();
+    // 助手自删除后应已退役并归还栈块。
+    let mut retired = false;
+    let mut live_back = false;
+    for _ in 0..20 {
+        retired = crate::tasks::task_stats(idx).map(|st| st.retired).unwrap_or(true);
+        live_back = crate::tasks::live_task_count() == live0;
+        if retired && live_back {
+            break;
+        }
+        sched::delay(1);
+    }
+    crate::kprintln!(
+        "  [diag] notification created={} armed={} count={} bits={:#x} timed_out_ticks={} cleared={} done={} invalid_ok={} retired={} live_back={}",
+        created,
+        armed,
+        count,
+        bits,
+        timed_out,
+        cleared,
+        done,
+        invalid,
+        retired,
+        live_back
+    );
+    tally.check(
+        "api.task_notification",
+        created && armed && count_ok && bits_ok && timeout_ok && done && invalid && retired && live_back,
+    );
+}
+
 /// 编排者（最高优先级）：顺序执行全部用例。
 ///
 /// 每个用例结束时都确保辅助任务回到"已阻塞"的静止状态，下一个用例才能从确定
@@ -1899,6 +2057,9 @@ extern "C" fn orch_entry() -> ! {
 
     // ---------------- T30: 多尺寸静态栈池（K4 剩余）+ 退役归还（K5）----------------
     check_stack_classes(&mut tally);
+
+    // ---------------- T31: 任务通知（K7：计数型 `notify_give`/`notify_take` + 位掩码 `notify_bits`/`notify_wait_bits`）----------------
+    check_notifications(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

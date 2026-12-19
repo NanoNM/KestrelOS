@@ -850,6 +850,211 @@ pub fn on_context_saved(saved: usize) -> usize {
 }
 
 // ---------------------------------------------------------------------------
+// K7：任务通知（轻量、无对象的直接投递）
+// ---------------------------------------------------------------------------
+
+/// 通知投递后是否应唤醒 `index`：只有当它正阻塞在"通知等待"上才唤醒。
+///
+/// 调用者必须已处于临界区并已写入新的通知值。用 [`WaitKind::Notification`] 识别等待者，
+/// 并再确认它确实是"通知等待"而不是信号量等待——两者不会同时发生（一个任务只能阻塞在
+/// 一个对象上），但 `WaitKind::Notification` 也被计数信号量复用，因此这里更精确地用
+/// `wait_obj`：通知等待者登记的是**自己 TCB 的地址**（见 [`notify_wait_bits`]），信号量
+/// 等待者登记的是信号量对象地址，两者不会相等。
+fn notify_wake_if_waiting(index: usize) {
+    let Some(t) = TASKS.get(index) else { return };
+    if t.state() == Some(TaskState::Blocked)
+        && t.wait_kind() == Some(WaitKind::Notification)
+        && t.wait_obj() == t as *const Task as usize
+    {
+        let _ = wake(index);
+    }
+}
+
+/// 给任务 `index` **按位或**投递 `bits`（`xTaskNotify(eSetBits)` 的对应物，K7）。
+///
+/// 无论对方是否正在等待，位都会被记进它的通知值（"挂起通知"语义：先投递、后等待也能收到）。
+/// 若对方正阻塞在 [`notify_wait_bits`] 上，则在临界区外触发一次抢占式唤醒。返回 `false`
+/// 表示下标非法或该任务已退役。
+pub fn notify_bits(index: usize, bits: u32) -> bool {
+    let mut done = false;
+    port::critical(|| {
+        let Some(t) = TASKS.get(index) else { return };
+        if t.is_retired() {
+            return;
+        }
+        let old = t.notify_or(bits);
+        // 位型：只要新值里出现了等待者没有的位，就应该唤醒它；等待者醒来后会自己检查
+        // `wait_mask`。这里不预先判断掩码（唤醒是幂等的，重新阻塞由等待方完成）。
+        let _ = old;
+        notify_wake_if_waiting(index);
+        done = true;
+    });
+    done
+}
+
+/// 给任务 `index` 的通知值**加一**（`vTaskNotifyGive` 的对应物，K7，计数型）。
+/// 饱和于 `u32::MAX`。返回 `false` 表示下标非法或该任务已退役。
+pub fn notify_give(index: usize) -> bool {
+    let mut done = false;
+    port::critical(|| {
+        let Some(t) = TASKS.get(index) else { return };
+        if t.is_retired() {
+            return;
+        }
+        t.notify_increment();
+        notify_wake_if_waiting(index);
+        done = true;
+    });
+    done
+}
+
+/// 把任务 `index` 的通知值**直接写成** `value`（`xTaskNotify(eSetValue)` 的对应物，K7）。
+/// 返回 `false` 表示下标非法或该任务已退役。
+pub fn notify_set(index: usize, value: u32) -> bool {
+    let mut done = false;
+    port::critical(|| {
+        let Some(t) = TASKS.get(index) else { return };
+        if t.is_retired() {
+            return;
+        }
+        t.notify_store(value);
+        notify_wake_if_waiting(index);
+        done = true;
+    });
+    done
+}
+
+/// 读任务 `index` 的当前通知值（诊断/自测用；不消费）。`None` = 下标非法或已退役。
+pub fn notify_value(index: usize) -> Option<u32> {
+    TASKS
+        .get(index)
+        .filter(|t| !t.is_retired())
+        .map(|t| t.notify_value())
+}
+
+/// 把 [`crate::kernel::ipc::Timeout`] 换算成本次阻塞要传的"剩余 tick 数"（0 = 无限）。
+///
+/// 返回 `None` 表示**已经到期**（调用方应直接返回超时）。与信号量/队列里的同一段逻辑
+/// 保持一致：绝对截止 tick、回绕安全、不累积漂移。
+fn notify_remaining(deadline: Option<u32>) -> Option<u32> {
+    match deadline {
+        None => Some(0),
+        Some(d) => {
+            let now = time::ticks();
+            let rem = d.wrapping_sub(now);
+            if rem == 0 || rem > 0x8000_0000 {
+                None
+            } else {
+                Some(rem.max(1))
+            }
+        }
+    }
+}
+
+/// 把 `Timeout` 换算成绝对截止 tick（`None` = 无限等待）。`Immediate` 由调用方单独处理。
+fn notify_deadline(timeout: crate::kernel::ipc::Timeout) -> Option<u32> {
+    use crate::kernel::ipc::Timeout;
+    match timeout {
+        Timeout::Forever => None,
+        Timeout::Ticks(n) => Some(time::ticks().wrapping_add(n).max(1)),
+        // Immediate 不会走到阻塞路径；给一个已到期的哨兵值。
+        Timeout::Immediate => Some(time::ticks()),
+    }
+}
+
+/// 位掩码等待（`xTaskNotifyWait` 的对应物，K7）。
+///
+/// 阻塞直到当前任务的通知值满足 `value & wait_mask != 0`：成功时返回**清除前**的通知值，
+/// 并把 `clear_mask` 指定的位清掉（`clear_mask == 0` 表示不清）。超时（或
+/// `Timeout::Immediate` 时条件不满足）返回 `Err(WaitError::Timeout)` 且**不**清除任何位。
+///
+/// "检查条件 + 进入阻塞"在同一个临界区内完成，所以不会丢通知：投递方先写值再唤醒，
+/// 等待方要么在检查时看到新值，要么已经登记为阻塞态而被投递方唤醒。
+pub fn notify_wait_bits(
+    clear_mask: u32,
+    wait_mask: u32,
+    timeout: crate::kernel::ipc::Timeout,
+) -> Result<u32, crate::kernel::ipc::WaitError> {
+    use crate::kernel::ipc::{Timeout, WaitError};
+    let deadline = notify_deadline(timeout);
+    loop {
+        let mut blocked = false;
+        let fast = port::critical(|| {
+            let Some(t) = current_task() else {
+                return Some(Err(WaitError::Timeout));
+            };
+            let v = t.notify_value();
+            if v & wait_mask != 0 {
+                if clear_mask != 0 {
+                    t.notify_store(v & !clear_mask);
+                }
+                return Some(Ok(v));
+            }
+            if matches!(timeout, Timeout::Immediate) {
+                return Some(Err(WaitError::Timeout));
+            }
+            let Some(remaining) = notify_remaining(deadline) else {
+                return Some(Err(WaitError::Timeout));
+            };
+            // 登记：等待原因是 Notification，wait_obj 记成自己的 TCB 地址（见 notify_wake_if_waiting）。
+            block_current(WaitKind::Notification, remaining, t as *const Task as usize);
+            blocked = true;
+            None
+        });
+        if let Some(result) = fast {
+            return result;
+        }
+        debug_assert!(blocked);
+        // 被唤醒（或被超时唤醒）后回到循环顶部重新检查条件/是否到期。
+    }
+}
+
+/// 计数型等待（`ulTaskNotifyTake` 的对应物，K7）。
+///
+/// 阻塞直到当前任务的通知值 > 0。成功时：
+/// - `clear_on_exit == true`：返回当时的整个计数并把通知值清零；
+/// - `clear_on_exit == false`：返回 1 并把计数减一。
+///
+/// 超时返回 `Err(WaitError::Timeout)`，通知值不变。
+pub fn notify_take(
+    clear_on_exit: bool,
+    timeout: crate::kernel::ipc::Timeout,
+) -> Result<u32, crate::kernel::ipc::WaitError> {
+    use crate::kernel::ipc::{Timeout, WaitError};
+    let deadline = notify_deadline(timeout);
+    loop {
+        let mut blocked = false;
+        let fast = port::critical(|| {
+            let Some(t) = current_task() else {
+                return Some(Err(WaitError::Timeout));
+            };
+            let v = t.notify_value();
+            if v > 0 {
+                if clear_on_exit {
+                    t.notify_store(0);
+                    return Some(Ok(v));
+                }
+                t.notify_store(v - 1);
+                return Some(Ok(1));
+            }
+            if matches!(timeout, Timeout::Immediate) {
+                return Some(Err(WaitError::Timeout));
+            }
+            let Some(remaining) = notify_remaining(deadline) else {
+                return Some(Err(WaitError::Timeout));
+            };
+            block_current(WaitKind::Notification, remaining, t as *const Task as usize);
+            blocked = true;
+            None
+        });
+        if let Some(result) = fast {
+            return result;
+        }
+        debug_assert!(blocked);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 调试/诊断
 // ---------------------------------------------------------------------------
 

@@ -244,6 +244,11 @@ pub struct Task {
     /// 用 [`TaskTable::replace_at`] 就地把新 TCB 写进这里（见 [`TaskSlot::replace`] 的
     /// 内存序约定）。
     retired: AtomicBool,
+    /// **任务通知值**（K7）：`vTaskNotifyGive` / `xTaskNotify` 投递到该任务的一个 32 位字。
+    /// 计数型语义（`notify_give`/`notify_take`）把它当计数器，位掩码语义（`notify_bits`/
+    /// `notify_wait_bits`）把它当位图；两种语义共用同一个字，由使用者自行选择其一。
+    /// 只有本任务自己等待时消费它；投递方可来自任何任务或中断。
+    notify_value: AtomicU32,
     /// **外部资源令牌**：内核不理解它的含义，只保管与交出。门面层用它记录"这个任务占了
     /// 哪一块静态栈池"（K5 栈池回收：任务退役后，下一次创建据此归还那一块）。
     /// 默认 [`NO_TOKEN`]。
@@ -304,6 +309,7 @@ impl Task {
             app_param: AtomicUsize::new(0),
             switches_out: AtomicU32::new(0),
             retired: AtomicBool::new(false),
+            notify_value: AtomicU32::new(0),
             external_token: AtomicUsize::new(NO_TOKEN),
         }
     }
@@ -441,6 +447,42 @@ impl Task {
     #[inline]
     pub fn mark_retired(&self) {
         self.retired.store(true, Ordering::Release);
+    }
+
+    /// 当前任务通知值（K7）。
+    #[inline]
+    pub fn notify_value(&self) -> u32 {
+        self.notify_value.load(Ordering::Acquire)
+    }
+
+    /// 直接写入通知值（K7；计数型/位型通用底层操作，只应由调度器在临界区内调用）。
+    #[inline]
+    pub fn notify_store(&self, value: u32) {
+        self.notify_value.store(value, Ordering::Release);
+    }
+
+    /// 按位或进通知值（K7 `eSetBits`），返回写入前的旧值。
+    #[inline]
+    pub fn notify_or(&self, bits: u32) -> u32 {
+        self.notify_value.fetch_or(bits, Ordering::AcqRel)
+    }
+
+    /// 通知值加一（饱和到 `u32::MAX`，K7 `vTaskNotifyGive`）。
+    #[inline]
+    pub fn notify_increment(&self) {
+        let mut cur = self.notify_value.load(Ordering::Relaxed);
+        loop {
+            let next = cur.saturating_add(1);
+            match self.notify_value.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(v) => cur = v,
+            }
+        }
     }
 
     /// 读外部资源令牌（见 [`Task::external_token`]）。

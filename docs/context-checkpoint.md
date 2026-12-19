@@ -6,6 +6,18 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
+### 第十三轮（续 2，最新，2026-12-19）—— 内核补全 K7：任务通知（自测 ARM 31 / RISC-V 29）
+
+- `src/kernel/task.rs`：`Task.notify_value: AtomicU32` + `notify_value()/notify_store()/notify_or()/notify_increment()`（CAS 饱和加一）。
+- `src/kernel/sched.rs`：`notify_give(index)` / `notify_bits(index,bits)` / `notify_set(index,value)` / `notify_value(index)`（返回 false/None 表示非法或已退役）；
+  `notify_take(clear_on_exit, timeout) -> Result<u32, WaitError>`、`notify_wait_bits(clear_mask, wait_mask, timeout) -> Result<u32, WaitError>`；
+  内部 `notify_wake_if_waiting`（Blocked + WaitKind::Notification + wait_obj == 自身 TCB 地址）、`notify_remaining/notify_deadline`（回绕安全的绝对截止 tick）。
+- `src/tasks.rs`：门面 `notify_give/notify_bits/notify_set/notify_take/notify_wait_bits/notify_value/self_notify_value`；`use crate::kernel::ipc::{Timeout, WaitError}`。
+- 断言 `api.task_notification`（`check_notifications` 独立栈帧；`notify_helper_entry` 自删除）：diag
+  `notification created=true armed=true count=3 bits=0xb timed_out_ticks=3 cleared=true done=true invalid_ok=true retired=true live_back=true`。
+- 实测：ARM debug/release **31/31**、英文 all checks passed；RISC-V debug/release **29/29**；负向 6 条全过；0 warning。未做：EventGroup（计划里已注明）。
+- 下一步：K6 软件定时器 / K8 递归锁+锁超时（KI-002）/ K9 FPU（KI-007）/ K10 tickless / K11 剩余（每任务 CPU 时间）/ K12 按任务 MPU。
+
 ### 第十三轮（续，最新，2026-12-19）—— 内核补全 K4 剩余：多尺寸静态栈池（自测 ARM 30 / RISC-V 28）
 
 - `src/tasks.rs`：栈池由"6 块 × 4 KiB"改为**三张定长阵列**——`SMALL_STACK_WORDS=256`（1 KiB）×2、
