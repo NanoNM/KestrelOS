@@ -190,7 +190,7 @@ PC / LR 符号化（`llvm-symbolizer`）全部在节拍处理调用图里：
 - **修后实测**：H743 release 自测 **37/37 全过**（`docs/evidence/h743-release-selftest-2026-12-20.log`），包括旧记录里失败的 3 条：
   `m7.unprivileged_task_syscalls`（`exit_code=Some(58391) report=Some(20909) …`）、`m7.fault_terminates_unprivileged_task`（`terminated=true faults=1 last_addr=0x20000000 lock3_released=true`）、`api.task_create_with_param`（`param_seen=0x5a too_big_rejected=true tasks=18`）；
   以及 FPU `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`、tickless `suspends=1 credited=20 max_bulk=20`、护栏 `stack_lower=0x24008008 region0_enabled=true rbar=0x24007fe0 rasr=0x10080009 cleared_for_orch=true`。
-- **回归**（同一改动后实跑）：QEMU ARM debug/release **37/37**、RISC-V debug/release **32/32**；负向 ARM `mpu-guard / unpriv / recursive / unlock-not-owner / stack-overflow` 与 RISC-V `mpu-guard / stack-overflow` 全过；F407 release 自测固件构建 0 warning。**F407 实机未在修后复测**（板子已换成 H743；上一次 F407 实机 37/37 是修前构建）。
+- **回归**（同一改动后实跑）：QEMU ARM debug/release **37/37**、RISC-V debug/release **32/32**；负向 ARM `mpu-guard / unpriv / recursive / unlock-not-owner / stack-overflow` 与 RISC-V `mpu-guard / stack-overflow` 全过；F407 release 自测固件构建 0 warning。**F407 实机已在修后复测**（2026-12-20 02:06 板子换回 F407）：`./hw.sh --selftest --speed 1000` release **37/37 全过**（`docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；`m7.per_task_stack_guard` diag `rasr=0x10080009 region0_enabled=true rbar=0x20005fe0 cleared_for_orch=true`，FPU `fpu_frame_saves=14`、tickless `credited=20` 不变）；F407 debug 自测仍停在 `自测套件`（`docs/evidence/f407-debug-selftest-after-tex-fix-2026-12-20.log`），与修前一致。
 - **另一块对照**：H743 release 演示固件正常，`TICK_COUNT 7805→13123 / 5.50 s ≈ 967 拍/s`、`ICSR=0`（线程模式）。
 
 ### 7.2 debug 自测：与 F407 同因的饿死（与 KI-033 无关）
