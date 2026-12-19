@@ -317,7 +317,7 @@ Kestrel 应用固件（FreeRTOS 风格 task_create API）
 
 | 函数 | 对应 FreeRTOS | 说明 |
 | --- | --- | --- |
-| `task_create(entry, name, stack_words, param, priority) -> bool` | `xTaskCreate` | 从静态栈池分配；`stack_words` 取 `1..=1024`（只校验，实际总是整块 4 KiB） |
+| `task_create(entry, name, stack_words, param, priority) -> bool` | `xTaskCreate` | 从静态栈池按尺寸类分配（K4）：≤256 → 1 KiB 块（2 块）、≤512 → 2 KiB 块（2 块）、否则 4 KiB 块（3 块）；取够用的最小类，该类满了向上借用更大的块 |
 | `delay_ticks(n)` / `delay_ms(ms)` / `ms_to_ticks(ms)` | `vTaskDelay(pdMS_TO_TICKS(ms))` | 阻塞睡眠，让出 CPU |
 | `task_yield()` | `taskYIELD()` | 同优先级轮转到下一个就绪任务 |
 | `ticks()` / `tick_hz()` | `xTaskGetTickCount()` / `configTICK_RATE_HZ` | 节拍计数与频率（QEMU 200 Hz，H743 1000 Hz） |
@@ -354,7 +354,7 @@ M.lock(); /* 临界区：不要在这里 delay/打印太久 */ M.unlock();
 | 规则 | 原因 / 后果 |
 | --- | --- |
 | 任务函数 `extern "C" fn(*mut u8) -> !` 永不返回 | 返回会进 `task_exit_trap` 停机 |
-| 应用最多 **6** 个任务（`tasks::APP_TASK_POOL`） | 静态栈池只有 6 块；第 7 个 `task_create` 返回 `false`。总任务数上限 19（含 idle） |
+| 应用最多 **7** 个任务（`tasks::APP_TASK_POOL`），受尺寸类配额约束 | 小类（≤256 字）2 块、中类（≤512 字）2 块、大类（1024 字）3 块；先取够用最小类，空了向上借用更大的块；7 块全占满时 `task_create` 返回 `false`。总任务数上限 19（含 idle） |
 | `stack_words` 必须在 `1..=1024` | 超限/为 0 直接返回 `false`；实际总是分配整块 4 KiB 静态栈，不做按需分配 |
 | 优先级 `0..=255`，越大越高 | 同优先级才轮转；最高优先级的死循环任务会饿死所有低优先级任务 |
 | 不用浮点 | 内核不保存 FPU 上下文（KI-007）：任务里用 `f32/f64` 会破坏寄存器状态 |
@@ -370,7 +370,7 @@ M.lock(); /* 临界区：不要在这里 delay/打印太久 */ M.unlock();
 
 | 现象 | 排查方向 |
 | --- | --- |
-| `task_create` 返回 `false` | 已创建 6 个应用任务；或 `stack_words` 为 0 / 超 1024；或总任务表满（19） |
+| `task_create` 返回 `false` | 栈池 7 块全被存活任务占用；或 `stack_words` 为 0 / 超 1024；或总任务表满（19） |
 | 启动后没有任何输出 | 忘了 `start_scheduler()`；或 `main()` 在创建任务前就 `halt()` 了；或任务函数一开始就 panic 停机 |
 | 打印 `!! panic` 后停住 | 任务函数返回了（必须 `loop {}` 永不返回）；或触发了 `fail_fast`（递归加锁、解锁非持有者等） |
 | 任务像是"不运行" | 更高优先级任务在忙等（用 `delay_*` 而不是 `while ticks()`）；或 `delay_ms` 之外没有让出点 |

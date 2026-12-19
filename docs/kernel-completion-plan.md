@@ -47,14 +47,22 @@
   `OK: 负向测试通过`；其余四条负向用例与 27/27、25/25 自测全部不回归。限制：只能发现"写到栈底最低一个字"的溢出
   （宽跳过的写入可能漏报；MPU 栈护栏是更严格的做法，见 K12）。
 
-### K4 — 每任务可配置栈大小与栈池弹性 🟡 部分
+### K4 — 每任务可配置栈大小与栈池弹性 ✅
 - ✅ 已完成：`arch::current::task::TaskStack` 与 `InitialStack` 改为**按栈字数参数化** `TaskStack<const WORDS: usize = TASK_STACK_WORDS>`；
   `runtime::spawn<const WORDS: usize>` 接受任意大小的静态栈。自测编排任务 `ORCH_STACK: TaskStack<1536>`（6 KiB，其余任务仍 1024 字/4 KiB）。
   动因：debug 构建下 orch 的格式化打印栈峰值实测达到 **1116 字**（>1024，K3 的哨兵检查当场抓住一次真实溢出）；加大后 `stack=1116/1536 guard=true`。
   F407 release 自测固件仍能装进 128 KiB SRAM（`.bss` 链接通过）。
-- ⬜ 未做：应用层 `tasks::task_create(..., stack_words, ...)` 仍然只校验、不按 `stack_words` 分配（用户任务固定 4 KiB 池槽）；
-  需要一个按字节切分的静态栈 arena 或多种尺寸的池槽（把 `TaskStack<WORDS>` 用到 `tasks` 池上）。
-- 断言（本轮新增 `api.task_stats_snapshot`）：当前任务 `stack_capacity_words == 1536` 且 `used < capacity`、`guard=true`。
+- ✅ **应用层按 `stack_words` 真实分配（第十三轮续）**：`tasks.rs` 的静态栈池改为**三个尺寸类**——
+  `SMALL_STACK_WORDS = 256` 字（1 KiB）×2、`MEDIUM_STACK_WORDS = 512` 字（2 KiB）×2、`LARGE_STACK_WORDS = 1024` 字（4 KiB）×3，
+  共 `APP_TASK_POOL = 7` 块、静态占用 18 KiB（此前 6×4 KiB = 24 KiB，反而省 6 KiB）。
+  `task_create(stack_words)` 选"够用的最小类"（≤256 → 小；≤512 → 中；否则大），该类占满时**向上借用更大的类**
+  （`pool_acquire` 的候选区间按小→大排序；大块装小块永远安全），三类全满才返回 `false`；`pool_block_words(block)`、`reclaim_stack_blocks()`、`pool_used_mask()` 供诊断。
+  遗留任务（`app_param`、K5 的对照任务）退役后归还的块在 `task_create` 里被惰性回收。
+- 断言（第十二轮新增 `api.task_stats_snapshot`）：当前任务 `stack_capacity_words == 1536` 且 `used < capacity`、`guard=true`。
+- 断言（第十三轮新增 `api.stack_size_classes`，双 ISA）：以 `stack_words` = 200 / 400 / 1024 创建三个探针任务，读回
+  `stack_capacity_words` = **256 / 512 / 1024**；三者都在自己的栈上真的运行过（`PROBE_SEEN` 三位齐）；占用位图精确是
+  "小 1 + 中 1 + 大 1"（`used_during=0x15`）；置位后三者各自 `task_delete_self()`，`reclaim_stack_blocks()` 归还 3 块、
+  `used_after=0x000000`、`live_task_count()` 回落到基线 16；同时把 T25 的 `app_param` 与 T29 的存活对照任务也删除并归还其大栈块。
 
 ### K5 — 任务删除与槽位/栈池复用（`vTaskDelete` 对应物）✅（自删除；删除其它任务见下）
 
@@ -136,6 +144,7 @@
 
 | 日期 | 项 | 结果 / 证据 |
 | --- | --- | --- |
+| 2026-12-19 | K4 剩余（多尺寸静态栈池） | `tasks.rs` 栈池改为三类静态阵列：`SMALL_STACK_WORDS=256`×2、`MEDIUM_STACK_WORDS=512`×2、`LARGE_STACK_WORDS=1024`×3（`APP_TASK_POOL=7`，静态 18 KiB，比原 6×4 KiB 少 6 KiB）；`task_create(stack_words)` 按够用最小类分配（`Block::{Small,Medium,Large}` 统一视图 + `prepare_block<W>`），该类满时向上借用更大的类，三类全满才返回 `false`；新增 `pool_block_words`、`reclaim_stack_blocks`（显式惰性回收）。新断言 `api.stack_size_classes`（200→256 / 400→512 / 1024→1024、三类位图 `0x15`、退役后 `freed=3 used_after=0x000000 live=16`）→ 自测数 ARM **30** / RISC-V **28**。实测：ARM debug/release 30/30、英文 all checks passed；RISC-V debug/release 28/28；负向 6 条全过；0 warning。 |
 | 2026-12-19 | K5 | **任务删除 + 槽位/栈池块复用**。内核：`Task.retired`/`mark_retired`/`is_retired`、`Task.external_token`、`TaskTable::replace_at`（就地复用已退役 TCB）；`sched::register` 支持复用安装并在新任务更高优先级时立即抢占、`vacant_slot()`、`live_task_count()`、`exit_current()` 代释放内核互斥锁并标记退役；`sync` 全局锁表（首次获取自动登记，16 槽）+ `release_mutexes_owned_by(owner)`（定向移交/置空闲 + 重算继承）。门面：`tasks::task_delete_self()`、栈池位图 `POOL_USED`/`pool_used_mask()`、`live_task_count()`、`TaskStats.stack_lower/retired`，`task_create` 在一次临界区内"回收→选槽→取栈→注册"。新断言 `api.task_delete_reuse` → 自测数 ARM **29** / RISC-V **27**。实测：ARM debug/release 29/29、英文 all checks passed；RISC-V debug/release 27/27；负向 `recursive/unlock-not-owner/mpu-guard/unpriv/stack-overflow`（+RISC-V mpu-guard/stack-overflow）全过；0 warning；F407 release 自测固件 `.bss 0x1d9c4`、`.data 0xa8`（链接通过，实机未复测）；H743/F407 各构建 0 warning。未做：删除其它任务（KI-032）。 |
 | 2026-12-19 | 计划建立 | 定义 K1–K12 与"100%"判据。 |
 | 2026-12-19 | K4（部分）+ K11（部分） | `TaskStack<WORDS = 1024>`/`InitialStack<WORDS>` 参数化 + `runtime::spawn<WORDS>`；自测 orch 栈改为 `TaskStack<1536>`（debug 峰值 1116 字，原先会踩穿 4 KiB 栈底并被 K3 抓住）。内核上收 `STACK_PATTERN_WORD`；新 API `tasks::task_stats/task_find/TaskStats` + `Task::switches_out/stack_high_water_words/stack_capacity_words`。新断言 `api.task_stats_snapshot`。自测数 ARM **28** / RISC-V **26**：ARM debug/release 28/28、英文通过；RISC-V debug/release 26/26；负向 5 条（双 ISA）+ RISC-V mpu-guard 全过；F407 release 自测固件链接通过（0 warning）。实机未复测（探针无响应）。 |

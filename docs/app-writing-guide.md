@@ -201,7 +201,7 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
 | 规则 | 说明 |
 | --- | --- |
 | 签名 `extern "C" fn 名字(param: *mut u8) -> !` | 必须**永不返回**（`loop {}`）；返回会进陷阱 panic。`param` 就是 `task_create` 的第 4 个参数（整数传 `n as *mut u8`；静态数据传 `&X as *const _ as *mut u8`） |
-| `task_create(entry, name, stack_words, param, priority)` | `stack_words` 取 `1..=1024`（校验用，实际总是给整块 4 KiB 静态栈）；应用最多 **6** 个任务（`tasks::APP_TASK_POOL`）；总任务数上限 19（含 idle） |
+| `task_create(entry, name, stack_words, param, priority)` | `stack_words` 取 `1..=1024`，按**够用的最小尺寸类**分配：≤256 → 256 字（1 KiB，2 块）、≤512 → 512 字（2 KiB，2 块）、否则 1024 字（4 KiB，3 块）；应用最多 **7** 个任务（`tasks::APP_TASK_POOL`，某类用尽即 `task_create` 返回 `false`）；总任务数上限 19（含 idle） |
 | 优先级 `0..=255` | 数值越大越高；同优先级才时间片轮转 |
 | 延时用 `delay_ms / delay_ticks`，让出用 `task_yield` | 不要忙等 `ticks()`，那会占满 CPU；节拍频率 `tick_hz()`（QEMU 200 Hz → 5 ms 量化；H743 1000 Hz → 1 ms） |
 | 打印用 `crate::kprintln!(...)` | 只在任务上下文用；**不要**在中断处理里打印。单行输出占约 256 B 栈缓冲，任务栈 4 KiB 足够 |
@@ -213,9 +213,11 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
 
 ## 4. 硬边界（务必按这个口径描述能力）
 
-1. **静态栈池、固定数量**：应用任务的栈来自内核静态池 `tasks::APP_TASK_POOL = 6` 块，
-   每块 `TASK_STACK_WORDS = 1024` 字（4 KiB）。`stack_words` 只做校验（必须 `1..=1024`，
-   否则返回 `false`），**不会按需分配**。池用完 `task_create` 返回 `false`。
+1. **静态栈池、三种尺寸类**（K4）：应用任务的栈来自内核静态池 `tasks::APP_TASK_POOL = 7` 块——
+   小 `SMALL_STACK_WORDS = 256` 字（1 KiB）×2、中 `MEDIUM_STACK_WORDS = 512` 字（2 KiB）×2、
+   大 `LARGE_STACK_WORDS = 1024` 字（4 KiB）×3。`stack_words` 必须 `1..=1024`（否则返回 `false`），
+   分配时**向上取整到够用的最小类**（200 → 拿到 256 字；400 → 512 字；700 → 1024 字）；该类占满时
+   **向上借用更大的类**（大块装小块永远安全），三类全满时 `task_create` 才返回 `false`。
 2. **只能删除自己**：`tasks::task_delete_self()`（`vTaskDelete(NULL)` 对应物，K5）把当前任务
    置为 Dormant 并退役其 TCB，内核代它释放仍持有的（已登记进 `sync` 锁表的）互斥锁，等待者
    获得定向移交；它占的槽位与栈块在下一次 `task_create` 时被复用。删除**其它**任务
@@ -231,18 +233,18 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
    `Queue<CAP, WORDS>`（有界、异步、带超时与 ISR 安全）。
 7. **没有 C 头文件级别的二进制兼容**：这是 Rust 风格的等价门面，不是 FreeRTOS 移植层。
 8. **验证范围**：功能自测在 QEMU（mps2-an386 / virt）上全部通过；STM32H743 与 STM32F407 实机上演示固件与应用固件
-   已实测；**STM32F407 release 自测通过（25 条时 25/25；现 29 条待复测）**，STM32H743 release 22/25、实机 debug 自测停滞（KI-031）；时钟未用外部仪器校准（KI-008）。
+   已实测；**STM32F407 release 自测通过（25 条时 25/25；现 30 条待复测）**，STM32H743 release 22/25、实机 debug 自测停滞（KI-031）；时钟未用外部仪器校准（KI-008）。
 
 ## 5. 任务表容量
 
 `sched::MAX_TASKS = 19`（u32 就绪位图上限 32）。示例固件用 3 个应用任务 + 1 个 idle = 4；
-自测固件用满 19 个槽位（其中 18 个静态任务 + `task_create` 再创建 1 个）。
+自测固件注册 18 个静态任务（RISC-V 16 个）并用 `task_create` 动态创建任务；K5 起自删除/被终止的任务槽位会被后续 `task_create` 复用（ARM 实测复用被终止任务 `unpriv_bad` 的槽位 17）。
 
 ## 6. 常见错误
 
 | 现象 | 原因 / 处理 |
 | --- | --- |
-| `task_create` 返回 `false` | 栈池 6 块全被**存活**任务占用、任务表满（19，且无已退役槽位可复用）、或 `stack_words` 为 0/超 1024 |
+| `task_create` 返回 `false` | 栈池 7 块（小 2 / 中 2 / 大 3）全被**存活**任务占满、任务表满（19，且无已退役槽位可复用）、或 `stack_words` 为 0/超 1024。任务退出用 `task_delete_self()` 后栈块会在下一次创建时归还 |
 | 任务结束后想再建一个却失败 | 先确认它用了 `task_delete_self()`（而非死循环）；删除后槽位/栈块才会被回收复用 |
 | 打印出现 `!! panic` 后停机 | 任务函数返回了（必须 `-> !`）或调用了会 `fail_fast` 的 MISUSE（见 KI-003/028） |
 | 任务不运行 | 忘了 `start_scheduler()`；或优先级被更高的忙任务长期占用 |

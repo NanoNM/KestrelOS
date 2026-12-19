@@ -11,7 +11,7 @@
 
 | 项 | 状态 | 证据 |
 | --- | --- | --- |
-| 真实硬件端口 | ✅ STM32F407（Cortex-M4F，HSI 16 MHz，512K Flash / 128K SRAM / 64K CCM，release 自测 25/25〔现 29 条，实机待复测〕）；STM32H743（Cortex-M7，HSI 64 MHz，演示/应用固件跑通；release 自测 22/25、debug 自测停滞） | `docs/stm32f407-port-log.md`、`docs/stm32h743-port-log.md` |
+| 真实硬件端口 | ✅ STM32F407（Cortex-M4F，HSI 16 MHz，512K Flash / 128K SRAM / 64K CCM，release 自测 25/25〔现 30 条，实机待复测〕）；STM32H743（Cortex-M7，HSI 64 MHz，演示/应用固件跑通；release 自测 22/25、debug 自测停滞） | `docs/stm32f407-port-log.md`、`docs/stm32h743-port-log.md` |
 | 节拍确定性（F407 release） | ✅ 唤醒间隔抖动 **12 周期 = 750 ns**；1000 拍累计 **+1~+2 ppm**（相对 CPU 时钟） | `docs/realtime-measurements-f407.md` |
 | 调度开销（F407 release，空载） | ⚠️ 单次切换估计 **≈45 µs（720 周期）**，最坏 ≈59.6 µs；IPC 唤醒+抢占 avg **110.6 µs**、max 139.7 µs | 同上 |
 | debug 构建 | ❌ 节拍循环被拉长到 1.137 ms、IPC 唤醒 1.66 ms——**不能**做实时性结论 | 同上；KI-031 |
@@ -46,7 +46,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 ```
 
 - 建议先做 **M8** 或 **M9**（互相独立）；M10–M11 依赖 M8/M9 的时序基础；M12 可以随时穿插。
-- 每个阶段结束时：`./run.sh --check --selftest`（ARM 29/29）、`./run.sh --arch riscv --selftest`（27/27）、
+- 每个阶段结束时：`./run.sh --check --selftest`（ARM 30/30）、`./run.sh --arch riscv --selftest`（28/28）、
   F407 release 实机自测、`realtime` 探针数字，全部复跑并记录；出现新缺陷按规则登记 KI。
 - 内核机制类工作统一记在 **`docs/kernel-completion-plan.md`**（K1–K12）。
 
@@ -57,7 +57,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 - [ ] 目标三元组切 `thumbv7em-none-eabihf`（`.cargo/config.toml`、`Cargo.toml` 注释、QEMU 端口也要能构建；RISC-V 不受影响）。
 - [ ] 平台 `init()`（F407/H743）置 `CPACR.CP10/CP11`（协处理器全访问）后再启动调度。
 - [ ] `arch/armv7m/switch.rs` / `task.rs`：PendSV 保存/恢复 FPU 寄存器（优先用硬件 lazy stacking：`FPCCR.LSPEN/ASPEN`，按 `EXC_RETURN` bit4 区分基本帧/扩展帧）；初始 `EXC_RETURN` 与 xPSR 语义同步。
-- [ ] 自测新增：两个任务各做浮点运算（`f32`/`f64` 四则、`sqrt`）并交替 `delay`/`yield`，结果逐位正确；现有 29 条断言不回归。
+- [ ] 自测新增：两个任务各做浮点运算（`f32`/`f64` 四则、`sqrt`）并交替 `delay`/`yield`，结果逐位正确；现有 30 条断言不回归。
 - **验收**：F407 release 自测 ≥26 条全过；任务内浮点不再 UsageFault；`realtime` 探针数字无退化。
 - **备注**：QEMU `mps2-an386` 的 Cortex-M4 模型支持 FPU（需目标带 `hf`）；H743 为双精度 FPU（`eabihf` 即可）。
 

@@ -6,6 +6,22 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
+### 第十三轮（续，最新，2026-12-19）—— 内核补全 K4 剩余：多尺寸静态栈池（自测 ARM 30 / RISC-V 28）
+
+- `src/tasks.rs`：栈池由"6 块 × 4 KiB"改为**三张定长阵列**——`SMALL_STACK_WORDS=256`（1 KiB）×2、
+  `MEDIUM_STACK_WORDS=512`（2 KiB）×2、`LARGE_STACK_WORDS=1024`（4 KiB）×3，`APP_TASK_POOL=7`，
+  静态 18 KiB（原 24 KiB，省 6 KiB；`llvm-nm` 实测 `SMALL_POOL=0x840 / MEDIUM_POOL=0x1040 / LARGE_POOL=0x3060`）。
+- `Block::{Small,Medium,Large}` 统一视图 + 泛型 `prepare_block<W>` → `(context, lower, upper)`；
+  `pool_acquire(stack_words)` 按"够用最小类 → 向上借用更大类"的顺序取块，三类全满才 `false`
+  （这样 `user/my_led.rs` 的 3 个 512 字任务在只有 2 块中栈时自动拿 1 块大栈，不再整体创建失败）。
+- 新增 `pool_block_words(block)`、`reclaim_stack_blocks() -> usize`（显式归还退役任务占的块）。
+- 新断言 `api.stack_size_classes`（`check_stack_classes`，独立栈帧）：200/400/1024 字 → `caps=256/512/1024`、
+  三个探针都运行过、占用位图恰为"小1+中1+大1"`used_during=0x15`；置位后三个探针各自 `task_delete_self()`，
+  `reclaim_stack_blocks()` 归还 3 块 → `used_after=0x000000`、`live=16`；顺带把 T25 `app_param`、T29 存活任务也删掉并归还大栈块。
+- 实测：ARM debug/release **30/30**、英文 all checks passed；RISC-V debug/release **28/28**；负向 6 条全过；`--app` 两 ISA 均无失败行；
+  F407 release 自测固件 `.bss 0x1d940` / `.data 0xa8` 链接通过（0 warning）；H743/F407 各 release 构建 0 warning。**实机未复测**（探针无响应）。
+- 下一步：K6 软件定时器 / K7 任务通知-事件组 / K8 递归锁+锁超时（KI-002）/ K9 FPU（KI-007）/ K10 tickless / K12 按任务 MPU。
+
 ### 第十三轮（最新，2026-12-19）—— 内核补全 K5：任务删除 + 槽位/栈池块复用（自测 ARM 29 / RISC-V 27）
 
 - 内核 `src/kernel/task.rs`：`Task.retired: AtomicBool` + `is_retired()/mark_retired()`；`Task.external_token: AtomicUsize`

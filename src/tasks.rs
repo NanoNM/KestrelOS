@@ -41,10 +41,12 @@
 //!
 //! # 这里**不是** FreeRTOS（边界，务必如实看）
 //!
-//! - **没有堆**：`task_create` 的栈来自内核静态栈池 [`APP_TASK_POOL`] 个任务（默认 6 个），
-//!   每个栈固定 `TASK_STACK_WORDS` 字（4 KiB）；`stack_words` 只用于检查（≤ 1024，
-//!   大于容量返回 `false`），不会按需分配更大/更小的栈。池用完返回 `false`。
-//! - **可以删除自己，但栈块大小固定**：`task_delete_self()` 会把任务置为 Dormant 并
+//! - **没有堆，但栈大小可选**（K4）：`task_create` 的栈来自内核静态栈池
+//!   [`APP_TASK_POOL`] = 7 块，分三个尺寸类——`SMALL_STACK_WORDS`=256 字（1 KiB）×2、
+//!   `MEDIUM_STACK_WORDS`=512 字（2 KiB）×2、`LARGE_STACK_WORDS`=1024 字（4 KiB）×3。
+//!   `stack_words` 按**够用的最小类**取块（向上取整）；该类占满时**向上借用更大的类**（大块装
+//!   小块永远安全），三个类都满才返回 `false`。为 0 或 > 1024 时直接返回 `false`。
+//! - **可以删除自己**：`task_delete_self()` 会把任务置为 Dormant 并
 //!   **退役**其 TCB，栈块与槽位在下一次 `task_create` 时被复用（K5）；删除时内核代它
 //!   释放仍持有的（已登记的）内核互斥锁，等待者获得定向移交。删除**其它**任务尚未提供。
 //!   任务函数本身仍然必须 `-> !`：正常的结束方式是在最后调用 `task_delete_self()`。
@@ -66,11 +68,97 @@ use crate::kernel::task::TaskState;
 /// 应用任务入口：参数是 `task_create` 传入的 `param`，永不返回。
 pub type TaskEntry = extern "C" fn(*mut u8) -> !;
 
-/// 内核为应用任务提供的静态栈池大小（可创建的应用任务上限）。
-pub const APP_TASK_POOL: usize = 6;
+/// 内核为应用任务提供的静态栈块总数（2 小 + 2 中 + 3 大 = 7 块，见下）。
+pub const APP_TASK_POOL: usize = 7;
 
-/// 静态栈池：每块栈与 demo/selftest 的任务栈相同（`TASK_STACK_WORDS` 字）。
-static POOL: [TaskStack; APP_TASK_POOL] = [const { TaskStack::new() }; APP_TASK_POOL];
+/// **小**栈块的字数（1 KiB）。
+pub const SMALL_STACK_WORDS: usize = 256;
+/// **中**栈块的字数（2 KiB）。
+pub const MEDIUM_STACK_WORDS: usize = 512;
+/// **大**栈块的字数（4 KiB，等于 `TASK_STACK_WORDS`）。
+pub const LARGE_STACK_WORDS: usize = crate::arch::current::task::TASK_STACK_WORDS;
+
+/// 每类栈块的数量：小 2 块 + 中 2 块 + 大 3 块 = [`APP_TASK_POOL`]。
+///
+/// 大块留 3 块：默认示例（`user/example.rs`）用 3 个 1024 字任务；总静态占用
+/// 2×1 KiB + 2×2 KiB + 3×4 KiB = **18 KiB**，比之前的 6×4 KiB = 24 KiB 还少 6 KiB。
+pub const SMALL_BLOCKS: usize = 2;
+/// 中栈块数量。
+pub const MEDIUM_BLOCKS: usize = 2;
+/// 大栈块数量。
+pub const LARGE_BLOCKS: usize = 3;
+
+// 三张静态栈阵列（K4）：`TaskStack<WORDS>` 是编译期定长的，所以"多尺寸池"用
+// "每类一个定长阵列"表达；`task_create(stack_words)` 按请求大小选**够用的最小类**
+// （向上取整到 256 / 512 / 1024 字），不再像以前那样一律发 4 KiB。
+static SMALL_POOL: [TaskStack<SMALL_STACK_WORDS>; SMALL_BLOCKS] =
+    [const { TaskStack::new() }; SMALL_BLOCKS];
+static MEDIUM_POOL: [TaskStack<MEDIUM_STACK_WORDS>; MEDIUM_BLOCKS] =
+    [const { TaskStack::new() }; MEDIUM_BLOCKS];
+static LARGE_POOL: [TaskStack<LARGE_STACK_WORDS>; LARGE_BLOCKS] =
+    [const { TaskStack::new() }; LARGE_BLOCKS];
+
+/// 全局栈块编号（0..APP_TASK_POOL，记在 TCB 的外部令牌里）→ 哪一类第几块。
+const fn block_class(block: usize) -> (u8, usize) {
+    if block < SMALL_BLOCKS {
+        (0, block)
+    } else if block < SMALL_BLOCKS + MEDIUM_BLOCKS {
+        (1, block - SMALL_BLOCKS)
+    } else {
+        (2, block - SMALL_BLOCKS - MEDIUM_BLOCKS)
+    }
+}
+
+/// 一个栈块的统一视图（三类之一），用于在没有泛型参数的地方调用 `prepare` 等。
+enum Block {
+    /// 小栈（256 字）。
+    Small(&'static TaskStack<SMALL_STACK_WORDS>),
+    /// 中栈（512 字）。
+    Medium(&'static TaskStack<MEDIUM_STACK_WORDS>),
+    /// 大栈（1024 字）。
+    Large(&'static TaskStack<LARGE_STACK_WORDS>),
+}
+
+/// 泛型辅助：在任意字数的 `TaskStack<W>` 上准备初始上下文，返回 `(context, lower, upper)`。
+fn prepare_block<const W: usize>(
+    stack: &'static TaskStack<W>,
+    entry: extern "C" fn() -> !,
+) -> (usize, usize, usize) {
+    let initial = stack.prepare(entry);
+    (initial.context(), stack.lower_bound(), stack.upper_bound())
+}
+
+impl Block {
+    /// 按全局块号取视图。
+    fn by_id(block: usize) -> Block {
+        match block_class(block) {
+            (0, i) => Block::Small(&SMALL_POOL[i]),
+            (1, i) => Block::Medium(&MEDIUM_POOL[i]),
+            _ => {
+                let i = block - SMALL_BLOCKS - MEDIUM_BLOCKS;
+                Block::Large(&LARGE_POOL[i])
+            }
+        }
+    }
+
+    /// 栈字数（用于 `pool_used_mask` 之外的诊断）。
+    fn words(&self) -> usize {
+        match self {
+            Block::Small(_) => SMALL_STACK_WORDS,
+            Block::Medium(_) => MEDIUM_STACK_WORDS,
+            Block::Large(_) => LARGE_STACK_WORDS,
+        }
+    }
+
+    /// 在栈顶写好初始帧，返回 `(context, lower, upper)`。
+    fn prepare(&self, entry: extern "C" fn() -> !) -> (usize, usize, usize) {
+        match self {
+            Block::Small(s) => prepare_block(s, entry),
+            Block::Medium(s) => prepare_block(s, entry),
+            Block::Large(s) => prepare_block(s, entry),
+        }
+    }
+}
 
 /// 栈池占用位图：bit i 置位 ⇔ 第 i 块栈被某个存活任务持有（K5 起可回收复用）。
 static POOL_USED: AtomicUsize = AtomicUsize::new(0);
@@ -81,16 +169,46 @@ fn pool_bit(index: usize) -> usize {
     1usize << index
 }
 
-/// 取一块空闲栈块的下标（调用者必须已持有整个创建的临界区）。
-fn pool_acquire() -> Option<usize> {
+/// 取一块空闲栈块的全局编号（调用者必须已持有整个创建的临界区）。
+///
+/// # 分配顺序（K4）
+///
+/// 先试**够用的最小类**，该类满了再**向上借用更大的类**（大块装小块永远安全，只是多占内存），
+/// 三个类都满才返回 `None`。这样：小栈请求优先省内存、但不会因为小类只有 2 块就莫名失败；
+/// 大栈请求（如 1024 字）仍然只可能拿到大块，不会拿到装不下的块。
+///
+/// 例：请求 512 字 → 先试中块（2 块），都占满时借用大块（3 块）；请求 1024 字 → 只能大块。
+fn pool_acquire(stack_words: usize) -> Option<usize> {
+    // (lo, hi) 区间按"从小到大"排列，逐个区间扫描。
+    let ranges: [(usize, usize); 3] = if stack_words <= SMALL_STACK_WORDS {
+        [
+            (0, SMALL_BLOCKS),
+            (SMALL_BLOCKS, SMALL_BLOCKS + MEDIUM_BLOCKS),
+            (SMALL_BLOCKS + MEDIUM_BLOCKS, APP_TASK_POOL),
+        ]
+    } else if stack_words <= MEDIUM_STACK_WORDS {
+        [
+            (SMALL_BLOCKS, SMALL_BLOCKS + MEDIUM_BLOCKS),
+            (SMALL_BLOCKS + MEDIUM_BLOCKS, APP_TASK_POOL),
+            (SMALL_BLOCKS, SMALL_BLOCKS),
+        ]
+    } else {
+        [
+            (SMALL_BLOCKS + MEDIUM_BLOCKS, APP_TASK_POOL),
+            (APP_TASK_POOL, APP_TASK_POOL),
+            (APP_TASK_POOL, APP_TASK_POOL),
+        ]
+    };
     let used = POOL_USED.load(Ordering::Acquire);
-    let mut i = 0;
-    while i < APP_TASK_POOL {
-        if used & pool_bit(i) == 0 {
-            POOL_USED.fetch_or(pool_bit(i), Ordering::AcqRel);
-            return Some(i);
+    for (lo, hi) in ranges {
+        let mut i = lo;
+        while i < hi {
+            if used & pool_bit(i) == 0 {
+                POOL_USED.fetch_or(pool_bit(i), Ordering::AcqRel);
+                return Some(i);
+            }
+            i += 1;
         }
-        i += 1;
     }
     None
 }
@@ -102,10 +220,19 @@ fn pool_release(index: usize) {
     }
 }
 
-/// 申请一块栈块的掩码（诊断/自测用）。
+/// 当前被占用的栈块位图（诊断/自测用）。
 #[inline]
 pub fn pool_used_mask() -> usize {
     POOL_USED.load(Ordering::Acquire)
+}
+
+/// 某一块栈的字数（诊断/自测用：把 `pool_used_mask` 的位翻译回尺寸类别）。
+pub fn pool_block_words(block: usize) -> usize {
+    if block < APP_TASK_POOL {
+        Block::by_id(block).words()
+    } else {
+        0
+    }
 }
 
 /// 回收已退役任务占用的栈池块（K5）。
@@ -133,6 +260,19 @@ fn reclaim_pool_blocks() {
     }
 }
 
+/// 立即回收已退役任务占用的栈池块（K5），返回本次归还的块数。
+///
+/// `task_create` 每次都会先做同样的回收（"创建时惰性回收"），所以正常使用不必显式调用；
+/// 这个函数是给诊断/自测与"长时间只有退出、没有创建"的场景用的：让栈资源立刻回到池里。
+pub fn reclaim_stack_blocks() -> usize {
+    port::critical(|| {
+        let before = POOL_USED.load(Ordering::Acquire);
+        reclaim_pool_blocks();
+        let after = POOL_USED.load(Ordering::Acquire);
+        (before & !after).count_ones() as usize
+    })
+}
+
 /// 按 FreeRTOS `xTaskCreate` 的习惯创建一个任务（从静态栈池分配栈与槽位）。
 ///
 /// 参数顺序与 `xTaskCreate` 对齐：`entry, name, stack_words, param, priority`。
@@ -145,12 +285,13 @@ fn reclaim_pool_blocks() {
 ///
 /// 1. 回收已退役任务（[`task_delete_self`]）占用的栈池块；
 /// 2. [`sched::vacant_slot`] 选槽位：优先复用**已退役**的槽位（下标最小者），否则追加；
-/// 3. 从栈池取一块空闲栈（[`APP_TASK_POOL`] 块之一，大小固定 `TASK_STACK_WORDS` 字），
-///    `prepare` 出初始上下文；
+/// 3. 从栈池按 `stack_words` 选**够用的最小尺寸类**（≤256 → 小 256 字；≤512 → 中 512 字；
+///    否则大 1024 字），该类满时向上借用更大的类，然后 `prepare` 出初始上下文（K4）；
 /// 4. [`sched::register`] 装入 TCB 并置就绪。
 ///
-/// 失败条件（返回 `false`）：`stack_words` 为 0 或超出单栈容量、栈池六块全被存活任务占用、
-/// 任务表满且无退役槽位可复用。任何失败路径都不会泄漏栈块。
+/// 失败条件（返回 `false`）：`stack_words` 为 0 或超出单栈容量（> 1024 字）、栈池 7 块全被
+/// 存活任务占用（小/中/大分别为 2/2/3 块）、任务表满且无退役槽位可复用。任何失败路径都不会
+/// 泄漏栈块。
 pub fn task_create(
     entry: TaskEntry,
     name: &'static str,
@@ -167,19 +308,12 @@ pub fn task_create(
         let Some(slot) = sched::vacant_slot() else {
             return false;
         };
-        let Some(block) = pool_acquire() else {
+        let Some(block) = pool_acquire(stack_words) else {
             return false;
         };
-        let stack = &POOL[block];
-        let initial = stack.prepare(app_trampoline);
-        let task = Task::new(
-            slot as u16,
-            name,
-            priority,
-            initial.context(),
-            stack.lower_bound(),
-            stack.upper_bound(),
-        );
+        let view = Block::by_id(block);
+        let (context, lower, upper) = view.prepare(app_trampoline);
+        let task = Task::new(slot as u16, name, priority, context, lower, upper);
         // 记下真实入口与参数；任务第一次被调度时由 `app_trampoline` 读出并调用。
         task.set_app_entry(entry as *const () as usize, param as usize);
         // 记下栈池块下标（K5：退役后由 `reclaim_pool_blocks` 归还）。

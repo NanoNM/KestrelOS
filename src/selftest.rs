@@ -80,6 +80,8 @@
 //! 28. `api.task_stats_snapshot`：运行时任务统计（K11 部分）——`tasks::task_stats/task_find` 快照。
 //! 29. `api.task_delete_reuse`：任务删除 + 槽位/栈池块复用（K5）——`tasks::task_delete_self()` 后内核代释放
 //!     它持有的互斥锁、TCB 退役；下一次 `task_create` 复用同一槽位与同一块栈且不泄漏。
+//! 30. `api.stack_size_classes`：多尺寸静态栈池（K4）——200/400/1024 字请求分别拿到 256/512/1024 字栈并真能运行，
+//!     退役后 `reclaim_stack_blocks()` 归还全部栈块（小/中/大三类都归零）。
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -277,12 +279,18 @@ static PRIO_GO: Semaphore = Semaphore::new(0);
 static PRIO_HELPER_RAN: AtomicU32 = AtomicU32::new(0);
 
 /// 通过 FreeRTOS 风格 API 创建的应用任务：把收到的 `param` 记下，然后阻塞等待
+/// T30 收尾信号：置位后给 `PRIO_GO` 一次，`app_param` 醒来即自删除（K5 回收其槽位/栈块）。
+static APP_PARAM_EXIT: AtomicBool = AtomicBool::new(false);
 /// T26 的唤醒信号（`PRIO_GO`）——它同时充当"低优先级就绪助手"。
 extern "C" fn app_param_entry(param: *mut u8) -> ! {
     APP_PARAM_SEEN.store(param as u32, Ordering::Release);
     loop {
         // 平时阻塞在这里（不占 CPU）；T26 里被 give 唤醒后打标记再回去阻塞。
         if PRIO_GO.take(Timeout::Forever).is_ok() {
+            // T30 收尾：置位后下一次 give 让它自删除（回收其槽位与大栈块，K5）。
+            if APP_PARAM_EXIT.load(Ordering::Acquire) {
+                crate::tasks::task_delete_self()
+            }
             PRIO_HELPER_RAN.store(1, Ordering::Release);
         }
     }
@@ -312,8 +320,27 @@ extern "C" fn del_helper_entry(param: *mut u8) -> ! {
     }
     DEL_SURVIVOR_SEEN.store(param as u32, Ordering::Release);
     loop {
-        let _ = DEL_PARK.take(Timeout::Forever);
+        // T30 收尾时 give 一次 DEL_PARK：醒来即自删除，归还槽位与大栈块。
+        if DEL_PARK.take(Timeout::Forever).is_ok() {
+            crate::tasks::task_delete_self()
+        }
     }
+}
+
+// ---- K4 多尺寸静态栈池用例（T30）资源 ----
+/// 探针任务已运行过的位图（bit i = param 为 i 的探针已跑到）。
+static PROBE_SEEN: AtomicU32 = AtomicU32::new(0);
+/// 置位后所有探针任务自删除（归还栈块）。
+static PROBE_STOP: AtomicBool = AtomicBool::new(false);
+
+/// T30 的探针任务：置位 `PROBE_SEEN` 相应位，然后每 2 tick 醒一次等 `PROBE_STOP`，
+/// 收到后 `task_delete_self()`。函数体很小，能装进 256 字（1 KiB）的小栈块。
+extern "C" fn probe_entry(param: *mut u8) -> ! {
+    PROBE_SEEN.fetch_or(1u32 << (param as u32 & 31), Ordering::AcqRel);
+    while !PROBE_STOP.load(Ordering::Acquire) {
+        sched::delay(2);
+    }
+    crate::tasks::task_delete_self()
 }
 
 /// 永久停放：阻塞在一个永远不会到来的超时上，不再参与调度。
@@ -960,6 +987,147 @@ fn check_task_delete(tally: &mut Tally) {
             && stack_reused
             && no_leak
             && live_ok,
+    );
+}
+
+/// T30 的实现（独立栈帧）：多尺寸静态栈池 + 任务删除回收（K4 剩余 + K5 组合）。
+///
+/// 场景（双 ISA 架构无关）：
+///
+/// 1. **尺寸类生效**：分别以 `stack_words` = 200 / 400 / 1024 创建三个探针任务，读回的
+///    `stack_capacity_words` 必须是 256 / 512 / 1024——即"按请求大小取够用的最小类"、
+///    不再一律发 4 KiB（K4：应用层真正按尺寸分配）；
+/// 2. **真能跑**：三个探针都在自己的栈上跑到置位（`PROBE_SEEN` 三位齐）；
+/// 3. **退役回收**：置 `PROBE_STOP` 后它们各自 `task_delete_self()`；`live_task_count()`
+///    必须回落到基线，且各自那一类栈块的占用位被归还（`pool_used_mask` 小/中/大三段
+///    依次 emptied）；
+/// 4. 收尾：把 T25/T26 用的 `app_param`（阻塞在 `PRIO_GO` 上）与 T29 的存活任务也删掉，
+///    它们占的**大**栈块同样要归还——这是"复用者退出后不再泄漏栈资源"的证据。
+fn check_stack_classes(tally: &mut Tally) {
+    // 计数用掩码：小 = bit0..1，中 = bit2..3，大 = bit4..6（见 tasks::SMALL/MEDIUM/LARGE_BLOCKS）。
+    let small_mask = (1usize << crate::tasks::SMALL_BLOCKS) - 1;
+    let medium_mask = ((1usize << (crate::tasks::SMALL_BLOCKS + crate::tasks::MEDIUM_BLOCKS)) - 1) & !small_mask;
+    let large_mask = ((1usize << crate::tasks::APP_TASK_POOL) - 1) & !small_mask & !medium_mask;
+
+    PROBE_SEEN.store(0, Ordering::Release);
+    PROBE_STOP.store(false, Ordering::Release);
+
+    // ---- 第 0 步：清场。让 T25/T26 的 app_param 与 T29 的存活任务自删除，腾出槽位与大栈块 ----
+    APP_PARAM_EXIT.store(true, Ordering::Release);
+    let _ = PRIO_GO.give();
+    let _ = DEL_PARK.give();
+    let mut base_live = crate::tasks::live_task_count();
+    for _ in 0..30 {
+        base_live = crate::tasks::live_task_count();
+        if base_live == 16 {
+            break;
+        }
+        sched::delay(1);
+    }
+    let cleared = base_live == 16;
+
+    // 请求字数 → 期望拿到的栈容量（字）。
+    let requests: [usize; 3] = [200, 400, 1024];
+    let expect: [usize; 3] = [
+        crate::tasks::SMALL_STACK_WORDS,
+        crate::tasks::MEDIUM_STACK_WORDS,
+        crate::tasks::LARGE_STACK_WORDS,
+    ];
+    let mut created = true;
+    let mut idxs = [usize::MAX; 3];
+    for i in 0..3 {
+        created &= crate::tasks::task_create(probe_entry, "probe", requests[i], i as *mut u8, 4);
+        idxs[i] = crate::tasks::task_find("probe").unwrap_or(usize::MAX);
+        // task_find 只返回第一个同名任务；改用"最后一个新增槽位"的方式定位不可靠，
+        // 因此这里按创建顺序直接读回当前已用的最小空闲槽（见下方循环统计）。
+    }
+    // 逐个统计：按创建顺序，第一/二/三个 probe 的槽位是依次追加的三个不同下标。
+    let mut caps = [0usize; 3];
+    let mut found = 0usize;
+    for slot in 0..crate::tasks::task_count() {
+        if crate::tasks::task_stats(slot).map(|st| st.name) == Some("probe") {
+            if found < 3 {
+                idxs[found] = slot;
+                caps[found] = crate::tasks::task_stats(slot).map(|st| st.stack_capacity_words).unwrap_or(0);
+            }
+            found += 1;
+        }
+    }
+    let classes_ok = found == 3 && caps == expect;
+
+    // 等三个探针都跑到（各自在自己的栈上执行过至少一次打印/置位）。
+    let mut ran = false;
+    for _ in 0..20 {
+        if PROBE_SEEN.load(Ordering::Acquire).count_ones() == 3 {
+            ran = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    let used_during = crate::tasks::pool_used_mask();
+    // 三个探针各占一块（小 1 + 中 1 + 大 1）：大小类互不串用。
+    let distinct_classes = used_during.count_ones() == 3
+        && used_during & small_mask != 0
+        && used_during & medium_mask != 0
+        && used_during & large_mask != 0;
+
+    // 收尾：让三个探针自删除（各自收到 PROBE_STOP 后 exit_current → 标记退役）。
+    PROBE_STOP.store(true, Ordering::Release);
+    let mut all_retired = false;
+    for _ in 0..30 {
+        let probes_gone = (0..crate::tasks::task_count())
+            .filter(|&slot| {
+                crate::tasks::task_stats(slot)
+                    .map(|st| st.name == "probe" && !st.retired)
+                    .unwrap_or(false)
+            })
+            .count()
+            == 0;
+        if probes_gone && crate::tasks::live_task_count() == base_live {
+            all_retired = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    // 惰性回收只发生在 `task_create` 里；这里显式触发一次，把三个栈块立刻还给池子。
+    let freed = crate::tasks::reclaim_stack_blocks();
+    let used_after = crate::tasks::pool_used_mask();
+    let small_freed = used_after & small_mask == 0;
+    let medium_freed = used_after & medium_mask == 0;
+    let large_freed = used_after & large_mask == 0;
+    let live = crate::tasks::live_task_count();
+
+    crate::kprintln!(
+        "  [diag] stack_classes cleared={} created={} classes_ok={} caps={}/{}/{} found={} ran={} distinct={} used_during={:#08x} freed={} used_after={:#08x} small_freed={} medium_freed={} large_freed={} retired_ok={} live={}",
+        cleared,
+        created,
+        classes_ok,
+        caps[0],
+        caps[1],
+        caps[2],
+        found,
+        ran,
+        distinct_classes,
+        used_during,
+        freed,
+        used_after,
+        small_freed,
+        medium_freed,
+        large_freed,
+        all_retired,
+        live
+    );
+    tally.check(
+        "api.stack_size_classes",
+        cleared
+            && created
+            && classes_ok
+            && ran
+            && distinct_classes
+            && small_freed
+            && medium_freed
+            && large_freed
+            && all_retired,
     );
 }
 
@@ -1728,6 +1896,9 @@ extern "C" fn orch_entry() -> ! {
     // ---------------- T29: 任务删除 + 槽位/栈池块复用（K5，`tasks::task_delete_self`）----------------
     // 同样放进独立函数：这一段的局部变量与格式化打印开销不小。
     check_task_delete(&mut tally);
+
+    // ---------------- T30: 多尺寸静态栈池（K4 剩余）+ 退役归还（K5）----------------
+    check_stack_classes(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);
