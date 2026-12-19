@@ -6,7 +6,15 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
-### 第十三轮（续 8，最新，2026-12-19）—— 内核补全 K12（部分）：每任务栈底护栏（ARM 自测 37 / RISC-V 32）
+### 第十五轮（最新，2026-12-20）—— F407 实机复测：release 37/37；KI-031 debug 停滞复现并取证（无代码改动）
+
+- `./hw.sh --selftest --speed 1000 --timeout 25 --log …`（release，platform-stm32f407）：**37/37 全部通过**，实机 diag 含 `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`、`tickless suspends=1 credited=20 max_bulk=20 delay20_elapsed=20 delay1_elapsed=1`、`task_guard … region0_enabled=true rbar=0x20005fe0 rasr=0x10000009 cleared_for_orch=true`。原始日志入库 `docs/evidence/f407-release-selftest-2026-12-20.log`。→ 实机证据从"旧 25 条 25/25"升级为当前全量 37 条。
+- `./hw.sh --debug --selftest --speed 1000 --timeout 20`：RTT 停在 `自测套件`，退出码 1（KI-031 可重复复现；日志 `docs/evidence/f407-debug-selftest-2026-12-20.log`）。
+- SWD 取证（debug ELF：`TICK_COUNT=0x20002004`、`READY=0x2001f324`、`CURRENT=0x2001f918`、`_SEGGER_RTT` up `wr_off=0x20000184`、`SYST_*`/`SCB->*`）：`wr_off` 钉在 `0x15c`；`TICK_COUNT` 5.49 s +3141 ≈ **572 拍/s**（标称 1000）；`ICSR` 采样恒 `VECTACTIVE=0x0F`（SysTick 内）、`RETTOBASE=1`、`PENDSVSET` 从未置位；`SHPR3=0xF0F00000`（SysTick=PendSV=0xF0）；`SYST_CSR=0x00010007`、`RVR=0x3E7F`；`CURRENT=0`、`READY=0x0003fffe`（17 个就绪）五次不变；tickless 计数全 0；8 次 halt 的 PC/LR 全在 `sched::on_tick`（sched.rs:389）/`timer::on_tick`（timer.rs:310）/`highest_ready_priority`/`Task::effective_priority`/`TaskSlot::get` 等 tick 路径。
+- 结论（高置信度）：**debug 构建每拍内核记账工作 ≈1.75 ms > 1 ms 节拍周期 → SysTick 退出前再次挂起、与 PendSV 同优先级不能抢占 → CPU 常驻 SysTick、线程饿死**（与历史 debug tick 循环 1.137 ms 一致）。非 MPU、非栈溢出（K3 哨兵无输出）、非用户锁死锁。对照：同探针 release 演示固件 ≈955–1000 拍/s、`ICSR=0`（线程模式）。H743 未接板未复测。KI-031 仍 🟥 OPEN，未改代码。
+- 详见 `docs/ki-031-reproduction.md`；README / known-issues（§1 基线、KI-031、KI-007、§3 第十五轮）/ 路线图（M8 边界关闭、基线、进度日志）/ `docs/stm32f407-port-log.md` §5 / handover 快照 / app-writing-guide 已同步。
+
+### 第十三轮（续 8，2026-12-19）—— 内核补全 K12（部分）：每任务栈底护栏（ARM 自测 37 / RISC-V 32）
 
 - `src/kernel/task.rs`：`Task.stack_guarded: AtomicBool` + `stack_guarded()/set_stack_guarded()`。
 - `src/kernel/sched.rs`：`GUARDED_TASKS: AtomicUsize`、`set_guarded(index, bool)`、`guards_in_use()`、`current_guarded()`、`current_stack_bounds() -> Option<(usize, usize)>`。
@@ -19,7 +27,7 @@
 - **K12 记 🟡 部分**：未做——通用非特权应用任务创建 API、每任务数据/只读区域、RISC-V U 模式与按任务 PMP 区域、可配置故障降级策略。K1–K11 ✅，K12 部分；KI-001 仍 OPEN（ARM 最小切片 + 每任务栈护栏），KI-002（死锁检测/优先级天花板）、KI-032（删除其它任务）仍 OPEN，KI-007 已修（ARM），KI-016 更新为"可按任务启用护栏"。
 - 实机仍未复测（探针无响应）。
 
-### 第十三轮（续 7，最新，2026-12-19）—— 内核补全 K10：tickless idle（ARM 自测 36 / RISC-V 32）
+### 第十三轮（续 7，2026-12-19）—— 内核补全 K10：tickless idle（ARM 自测 36 / RISC-V 32）
 
 - `src/kernel/port.rs`：`install_tickless(reprogram: fn(u32)->u32, elapsed: fn()->u32, rearm: fn())`、`tickless_installed()`、`tick_reprogram(ticks)->Option<u32>`、`tick_elapsed()->u32`、`tick_rearm()`。
 - 新文件 `src/kernel/tickless.rs`（`kernel/mod.rs` 加 `pub mod tickless;`）：`MAX_SLEEP_TICKS=32`；`prepare() -> Option<u32>`（未装钩子/未启动/有就绪任务 → None；`next = sched::next_wakeup()`；want = 距最近截止的拍数截到 32，<2 → None；`port::tick_reprogram(want)` 成功则 `BULK_IN_FLIGHT=programmed`、`SUSPENDS+1`）；`on_tick_isr()`（swap 取批量标记）；`publish_skipped(first, n)`（逐拍 `ipc::publish_tick`）；`note_credited(n)`；`resume(programmed)`（若标记还在=提前唤醒：`tick_elapsed().min(programmed)` → `time::advance` + `publish_skipped` + `note_credited` + `sched::wake_expired()` → `port::request_switch()`；最后 `tick_rearm()`）。诊断 `suspend_count()/credited_ticks()/max_bulk()/bulk_in_flight()`。

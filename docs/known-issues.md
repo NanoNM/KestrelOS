@@ -26,9 +26,10 @@
 > 以下都是**当前真实存在**的边界。写功能说明、评审、或对外宣称能力时不得越过它们。
 > §1 末尾另保留两条已修复条目的历史记录（KI-017 / KI-018），只为让"曾经未修复"这件事可追溯。
 >
-> **当前基线（2026-12-19 第十三轮，第十四轮同步）**：QEMU ARM **37/37**、RISC-V **32/32**（debug/release/英文）；
-> 负向测试 6 条全过；**实机 STM32F407 release 自测为 25/25（旧 25 条测试集），当前 37 条未复测**（探针无响应，见 KI-031）；
-> STM32H743 release 22/25（旧测试集）。§3 里各轮记录的数字是**当时的**断言数（历史值，按规则不改写）。
+> **当前基线（2026-12-20 第十五轮复测后）**：QEMU ARM **37/37**、RISC-V **32/32**（debug/release/英文）；
+> 负向测试 6 条全过；**实机 STM32F407 release 自测 37/37 全过（2026-12-20 复测，含 FPU/tickless/每任务护栏；日志 `docs/evidence/f407-release-selftest-2026-12-20.log`）**；
+> F407 **debug** 自测停滞已复现并取证（见 KI-031 与 `docs/ki-031-reproduction.md`：debug 每拍内核开销超 1 ms 周期 → SysTick 饿死线程）；
+> STM32H743 release 22/25（旧测试集，本次未接板复测）。§3 里各轮记录的数字是**当时的**断言数（历史值，按规则不改写）。
 
 | 编号 | 状态 | 严重度 | 一句话 | goto 锚点 |
 | --- | --- | --- | --- | --- |
@@ -38,7 +39,7 @@
 | [KI-004](#ki-004) | 🟥 OPEN | 中 | 优先级继承只沿"互斥锁等待链"传播，不覆盖信号量/队列/IPC 等待 | `src/kernel/sched.rs:388`（`recompute_effective_priorities`） |
 | [KI-006](#ki-006) | 🟥 OPEN | 中 | 内核不变式基本靠 `debug_assert!`，release 下其余 15 处断言仍全部消失（3 处调用方违约已改为始终生效） | `grep -rn debug_assert src/kernel` |
 | [KI-008](#ki-008) | 🟨 MITIGATED | 中 | 已有第一个真实芯片端口（STM32H743）：演示固件与应用固件实机跑通；但自测未过、时钟未校准、UART/PLL/Cache/实机负向测试均未做 | `docs/porting-guide.md` §4、`docs/stm32h743-port-log.md` |
-| [KI-031](#ki-031) | 🟥 OPEN | 高（实机自测） | 实机 **debug** 自测固件停滞（STM32H743 失败若干条后停住、STM32F407 打印到"自测套件"即停）；STM32H743 的 **release** 自测另为 22/25（非特权任务 3 条失败），而 STM32F407 release 为 **25/25**；根因未查明（已排除 MPU） | `src/selftest.rs`（`orch_entry` / `unpriv_*`）、`src/platform/stm32h743.rs`、`src/platform/stm32f407.rs`（`init`）、`docs/stm32h743-port-log.md` §5.2、`docs/stm32f407-port-log.md` §5.2 |
+| [KI-031](#ki-031) | 🟥 OPEN | 高（实机自测） | 实机 **debug** 自测固件停滞（STM32F407 打印到"自测套件"即停；2026-12-20 已复现并取证：debug 每拍内核开销 ≈1.75 ms > 1 ms 节拍周期 → CPU 常驻 SysTick、线程饿死，见 `docs/ki-031-reproduction.md`）；STM32H743 release 22/25（非特权任务 3 条失败、未复测）；**F407 release 37/37 全过（2026-12-20）** | `src/kernel/sched.rs`（`on_tick`）、`src/kernel/timer.rs`（`on_tick`）、`src/selftest.rs`（`orch_entry` / `unpriv_*`）、`src/platform/stm32h743.rs`、`docs/ki-031-reproduction.md`、`docs/stm32f407-port-log.md` §5.2 |
 | [KI-009](#ki-009) | 🟥 OPEN | 中 | x86-64 / LoongArch / MIPS 端口不存在 | `docs/architecture.md` 状态矩阵 |
 | [KI-010](#ki-010) | 🟥 OPEN | 中 | RISC-V：无独立陷阱栈、无嵌套中断/优先级/PLIC/外部中断 | `src/arch/riscv32/switch.rs`、`docs/riscv-port-log.md` §6 |
 | [KI-011](#ki-011) | 🟥 OPEN | 中 | 单核假设、无 SMP；原子序语义按单核实现，不能直接搬到多核 | `src/kernel/sched.rs:59`（`MAX_TASKS`） |
@@ -263,6 +264,20 @@
   4 KiB 静态栈被踩坏后表现就是"停住且无 panic 输出"；也可能是实机节拍/异常路径在 debug 下的时序问题。
   取证方法：halt 后读各任务 TCB 的 PSP/使用字数与栈哨兵、读 `SCB->ICSR`/`SysTick->VAL`。
 
+- **2026-12-20 追加（实机复现 + 根因取证，详见 `docs/ki-031-reproduction.md`，原始日志 `docs/evidence/`）**：
+  - **复现**：`./hw.sh --debug --selftest --speed 1000 --timeout 20 --log …` → RTT 停在 `自测套件`，退出码 1（可重复）；
+    同一块板同一天 `./hw.sh --selftest --speed 1000`（release）→ **37/37 全部通过**（含 K9 FPU `fpu_frame_saves=14`、K10 tickless `credited=20`、K12 护栏 `region0_enabled=true`）。
+    → 实机证据从"旧 25 条 25/25"更新为 **F407 release 当前 37 条 37/37**。（此前"探针无响应"是当时板子/探针状态；`probe-rs info` 不带 `-v` 自动识别芯片名失败，但 `-v --protocol swd --speed 1000` 可见 Debug Port DPv1 / Cortex-M4，`hw.sh` 正常。）
+  - **读数（debug 固件停滞中，SWD）**：RTT `wr_off` 钉在 `0x15c` 不再前进；`time::TICK_COUNT` 仍在涨但只有 **≈572 拍/s**（83075→86216 / 5.49 s；标称 1000）；
+    `SCB->ICSR` 采样恒为 `VECTACTIVE=0x0F`（异常 15 = SysTick 正在执行）、`RETTOBASE=1`、`PENDSTSET` 时有时无、`PENDSVSET`(bit28) 从未置位；
+    `SCB->SHPR3=0xF0F00000`（SysTick 与 PendSV 同为最低 `0xF0`）；`SYST_CSR=0x00010007`、`RVR=0x3E7F`=15999（16 MHz/16000=1 kHz，SysTick 配置正确）；`SHCSR=0x00010800`（SYSTICKACT）；`sched::CURRENT=0`、`READY=0x0003fffe`（17 个任务就绪）连续 5 次不变；tickless 计数全 0（idle 从未运行）。
+    8 次独立 halt（`probe-rs debug -c break -c "info reg"`）的 `xPSR` IPSR 全部 = `0x0F`（都在 SysTick 里），PC/LR 符号化全在 tick 路径：`sched::on_tick`（sched.rs:389）、`timer::on_tick`（timer.rs:310）、`highest_ready_priority`（sched.rs:128）、`Task::effective_priority`（task.rs:364/366）、`TaskSlot::get` / `TaskTable::get`（task.rs:734/795）、`ipc::Queue<8,1>::try_send`（ipc.rs:216）。
+  - **对照**：同一探针下 release 演示固件 `TICK_COUNT` 9188→15400 / 6.50 s ≈ 955 拍/s（含读取停顿，≈1000），`ICSR=0`（线程模式）。
+  - **结论（高置信度，基于直接测量）**：F407 **debug** 自测停滞 = **debug（未优化）构建里 SysTick 每拍的内核记账工作耗时超过 1 ms 节拍周期**（本轮实测 ≈1.75 ms/拍；与此前 `docs/realtime-measurements-f407.md` 的 debug tick 循环 18197 周期=1.137 ms 一致，K6–K12 新增每拍扫描后更慢）。
+    SysTick 退出前下一次已挂起，它与 PendSV 同为最低优先级不能互相抢占 → CPU 一直被尾链回 SysTick，**线程模式饿死**：任务不再推进（RTT 冻结），节拍中断仍空转。**不是** MPU、**不是** 栈溢出（K3 哨兵 `fail_fast` 无输出）、**不是**用户锁死锁；上一轮"栈被踩坏"的怀疑没有被本次读数支持（未观测到任何任务或全速跑用户代码的 PC）。
+  - **仍未做 / 边界**：未实施修复（KI-031 保持 🟥 OPEN）；H743 的 debug 停滞与 release 22/25 是否同因**未复测**（本次无 H743 板）；未直接测单次 ISR 入口→出口周期数（由 `TICK_COUNT` 增长速率反推）；未细分 `on_tick` 内哪一段最贵。
+  - **修复方向**：给节拍热路径减负或让 debug 构建也优化（或 debug 自测降低 tick 频率）；加"上一拍耗时/tick 超周期"诊断（DWT CYCCNT 或平台周期钩子）；工程纪律：实机自测/实时性证据一律用 release。仅把 SysTick 优先级调到高于 PendSV 不解决超周期，线程仍饿死。
+
 ### KI-002
 - **状态**：🟥 **部分修复（OPEN：超时与递归已落地〔K8〕；死锁检测/优先级天花板仍未做）** ｜ 严重度：高（可用性 / 实时性） ｜ 登记：2026-12-18 第三轮
 - **K8 已实现**（2026-12-19 第十三轮续 3）：`Mutex::lock_timeout(Timeout) -> Result<(), WaitError>`（到期返回 `Err(Timeout)`，
@@ -324,7 +339,7 @@
   `EXC_RETURN`（`0xFFFFFFFD` / `0xFFFFFFED`）。`apply_thread_privilege` 置 FPCA。
 - **回归证据**：断言 `api.fpu_context_saved_on_switch`（ARM 专属）：两个同优先级浮点任务各 6 轮 `x = black_box(x)*1.5`
   并每轮 `delay`，结果与 `seed*1.5^6` 逐位相等；diag debug `fpu_frame_saves=20 ctrl_readback=0x6 a_switches=11 b_switches=7`、
-  release `fpu_frame_saves=14`。ARM **37/37**（debug/release/英文）、RISC-V **32/32**。**F407 实机未复测**（探针无响应）。
+  release `fpu_frame_saves=14`。ARM **37/37**（debug/release/英文）、RISC-V **32/32**。**F407 实机已验证**（2026-12-20 release 自测 37/37，实机 `fpu_frame_saves=14 ctrl_readback=0x6`；日志 `docs/evidence/f407-release-selftest-2026-12-20.log`）。
 - **仍存在的边界**：S16–S31 已实现但自测未单独构造"跨切换的 s16–s31"断言；浮点任务每个异常帧多 104 B 栈；
   RISC-V 若将来要浮点需 `riscv32imafc` 目标与扩展陷阱帧（未做）。
 - **修复方向（RISC-V，未做）**：`riscv32imafc` 目标 + 扩展陷阱帧 + `mstatus.FS` 管理。
@@ -661,3 +676,4 @@
 | 2026-12-19 | 第十三轮（续 7，内核补全 K10） | **tickless idle**：`kernel::port::install_tickless(reprogram, elapsed, rearm)` 三个可选钩子；新 `src/kernel/tickless.rs`（`prepare` 在无就绪任务时算 `next_wakeup` 并截到 `MAX_SLEEP_TICKS=32`、`on_tick_isr` 取批量标记、`publish_skipped` 补发节拍事件、`resume` 处理提前唤醒并 `tick_rearm`、诊断 `suspend_count/credited_ticks/max_bulk`）；`sched::next_wakeup/wake_expired`、`time::advance`；ARM `cpu::tick_reprogram/tick_elapsed/tick_rearm`（SysTick RVR/CVR，`init_tick_timer` 记录 `TICK_PERIOD_CYCLES` 并注册钩子）、`SysTick` 入口批量补记 `bulk-1` 拍；`runtime::idle_entry` 改为 `tickless::prepare()`→`cpu::idle()`→`resume(n)`。新断言 `api.tickless_idle`（ARM 专属，diag debug `tickless suspends=1 credited=19 max_bulk=19 delay20_elapsed=20 delay1_elapsed=1 ok=true`、release `credited=20`）；`ipc.isr_tick_events` 不回归（补发节拍事件）。自测数 ARM **36/36**（debug/release/英文）、RISC-V **32/32**（debug/release）；负向 6 条全过；0 warning；F407 `.text 0x1a6a8` `.data 0x2e8` `.bss 0x1d334`（实机未复测）。 |
 | 2026-12-19 | 第十三轮（续 8，内核补全 K12 部分） | **每任务栈底护栏（ARM）**：`Task.stack_guarded: AtomicBool`（`stack_guarded/set_stack_guarded`）；`sched::set_guarded(index,bool)`（`GUARDED_TASKS` 计数）、`current_guarded()`、`current_stack_bounds()`、`guards_in_use()`；`mpu::arm_task_stack_guard(lower)`（区域 0 = `[lower&!31 -32, lower&!31)`，32 B、AP=0、XN）、`mpu::region_config(index)` 读回；`switch::apply_thread_privilege` 在 `guards_in_use()` 时按当前任务装/撤区域 0（无任务启用护栏时完全不碰区域 0）；门面 `tasks::task_enable_stack_guard(index)`。新断言 `m7.per_task_stack_guard`（ARM 专属，diag `task_guard created=true api=true stack_lower=0x200059d8 region0_enabled=true rbar=0x200059a0 expect_base=0x200059a0 rasr=0x10000009 cleared_for_orch=true ok=true`）→ ARM **37/37**（debug/release/英文）、RISC-V **32/32**（debug/release，0 warning）；负向 6 条全过（`mpu-guard` 不回归）；F407/H743 各 release 构建 0 warning，F407 `.text 0x1ab74` `.data 0x2e8` `.bss 0x1d33c`（实机未复测）。K12 记 🟡 部分（见 plan K12 未做清单）；KI-001 / KI-016 相应更新为"已有每任务栈底护栏"。 |
 | 2026-12-19 | 第十四轮（文档一致性同步） | 按用户指出的三份文档漂移做一次对齐：**README** 修掉"F407 25/25"的含糊口径（明确"25/25 是旧 25 条测试集、当前 37 条待复测"）、工具链改 `thumbv7em-none-eabihf`、删除"互斥锁不可递归且无超时 / 无按任务 MPU 区域"这类已失效边界、API 列表补 `task_delete_self`/通知/定时器/统计/护栏、路线图段落把 M8 标为已完成；**本文件** §1 增加"当前基线（ARM 37 / RISC-V 32；F407 25/25 为旧测试集）"并把 KI-007 从 OPEN 改为 🟩 FIXED（补修复方案 + 回归证据 + 剩余边界）、KI-016 更新为"K12 已可按任务启用护栏"、KI-030 的已提供项补全；**飞控路线图** 把 M8 从"未实现"改为 ✅ 已完成（勾选框、证据、边界）并同步 `M10–M11` 依赖、`F407 25/25` 旧测试集口径、M13 的 KI-002/KI-016 现状。另同步 `docs/architecture.md`（`Mutex` 可 `lock_timeout`、新增 `RecursiveMutex` 行、已知限制改写）、`docs/writing-a-task.md`（FPU 可用、`task_delete_self` 与槽位/栈块复用、尺寸类栈分配、`RecursiveMutex`）与 `KestrelOS_handover.md`（文首加"当前状态快照"指向本文件 §1 与 `kernel-completion-plan.md`，历史章节保留原样）。仅文档，无代码改动，未重跑自测；三处口径统一为：ARM 自测 **37/37**、RISC-V **32/32**，F407 实机 25/25 仅指**旧 25 条测试集**（当前 37 条待复测）。 |
+| 2026-12-20 | 第十五轮（实机复测 + KI-031 取证，文档与证据） | 重新接通 F407（J-Link）：`./hw.sh --selftest --speed 1000` **release 37/37 全过**（首次实机跑通当前全量断言：FPU `fpu_frame_saves=14 ctrl_readback=0x6`、tickless `suspends=1 credited=20 max_bulk=20`、护栏 `region0_enabled=true rbar=0x20005fe0 rasr=0x10000009`），日志存 `docs/evidence/f407-release-selftest-2026-12-20.log`；`./hw.sh --debug --selftest` 停滞复现（日志 `docs/evidence/f407-debug-selftest-2026-12-20.log`）。SWD 取证：`TICK_COUNT` 仍涨但 ≈572 拍/s、`ICSR` 恒 `VECTACTIVE=0x0F`（SysTick 内）且 `PENDSVSET` 从未置位、`SHPR3=0xF0F00000`、`RVR=0x3E7F`、`CURRENT=0`/`READY=0x0003fffe` 不变、tickless 计数全 0、8 次 halt 的 PC/LR 全在 tick 路径 → **debug 每拍内核开销 ≈1.75 ms > 1 ms 周期，SysTick 尾链自循环、线程饿死**（与早期 debug tick 1.137 ms 实测一致）；非 MPU、非栈溢出、非用户锁死锁。新建 `docs/ki-031-reproduction.md`（复现步骤+原始读数+对照+修复方向）；§1 基线/KI-031/KI-007 明细、README、路线图（M8 边界关闭、基线、进度日志）、F407 端口日志、handover 快照、app-writing-guide 同步为「F407 release 37/37 已实机复测；debug 停滞已定位未修复（KI-031 仍 🟥 OPEN）；H743 未复测」。仅文档+日志证据，无代码改动，QEMU 自测未重跑。 |

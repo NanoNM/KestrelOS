@@ -97,13 +97,13 @@ probe-rs attach   --chip STM32F407VE --protocol swd $ELF > log &
   平台与内核不需要改。
 - QEMU 平台 `resolve()` 恒 `None`，`platform::gpio::*` 自动空操作。
 
-## 5. 已验证 / 未通过（实机 STM32F407，2026-12-19）
+## 5. 已验证 / 未通过（实机 STM32F407，2026-12-19 首测；2026-12-20 复测更新）
 
 ### 5.1 已实测通过
 
 | 固件 | 证据 |
 | --- | --- |
-| **release 自测** `platform-stm32f407,selftest` | **25/25 全部通过**（RTT 日志；当时 25 条断言。2026-12-19 晚新增 `api.set_self_priority_preempts` / `api.delay_periodic_no_drift` 两条 → QEMU ARM 27/27、RISC-V 25/25；**F407 实机复测因探针 `Target device did not respond` 暂未做**）。摘录：`架构：ARM Cortex-M4F / STM32F407 (J-Link SWD, HSI 16 MHz)`、M2 `1000 Hz`、`延时精度 : 实测 5 tick（期望 5）`、`轮转观测 : A=3648 B=4333，窗口内切换 9 次`、`[diag] unpriv exit_code=Some(58391) report=Some(20909) …` → `[通过] m7.unprivileged_task_syscalls`、`[diag] unpriv_bad terminated=true faults=1 last_addr=0x20000000 lock3_released=true` → `[通过] m7.fault_terminates_unprivileged_task`、`[diag] task_create created=true param_seen=0x5a too_big_rejected=true tasks=19` → `[通过] api.task_create_with_param`、`自测结果 : 25/25 通过 / 自测结论：全部通过` |
+| **release 自测（2026-12-20 复测：当前 37 条）** `platform-stm32f407,selftest` | **37/37 全部通过**（RTT 日志 `docs/evidence/f407-release-selftest-2026-12-20.log`；含 `api.fpu_context_saved_on_switch` diag `fpu_frame_saves=14 ctrl_readback=0x6`、`api.tickless_idle` diag `suspends=1 credited=20 max_bulk=20`、`m7.per_task_stack_guard` diag `region0_enabled=true rbar=0x20005fe0 rasr=0x10000009 cleared_for_orch=true`；命令 `./hw.sh --selftest --speed 1000 --timeout 25`，约 1 s 内跑完并打印 `自测结果 : 37/37 通过 / 自测结论：全部通过`）。**2026-12-19 首次实机记录（当时断言集）**：**25/25 全部通过**（RTT 日志；当时 25 条断言。2026-12-19 晚新增 `api.set_self_priority_preempts` / `api.delay_periodic_no_drift` 两条 → QEMU ARM 27/27、RISC-V 25/25；**F407 实机复测因探针 `Target device did not respond` 暂未做**）。摘录：`架构：ARM Cortex-M4F / STM32F407 (J-Link SWD, HSI 16 MHz)`、M2 `1000 Hz`、`延时精度 : 实测 5 tick（期望 5）`、`轮转观测 : A=3648 B=4333，窗口内切换 9 次`、`[diag] unpriv exit_code=Some(58391) report=Some(20909) …` → `[通过] m7.unprivileged_task_syscalls`、`[diag] unpriv_bad terminated=true faults=1 last_addr=0x20000000 lock3_released=true` → `[通过] m7.fault_terminates_unprivileged_task`、`[diag] task_create created=true param_seen=0x5a too_big_rejected=true tasks=19` → `[通过] api.task_create_with_param`、`自测结果 : 25/25 通过 / 自测结论：全部通过` |
 | **演示固件** `platform-stm32f407`（release） | M1、M2（1000 Hz）、M3（`切换前 MSP : 0x1000fe90`、`线程使用 PSP : true`、双栈分离 true）、M5 任务表、M6 IPC；周期报告 `task0：tick = 4005, 毫秒 = 4005, pendsv = 8018, 切换 = 8014, psp = 0x20003060, 栈用量 = 222/1024 字, 哨兵 完好`、`task1：tick = 4006, … 栈用量 = 176/1024 字, 哨兵 完好`；无 panic |
 | **应用固件** `platform-stm32f407,app`（release 与 debug） | RTT 日志：`Kestrel 应用固件`、`示例任务创建结果: producer=true consumer=true heartbeat=true`、`[consumer@1] msg seq=1000 sent_at_tick=1 (name ptr=0x8006408)`（release）/`[consumer@55] …`（debug）、`[heartbeat] id=1 tick=2 hz=1000 tasks=4 state=RUNNING`；debug 也正常 |
 | 节拍频率（间接） | 应用/演示日志中 `tick` 与 `毫秒` 相等且每 ~200/500 tick 一条；演示 release `tick=1005/2005/3005/4005` 对应 ~1 s 间隔；SysTick 读回 `LOAD=0x3E7F=15999`、`CTRL=0x00010007` |
@@ -112,7 +112,7 @@ probe-rs attach   --chip STM32F407VE --protocol swd $ELF > log &
 
 - `platform-stm32f407,selftest` **debug** 构建：RTT 只打印到 `自测套件` 一行（含 M1/M2 头部），随后**再无输出**；
   20 s 内无进展，重新 attach 也无新字节 → 固件停住（不是 attach 丢包）。
-- 同一份 debug 代码在 QEMU ARM 是 25/25；同一块 F407 上 **release 自测 25/25、debug/release 应用固件与演示固件都正常**。
+- 同一份 debug 代码在 QEMU ARM 是 37/37（当前）／25/25（当时）；同一块 F407 上 **release 自测 37/37（2026-12-20）／25/25（2026-12-19）、debug/release 应用固件与演示固件都正常**。
 - 与 H743 debug 自测"失败若干条后停滞"归为同一类问题（只在实机 + debug 自测出现），已并入 **KI-031**。
 - 当前怀疑（未证实）：debug 构建下自测任务（尤其打印最多的 orch）栈用量超过 4 KiB 静态栈，踩坏相邻静态量；
   或实机节拍/异常路径在 debug 下的时序问题。需要进一步取证（栈高水位、halt 后读 PC/PSP）。
@@ -121,7 +121,10 @@ probe-rs attach   --chip STM32F407VE --protocol swd $ELF > log &
 
 - HSE + PLL 168 MHz、Flash 等待周期/预取、OVER-DRIVE：**未做**（当前 HSI 16 MHz）。
 - UART 控制台、实机负向测试（`--neg`）、`run.sh` 一键实机入口：**未做**。
-- 实机 debug 自测 25/25：**未达到**（KI-031）。
+- 实机 debug 自测：**未达到**（KI-031）。2026-12-20 复测仍停在 `自测套件`（20 s 无新字节），并完成 SWD 取证：
+  RTT `wr_off` 钉在 `0x15c`；`TICK_COUNT` 仍涨但只有 ≈572 拍/s（标称 1000）；`ICSR` 采样恒为 `VECTACTIVE=0x0F`（在 SysTick 里）、`PENDSVSET` 从未置位；
+  `CURRENT=0`、`READY=0x0003fffe`（17 个任务就绪）不变；tickless 计数全 0；8 次 halt 的 PC/LR 全在 `sched::on_tick` / `timer::on_tick` / `highest_ready_priority` / `effective_priority` / `TaskSlot::get` 等 tick 路径。
+  判断：**debug 构建每拍内核开销 ≈1.75 ms > 1 ms 节拍周期 → CPU 常驻 SysTick、线程饿死**（与早期 debug tick 循环 1.137 ms 的实测一致）。完整读数、对照与修复方向见 **`docs/ki-031-reproduction.md`**；原始日志 `docs/evidence/f407-debug-selftest-2026-12-20.log`。
 - 实时性实测（2026-12-19 已做第一批：节拍抖动/漂移、IPC 唤醒、切换往返，见 `docs/realtime-measurements-f407.md`）；实机**外部中断延迟**、最长关中断、WCET 仍未测。
 - F407 板上 LED 的实际引脚与极性：平台不假设，由用户在 `user/led.rs` 声明；本轮未验证 GPIO 输出波形（仅固件自检通过）。
 - CCM 上放启动栈与 RTT 缓冲是 F407 特有做法；若将来开 DMA 或需要调试器在运行中可靠读 RAM，需重新评估。
