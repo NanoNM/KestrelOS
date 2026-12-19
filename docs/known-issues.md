@@ -25,6 +25,10 @@
 
 > 以下都是**当前真实存在**的边界。写功能说明、评审、或对外宣称能力时不得越过它们。
 > §1 末尾另保留两条已修复条目的历史记录（KI-017 / KI-018），只为让"曾经未修复"这件事可追溯。
+>
+> **当前基线（2026-12-19 第十三轮，第十四轮同步）**：QEMU ARM **37/37**、RISC-V **32/32**（debug/release/英文）；
+> 负向测试 6 条全过；**实机 STM32F407 release 自测为 25/25（旧 25 条测试集），当前 37 条未复测**（探针无响应，见 KI-031）；
+> STM32H743 release 22/25（旧测试集）。§3 里各轮记录的数字是**当时的**断言数（历史值，按规则不改写）。
 
 | 编号 | 状态 | 严重度 | 一句话 | goto 锚点 |
 | --- | --- | --- | --- | --- |
@@ -33,7 +37,6 @@
 | [KI-002](#ki-002) | 🟥 OPEN（K8 已补超时与递归；仍无天花板/死锁检测） | 高（可用性） | 互斥锁已可限时等待（`lock_timeout`）且提供递归锁 `RecursiveMutex`；仍**无死锁检测/等待图环检测/多锁原子获取**——超时只是逃生口，不是防死锁 | `src/kernel/sync.rs`（`MutexCore::acquire` / `MutexCore::handoff`）、`docs/kernel-completion-plan.md` K8 |
 | [KI-004](#ki-004) | 🟥 OPEN | 中 | 优先级继承只沿"互斥锁等待链"传播，不覆盖信号量/队列/IPC 等待 | `src/kernel/sched.rs:388`（`recompute_effective_priorities`） |
 | [KI-006](#ki-006) | 🟥 OPEN | 中 | 内核不变式基本靠 `debug_assert!`，release 下其余 15 处断言仍全部消失（3 处调用方违约已改为始终生效） | `grep -rn debug_assert src/kernel` |
-| [KI-007](#ki-007) | 🟩 FIXED（ARM，K9）；RISC-V 无 FPU 不适用 | 中 | ~~无 FPU 上下文~~ → ARM 已切换 `thumbv7em-none-eabihf`、开 CPACR、PendSV 按帧类型保存/恢复（硬件扩展帧 S0–S15/FPSCR + `vstmdb` S16–S31）；RISC-V RV32IMAC 无硬件浮点（软浮点库） | `src/arch/armv7m/switch.rs`（`PendSV`）、`src/arch/armv7m/mod.rs`（`cpu::enable_fpu`）、`src/selftest.rs`（`fpu_task_entry` / `check_fpu_context`） |
 | [KI-008](#ki-008) | 🟨 MITIGATED | 中 | 已有第一个真实芯片端口（STM32H743）：演示固件与应用固件实机跑通；但自测未过、时钟未校准、UART/PLL/Cache/实机负向测试均未做 | `docs/porting-guide.md` §4、`docs/stm32h743-port-log.md` |
 | [KI-031](#ki-031) | 🟥 OPEN | 高（实机自测） | 实机 **debug** 自测固件停滞（STM32H743 失败若干条后停住、STM32F407 打印到"自测套件"即停）；STM32H743 的 **release** 自测另为 22/25（非特权任务 3 条失败），而 STM32F407 release 为 **25/25**；根因未查明（已排除 MPU） | `src/selftest.rs`（`orch_entry` / `unpriv_*`）、`src/platform/stm32h743.rs`、`src/platform/stm32f407.rs`（`init`）、`docs/stm32h743-port-log.md` §5.2、`docs/stm32f407-port-log.md` §5.2 |
 | [KI-009](#ki-009) | 🟥 OPEN | 中 | x86-64 / LoongArch / MIPS 端口不存在 | `docs/architecture.md` 状态矩阵 |
@@ -199,7 +202,7 @@
   1. 静态栈池只有 3 个尺寸类（小 256 字 ×2 / 中 512 字 ×2 / 大 1024 字 ×3，K4 起 `stack_words` 按够用最小类真实分配、该类满时向上借用更大的类）；没有任意字节数的动态切分，最大单栈 1024 字；
   2. 只能删除自己；`vTaskDelete(handle)` 未提供（KI-032）；
   3. 无堆、无 ELF 加载器、无动态加载；改应用要重新编译；
-  4. 无事件组/队列集（软件定时器 K6、任务通知 K7 已提供）；无 C 头文件级 ABI 兼容层（是 Rust 门面）；
+  4. 无事件组/队列集（软件定时器 K6、任务通知 K7、递归锁/锁超时 K8、tickless K10、每任务栈底护栏 K12 均已提供）；无 C 头文件级 ABI 兼容层（是 Rust 门面）；
   5. 应用任务默认特权级；非特权应用任务还没有通用创建 API（只有 `selftest` 的手工建模）；
   6. `MAX_TASKS = 19`，应用任务实际上限受栈池与就绪位图共同约束。
 - **缓解**：`docs/app-writing-guide.md` 已把边界、对照表与常见错误写清；示例应用与断言 `api.task_create_with_param`
@@ -309,14 +312,22 @@
   快速失败并打印）。逐条评审并在 `text/` 补提示文案；属于工程加固项，排期见交接文档 §16。
 
 ### KI-007
-- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：中 ｜ 登记：2026-12-18 第三轮
-- **goto**：`src/arch/armv7m/switch.rs`（PendSV 只保存 R4–R11 + 硬件 8 字，未设 `CONTROL.FPCA` 惰性入栈）、
-  `src/arch/riscv32/mod.rs`（target 为 `riscv32imac`，无 F/D；`mstatus.FS` 未开）
-- **问题**：任务里使用浮点/向量寄存器会互相污染（Cortex-M4 若启用 FPU 未开 lazy stacking，则 FPU
-  寄存器不随上下文切换保存）或在 RISC-V 上触发非法指令陷阱直接 `fatal_trap`。当前所有代码路径
-  不含浮点（编译目标也不生成），所以未触发，但这是硬边界：**不得在任务里写浮点**。
-- **修复方向**：Cortex-M 启用 `CPACR` + `CONTROL.FPCA` 或**明确不启用**并在文档标注；RISC-V 需
-  `riscv32imafc` 目标与扩展陷阱帧。属于独立里程碑。
+- **状态**：🟩 **已修复 FIXED（ARM，内核 K9 / 路线图 M8）** ｜ RISC-V RV32IMAC 无硬件浮点、不适用 ｜ 严重度：中 ｜ 登记：2026-12-18 第三轮；2026-12-19 第十三轮修复
+- **goto**：`src/arch/armv7m/switch.rs`（`PendSV` 帧类型感知保存/恢复）、`src/arch/armv7m/mod.rs`（`cpu::enable_fpu` / `cpu::control`）、
+  `src/arch/armv7m/task.rs`（`HW_EXT_FRAME_WORDS` / `EXC_RETURN_THREAD_PSP_FPU`）、`src/selftest.rs`（`fpu_task_entry` / `check_fpu_context`）、
+  `src/arch/riscv32/mod.rs`（RISC-V：target 为 `riscv32imac`，无 F/D；`mstatus.FS` 未开）
+- **原问题**：任务里使用浮点/向量寄存器会互相污染（Cortex-M4 若启用 FPU 但未开 lazy stacking，则 FPU 寄存器不随上下文切换保存）
+  或在 RISC-V 上触发非法指令陷阱直接 `fatal_trap`。当时所有代码路径不含浮点，所以未触发，但这是硬边界。
+- **修复方案（ARM，一句话 + 关键文件）**：目标切 `thumbv7em-none-eabihf` + `CPACR` 打开 CP10/CP11 + `FPCCR` 只清 `LSPEN`
+  （保留 `ASPEN` 让硬件自动置 `CONTROL.FPCA` 并压扩展帧）→ `PendSV` 按 `EXC_RETURN` bit4 区分基本帧/扩展帧，扩展帧
+  额外 `vstmdb/vldmia {d8-d15}` 保存 S16–S31，并把帧类型编进 context 的 bit0 随 TCB 保存；恢复时按帧类型重建
+  `EXC_RETURN`（`0xFFFFFFFD` / `0xFFFFFFED`）。`apply_thread_privilege` 置 FPCA。
+- **回归证据**：断言 `api.fpu_context_saved_on_switch`（ARM 专属）：两个同优先级浮点任务各 6 轮 `x = black_box(x)*1.5`
+  并每轮 `delay`，结果与 `seed*1.5^6` 逐位相等；diag debug `fpu_frame_saves=20 ctrl_readback=0x6 a_switches=11 b_switches=7`、
+  release `fpu_frame_saves=14`。ARM **37/37**（debug/release/英文）、RISC-V **32/32**。**F407 实机未复测**（探针无响应）。
+- **仍存在的边界**：S16–S31 已实现但自测未单独构造"跨切换的 s16–s31"断言；浮点任务每个异常帧多 104 B 栈；
+  RISC-V 若将来要浮点需 `riscv32imafc` 目标与扩展陷阱帧（未做）。
+- **修复方向（RISC-V，未做）**：`riscv32imafc` 目标 + 扩展陷阱帧 + `mstatus.FS` 管理。
 
 ### KI-008
 - **状态**：🟨 **部分缓解（MITIGATED，2026-12-19）** ｜ 严重度：中（证据边界） ｜ 登记：2026-12-18 第三轮
@@ -383,15 +394,18 @@
 - **修复方向**：真实芯片可提高节拍到 1 kHz；到时需重新测最坏中断延迟与栈水位。
 
 ### KI-016
-- **状态**：🟨 **部分缓解 MITIGATED（仅 ARM、仅能力存在）** ｜ 严重度：低→中 ｜ 登记：2026-12-18 第三轮
-- **goto**：`src/arch/armv7m/mpu.rs`（`arm_no_access_guard` / `GUARD_REGION`）、`src/arch/armv7m/task.rs:61`（`TASK_STACK_WORDS`）、
-  `src/arch/riscv32/task.rs:65`（=1024）、`src/selftest.rs`（guard/水位检查仅测试内）
-- **问题**：默认固件里没有任何任务被安装栈护栏：MPU 虽已打开（`PRIVDEFENA`），但区域 0 是空的；
-  栈溢出仍靠"自测哨兵 + 事后高水位"发现。曾真实发生：ARM 512 字时 orch 水位 511/512 且哨兵被覆盖（KI-019）。
-- **部分缓解**：ARM 上已提供并实测 `arm_no_access_guard(base, 32)`（任意特权级都无访问，越界写触发 MemManage），
-  但目前只有 `--neg mpu-guard` 显式安装；区域的 32 字节粒度/8 区域预算也意味着只能保护"栈底附近"。
-- **修复方向**：在任务创建/切换路径为每个任务自动安装栈底护栏（需要按任务的 MPU 区域规划，与 KI-001 同做）；
-  RISC-V 需先验证 PMP 强制语义。
+- **状态**：🟨 **部分缓解 MITIGATED（K12：已可按任务启用）** ｜ 严重度：低→中 ｜ 登记：2026-12-18 第三轮；2026-12-19 第十三轮续 8 更新
+- **goto**：`src/arch/armv7m/mpu.rs`（`arm_no_access_guard` / `arm_task_stack_guard` / `GUARD_REGION`）、
+  `src/arch/armv7m/switch.rs`（`apply_thread_privilege` 里的按任务装/撤）、`src/tasks.rs`（`task_enable_stack_guard`）、
+  `src/kernel/sched.rs`（`set_guarded` / `guards_in_use`）、`src/selftest.rs`（`guarded_entry` / `check_task_stack_guard`）
+- **问题（仍成立的部分）**：**默认**固件仍不给任何任务装栈护栏（需显式调用 `tasks::task_enable_stack_guard`），
+  且护栏只覆盖栈底以下**第一个 32 字节块**（MPU 最小区域 32 B 且基址需对齐）；栈更深的越界仍可能落入其它区域。
+  曾真实发生：ARM 512 字时 orch 水位 511/512 且哨兵被覆盖（KI-019）。
+- **已实现（K12 部分）**：`tasks::task_enable_stack_guard(index)` 打开后，该任务每次被切入时 `apply_thread_privilege`
+  把区域 0 编程为 `[栈底向下对齐 32 B − 32, 对齐点)`（AP=0、XN），切出即撤（无任务启用护栏时完全不碰区域 0，
+  负向 `mpu-guard` 不受影响）。断言 `m7.per_task_stack_guard`（ARM）：diag
+  `task_guard created=true api=true stack_lower=0x200059d8 region0_enabled=true rbar=0x200059a0 expect_base=0x200059a0 rasr=0x10000009 cleared_for_orch=true ok=true`。
+- **修复方向（剩余）**：给所有任务默认开启护栏（需要区域预算规划，8 区域下最多同时保护有限个任务）；RISC-V 需先验证 PMP 强制语义。
 
 ### KI-017（历史记录：已修复，现行条目见 §2）
 - **状态**：🟩 **已修复（FIXED，见 §2）** ｜ 严重度：文档 ｜ 登记：2026-12-18 第三轮
@@ -411,6 +425,7 @@
 
 | 编号 | 状态 | 一句话 | goto 锚点 |
 | --- | --- | --- | --- |
+| [KI-007](#ki-007) | 🟩 FIXED（第十三轮，内核 K9 / 路线 M8） | ~~无 FPU 上下文~~ → ARM 切 `thumbv7em-none-eabihf`、`CPACR` 开 CP10/CP11、`FPCCR` 只清 `LSPEN`（保留 `ASPEN`）、`PendSV` 按 `EXC_RETURN` bit4 保存/恢复（硬件扩展帧 S0–S15/FPSCR + `vstmdb/vldmia` S16–S31）并重建 `EXC_RETURN`；RISC-V RV32IMAC 无 FPU 不适用 | `src/arch/armv7m/switch.rs`（`PendSV`）、`src/arch/armv7m/mod.rs`（`cpu::enable_fpu`）、`src/selftest.rs`（`check_fpu_context` / `api.fpu_context_saved_on_switch`） |
 | [KI-029](#ki-029) | 🟩 FIXED（第三轮续 12） | 偶发 `sched.round_robin_fairness`（ARM release）：判据用原始迭代次数比 ≤4，而两任务循环代码生成不同（实测 5.4–6.9 倍仍每拍轮转）→ 判据改为"两者都非零且比 ≤16"，并消除链式用例 T21 的固定窗口隐患 | `src/selftest.rs`（T3 `round_robin_fairness`、T21 `mutex_chained_inheritance`） |
 | [KI-028](#ki-028) | 🟩 FIXED（第三轮续 7） | 设计缺陷：`Mutex::lock()` 的重试循环不能在 `SVC` 处理器（Handler 模式）里用 → 整机挂死；改用 `lock_once_or_block()` | `src/kernel/sync.rs`（`lock_once_or_block`）、`src/kernel/syscall.rs`（`sys_lock`） |
 | [KI-027](#ki-027) | 🟩 FIXED（第三轮续 5） | 偶发 `sync.pi_prevents_inversion` 失败：固定 `delay(2)` 窗口到期时持锁者可能一次都没轮到（`l=0`）→ 改为状态驱动轮询 + 失败时打印诊断 | `src/selftest.rs`（T19，搜索 `[diag19]`） |
@@ -645,3 +660,4 @@
 | 2026-12-19 | 第十三轮（续 6，内核补全 K9） | **FPU 上下文保存/恢复（ARM）**：目标切 `thumbv7em-none-eabihf`（`.cargo/config.toml`/`run.sh`/`hw.sh`）；`armv7m::cpu::enable_fpu()`（CPACR=CP10/CP11 全访问；FPCCR 只清 LSPEN 保留 ASPEN——必须保留，否则浮点指令不置 FPCA、异常永不压扩展帧，实测 `fpu_frame_saves=0`）+ `cpu::control()`；三平台 `init()` 调用。`PendSV`：按 `EXC_RETURN` bit4 区分基本/扩展帧，扩展帧 `vstmdb r0!,{d8-d15}` 保存 S16–S31 并把帧类型写入 context bit0；恢复按 bit0 `vldmia` 后用 `movw/movt` 重建 `EXC_RETURN`（0xFFFFFFFD / 0xFFFFFFED）；`apply_thread_privilege` 置 FPCA。修复：扩展帧 `EXC_RETURN` 常量写错（0xFFFFFFE9→0xFFFFFFED）、启动 `svc` 与 SysTick 尾链（`start_first_task` 临时关 SysTick+清 PENDST，`SVCall` 启动分支重新使能；PRIMASK 方案不行——会把 svc 升级 HardFault）。新断言 `api.fpu_context_saved_on_switch`（ARM 专属；`black_box` 防折叠，debug `fpu_frame_saves=20 a_switches=11`、release `fpu_frame_saves=14`，`a_ok=b_ok=true ctrl_readback=0x6`）→ ARM **35/35**（debug/release/英文）、RISC-V **32/32**（debug/release，0 warning；FPU 静态量加 cfg）；负向 6 条全过；F407/H743 各 release 构建 0 warning，F407 自测固件 `.text 0x18ebc` `.data 0x2e8` `.bss 0x1d334`。KI-007 标 🟩 FIXED（ARM）。实机未复测。 |
 | 2026-12-19 | 第十三轮（续 7，内核补全 K10） | **tickless idle**：`kernel::port::install_tickless(reprogram, elapsed, rearm)` 三个可选钩子；新 `src/kernel/tickless.rs`（`prepare` 在无就绪任务时算 `next_wakeup` 并截到 `MAX_SLEEP_TICKS=32`、`on_tick_isr` 取批量标记、`publish_skipped` 补发节拍事件、`resume` 处理提前唤醒并 `tick_rearm`、诊断 `suspend_count/credited_ticks/max_bulk`）；`sched::next_wakeup/wake_expired`、`time::advance`；ARM `cpu::tick_reprogram/tick_elapsed/tick_rearm`（SysTick RVR/CVR，`init_tick_timer` 记录 `TICK_PERIOD_CYCLES` 并注册钩子）、`SysTick` 入口批量补记 `bulk-1` 拍；`runtime::idle_entry` 改为 `tickless::prepare()`→`cpu::idle()`→`resume(n)`。新断言 `api.tickless_idle`（ARM 专属，diag debug `tickless suspends=1 credited=19 max_bulk=19 delay20_elapsed=20 delay1_elapsed=1 ok=true`、release `credited=20`）；`ipc.isr_tick_events` 不回归（补发节拍事件）。自测数 ARM **36/36**（debug/release/英文）、RISC-V **32/32**（debug/release）；负向 6 条全过；0 warning；F407 `.text 0x1a6a8` `.data 0x2e8` `.bss 0x1d334`（实机未复测）。 |
 | 2026-12-19 | 第十三轮（续 8，内核补全 K12 部分） | **每任务栈底护栏（ARM）**：`Task.stack_guarded: AtomicBool`（`stack_guarded/set_stack_guarded`）；`sched::set_guarded(index,bool)`（`GUARDED_TASKS` 计数）、`current_guarded()`、`current_stack_bounds()`、`guards_in_use()`；`mpu::arm_task_stack_guard(lower)`（区域 0 = `[lower&!31 -32, lower&!31)`，32 B、AP=0、XN）、`mpu::region_config(index)` 读回；`switch::apply_thread_privilege` 在 `guards_in_use()` 时按当前任务装/撤区域 0（无任务启用护栏时完全不碰区域 0）；门面 `tasks::task_enable_stack_guard(index)`。新断言 `m7.per_task_stack_guard`（ARM 专属，diag `task_guard created=true api=true stack_lower=0x200059d8 region0_enabled=true rbar=0x200059a0 expect_base=0x200059a0 rasr=0x10000009 cleared_for_orch=true ok=true`）→ ARM **37/37**（debug/release/英文）、RISC-V **32/32**（debug/release，0 warning）；负向 6 条全过（`mpu-guard` 不回归）；F407/H743 各 release 构建 0 warning，F407 `.text 0x1ab74` `.data 0x2e8` `.bss 0x1d33c`（实机未复测）。K12 记 🟡 部分（见 plan K12 未做清单）；KI-001 / KI-016 相应更新为"已有每任务栈底护栏"。 |
+| 2026-12-19 | 第十四轮（文档一致性同步） | 按用户指出的三份文档漂移做一次对齐：**README** 修掉"F407 25/25"的含糊口径（明确"25/25 是旧 25 条测试集、当前 37 条待复测"）、工具链改 `thumbv7em-none-eabihf`、删除"互斥锁不可递归且无超时 / 无按任务 MPU 区域"这类已失效边界、API 列表补 `task_delete_self`/通知/定时器/统计/护栏、路线图段落把 M8 标为已完成；**本文件** §1 增加"当前基线（ARM 37 / RISC-V 32；F407 25/25 为旧测试集）"并把 KI-007 从 OPEN 改为 🟩 FIXED（补修复方案 + 回归证据 + 剩余边界）、KI-016 更新为"K12 已可按任务启用护栏"、KI-030 的已提供项补全；**飞控路线图** 把 M8 从"未实现"改为 ✅ 已完成（勾选框、证据、边界）并同步 `M10–M11` 依赖、`F407 25/25` 旧测试集口径、M13 的 KI-002/KI-016 现状。另同步 `docs/architecture.md`（`Mutex` 可 `lock_timeout`、新增 `RecursiveMutex` 行、已知限制改写）、`docs/writing-a-task.md`（FPU 可用、`task_delete_self` 与槽位/栈块复用、尺寸类栈分配、`RecursiveMutex`）与 `KestrelOS_handover.md`（文首加"当前状态快照"指向本文件 §1 与 `kernel-completion-plan.md`，历史章节保留原样）。仅文档，无代码改动，未重跑自测；三处口径统一为：ARM 自测 **37/37**、RISC-V **32/32**，F407 实机 25/25 仅指**旧 25 条测试集**（当前 37 条待复测）。 |

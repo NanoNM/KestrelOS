@@ -130,7 +130,8 @@ bin ─▶ runtime ─▶ platform ─▶ arch ─▶ kernel ─▶ text
 | 原语 | 语义 |
 | --- | --- |
 | `Semaphore::new(n)` / `try_take` / `take(Timeout)` / `give` | 计数通知；`give` 计数加一（饱和）并唤醒有效优先级最高的等待者；`take` 支持超时/永久/立即 |
-| `Mutex::new()` / `lock` / `try_lock` / `unlock` | 非递归共享锁、无超时；等待时对持有者做**优先级继承**；解锁**定向移交**给有效优先级最高的等待者 |
+| `Mutex::new()` / `lock` / `lock_timeout(Timeout)` / `try_lock` / `unlock` | 非递归共享锁（重复加锁 `fail_fast`）；K8 起可限时等待（`Err(Timeout)`，被定向移交优先于超时判定）；等待时对持有者做**优先级继承**；解锁**定向移交**给有效优先级最高的等待者 |
+| `RecursiveMutex::new()` / `lock` / `lock_timeout` / `unlock` | 递归锁（K8）：同一任务可重复加锁、按层数解锁（`MAX_MUTEX_NESTING=8`，超限 `fail_fast`）；协议/继承/移交与 `Mutex` 共用 `MutexCore` |
 
 - **有效优先级**：调度器所有比较（选下一个、抢占判断、同优先级轮转、等待者选择、时间片）
   统一使用 `effective_priority`。基础 `priority` 保持不变。
@@ -143,7 +144,7 @@ bin ─▶ runtime ─▶ platform ─▶ arch ─▶ kernel ─▶ text
   检查前被中间优先级任务抢走"的反转窗口，也避免把移交误判为递归加锁。
 - **统一的无丢失唤醒模式**：队列、信号量、互斥锁都把"检查条件 + 登记等待位图 + 进入阻塞"
   放在**同一个 `port::critical`** 内；嵌套临界区只在最外层保存/恢复中断并提交挂起切换。
-- 已知限制：互斥锁非递归、无超时/天花板/死锁检测；继承只沿互斥锁等待链传播（不沿队列等待）；
+- 已知限制：`Mutex` 非递归（递归请用 `RecursiveMutex`）；仍**无**优先级天花板/死锁检测（KI-002 剩余；超时与递归已在 K8 落地）；继承只沿互斥锁等待链传播（不沿队列等待）；
   详见 `docs/m7-sync-log.md` §7。
 
 ## 5. 内核 ↔ 端口契约（`kernel::port`）

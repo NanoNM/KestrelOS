@@ -333,7 +333,8 @@ use crate::kernel::sync::{Mutex, Semaphore};
 
 static Q: Queue<4, 2> = Queue::new();       // 容量 4 条、每条 2 个 u32
 static SEM: Semaphore = Semaphore::new(0);  // 计数信号量
-static M: Mutex = Mutex::new();             // 带优先级继承的互斥锁（不可递归）
+static M: Mutex = Mutex::new();             // 带优先级继承的互斥锁（非递归；可 M.lock_timeout(Timeout::Ticks(5)) 限时）
+static REC: RecursiveMutex = RecursiveMutex::new(); // 递归互斥锁（同一任务可重复加锁，按层数解锁，K8）
 
 let _ = Q.try_send(&[1, 2]);                // 非阻塞；满则丢弃（计入 full_events）
 let _ = Q.send(&[1, 2], Timeout::Ticks(10));// 阻塞发送；Timeout::{Immediate, Ticks(n), Forever}
@@ -355,12 +356,12 @@ M.lock(); /* 临界区：不要在这里 delay/打印太久 */ M.unlock();
 | --- | --- |
 | 任务函数 `extern "C" fn(*mut u8) -> !` 永不返回 | 返回会进 `task_exit_trap` 停机 |
 | 应用最多 **7** 个任务（`tasks::APP_TASK_POOL`），受尺寸类配额约束 | 小类（≤256 字）2 块、中类（≤512 字）2 块、大类（1024 字）3 块；先取够用最小类，空了向上借用更大的块；7 块全占满时 `task_create` 返回 `false`。总任务数上限 19（含 idle） |
-| `stack_words` 必须在 `1..=1024` | 超限/为 0 直接返回 `false`；实际总是分配整块 4 KiB 静态栈，不做按需分配 |
+| `stack_words` 必须在 `1..=1024` | 超限/为 0 直接返回 `false`；按"够用的最小尺寸类"分配（≤256 → 1 KiB、≤512 → 2 KiB、否则 4 KiB；该类满了向上借用更大的块），K4 |
 | 优先级 `0..=255`，越大越高 | 同优先级才轮转；最高优先级的死循环任务会饿死所有低优先级任务 |
-| 不用浮点 | 内核不保存 FPU 上下文（KI-007）：任务里用 `f32/f64` 会破坏寄存器状态 |
-| 无堆、无 `malloc`、无任务删除 | 共享数据一律 `static`；没有 `vTaskDelete`，`Dormant` 槽位不回收 |
+| 浮点（ARM） | K9 起可用：目标 `thumbv7em-none-eabihf`，FPU 上下文随切换保存/恢复（单精度硬件浮点；`f64` 走软浮点库）；浮点任务每个异常帧多 104 B 栈，别给它小栈块。RISC-V RV32IMAC 无 FPU（软浮点库） |
+| 无堆、无 `malloc`；结束用 `task_delete_self()` | 共享数据一律 `static`；`task_delete_self()`（K5）删除自己后 TCB 退役、槽位与栈块由后续 `task_create` 复用。**删除其它任务**（`vTaskDelete(handle)`）未提供（KI-032） |
 | 只在任务上下文打印 `crate::kprintln!` | 打印慢；中断里打印会破坏实时性 |
-| 不要在 `Mutex` 已持有时再 `lock` 同一把 | 不可递归锁，会 `fail_fast` 停机（KI-003/KI-028） |
+| 不要在 `Mutex` 已持有时再 `lock` 同一把 | 非递归 `Mutex` 会 `fail_fast` 停机（KI-003/KI-028）；要递归请用 `RecursiveMutex`（K8，上限 8 层） |
 | 改 `user/` 后要重新编译 | 没有 ELF 加载器/动态加载；`./run.sh --app` 会自动重编 |
 | 平台/内核行为有疑问先查 `docs/known-issues.md` | 已知缺陷与边界都登记在那里（KI-031：H743 实机自测套件未通过，但应用固件正常） |
 
