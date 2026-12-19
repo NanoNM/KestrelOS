@@ -223,9 +223,27 @@
   而 orch 在阻塞期间被记 **0** 拍；自旋任务自删除后再等 5 tick，其 `cpu_ticks` 不再增长；两个入口同源；越界 `None`。
   diag（ARM debug）：`cpu_time created=true running=true elapsed=10 spin_delta=10 orch_delta_while_sleeping=0 spin_ok=true retired=true stable_after_retire=true same_entry=true live_back=true`。
 
-### K12 — 保护域补全：按任务 MPU 区域 + 故障隔离策略（KI-001 剩余）⬜
-- 每任务一组可配置 MPU 区域（或至少"非特权应用的通用创建 API" + 每任务栈护栏）；
-- 特权故障的可配置降级（`fail_fast` 之外的策略需用户明确要求，默认仍停机）。
+### K12 — 保护域补全：按任务 MPU 区域 + 故障隔离策略 🟡 部分（每任务栈底护栏已落地）
+
+- **已落地（ARM，第十三轮续 8）**：**每任务栈底护栏**
+  - `src/kernel/task.rs`：`Task.stack_guarded: AtomicBool` + `stack_guarded()/set_stack_guarded()`；
+  - `src/kernel/sched.rs`：`set_guarded(index, bool)`（维护 `GUARDED_TASKS` 计数）、`current_guarded()`、`current_stack_bounds()`、`guards_in_use()`；
+  - `src/arch/armv7m/mpu.rs`：`arm_task_stack_guard(lower)` —— 把区域 0（`GUARD_REGION`，最高优先级）编程为
+    `[aligned-32, aligned)`（`aligned = lower & !31`；MPU 区域基址须 32 字节对齐而栈底只保证 8 字节对齐），AP=0b000 不可访问、XN；
+    `region_config(index) -> Option<(RBAR, RASR)>` 读回（诊断/自测）；
+  - `src/arch/armv7m/switch.rs::apply_thread_privilege`（每次切换都调用）：若 `sched::guards_in_use()`，则对启用护栏的当前任务
+    `arm_task_stack_guard(lower)`，否则 `clear_region(GUARD_REGION)`；**没有任何任务启用护栏时完全不碰区域 0**（负向 `mpu-guard` 手工装的区域 0 不受影响）；
+  - 门面 `tasks::task_enable_stack_guard(index) -> bool`。
+- **断言 `m7.per_task_stack_guard`（ARM 专属，双 ISA 里 RISC-V 端口无操作）**：创建优先级 5 的任务并启用护栏 → 它运行期间读回区域 0：
+  `region0_enabled=true rbar=0x200059a0 expect_base=0x200059a0 rasr=0x10000009`（基址 == 对齐后栈底 − 32、RASR bit0=1、AP=0）；
+  它自删除后 orch 运行：区域 0 已撤（`cleared_for_orch=true`）。diag：
+  `task_guard created=true api=true stack_lower=0x200059d8 region0_enabled=true rbar=0x200059a0 expect_base=0x200059a0 rasr=0x10000009 cleared_for_orch=true ok=true`。
+- **仍未做（决定"部分"）**：
+  1. **通用非特权应用任务创建 API**：`tasks::task_create(..., unprivileged)` 之类的封装还不存在——非特权任务仍只能像 `selftest` 那样手工建模（`sched::set_unprivileged` + 手工 MPU 区域 + SVC 门）；
+  2. **每任务数据区/只读区**：只有一个动态区域（区域 0）用于栈护栏；每个任务的代码/数据访问范围仍共享全地址空间（特权任务之间无隔离）；
+  3. **RISC-V**：没有 U 模式、没有按任务 PMP 区域（`tasks::task_enable_stack_guard` 在该端口为无操作）；
+  4. **故障隔离策略**：仍是"非特权任务 MemManage → 终止并释放用户态锁、调度器继续（KI-024）"与"特权故障 → 整机停机"两档，没有可配置降级策略（用户未要求，默认保持停机）。
+- 护栏仍只覆盖栈底以下**第一个 32 字节块**（MPU 最小区域 32 B 且基址需对齐）；越过它更远的写入可能落入其它区域——与 KI-016 的说明一致。
 
 ## 2. 不在本清单（另见 roadmap）
 
@@ -237,6 +255,7 @@
 
 | 日期 | 项 | 结果 / 证据 |
 | --- | --- | --- |
+| 2026-12-19 | K12（部分：每任务栈底护栏） | `Task.stack_guarded` + `sched::set_guarded/current_guarded/current_stack_bounds/guards_in_use` + `mpu::arm_task_stack_guard/region_config` + `apply_thread_privilege` 按任务编程/撤销 MPU 区域 0 + 门面 `tasks::task_enable_stack_guard`。新断言 `m7.per_task_stack_guard`（ARM 专属；diag `task_guard created=true api=true stack_lower=0x200059d8 region0_enabled=true rbar=0x200059a0 expect_base=0x200059a0 rasr=0x10000009 cleared_for_orch=true ok=true`）→ ARM **37/37**（debug/release/英文）、RISC-V **32/32**（0 warning）；负向 6 条全过（`mpu-guard` 不回归）；F407 `.text 0x1ab74` `.data 0x2e8` `.bss 0x1d33c`。K12 记 🟡 部分：非特权应用创建 API / RISC-V PMP 按任务区域 / 可配置故障降级策略未做。 |
 | 2026-12-19 | K10（tickless idle） | `kernel/port::install_tickless/tick_reprogram/tick_elapsed/tick_rearm`；新 `kernel/tickless.rs`（`prepare/resume/on_tick_isr/publish_skipped/note_credited` + 诊断计数）；`sched::next_wakeup/wake_expired`、`time::advance`；ARM `cpu::tick_reprogram/tick_elapsed/tick_rearm` + `init_tick_timer` 注册钩子 + `SysTick` 入口批量补记；`runtime::idle_entry` 走 prepare→wfi→resume。新断言 `api.tickless_idle`（ARM 专属；debug `suspends=1 credited=19 max_bulk=19 delay20_elapsed=20 delay1_elapsed=1`，release credited=20）→ ARM **36/36**（debug/release/英文）、RISC-V **32/32**（自动退化，0 warning）；负向 6 条全过；F407/H743 构建 0 warning，F407 `.text 0x1a6a8` `.data 0x2e8` `.bss 0x1d334`。 |
 | 2026-12-19 | K9（FPU 上下文） | ARM 目标切 `thumbv7em-none-eabihf`；`cpu::enable_fpu()`（CPACR、清 LSPEN 保留 ASPEN）+ `cpu::control()`；`PendSV` 按 `EXC_RETURN` bit4 识别基本/扩展帧，扩展帧额外 `vstmdb/vldmia {d8-d15}` 保存 S16–S31 并把帧类型编进 context bit0，恢复时重建 `EXC_RETURN`（0xFFFFFFFD / 0xFFFFFFED）；`apply_thread_privilege` 置 FPCA；修掉启动 `svc` 与 SysTick 尾链（启动前临时关 SysTick、SVCall 里恢复）。新断言 `api.fpu_context_saved_on_switch`（ARM 专属）→ ARM **35/35**（debug/release/英文）、RISC-V **32/32**；负向 6 条全过；0 warning。F407 `.bss 0x1d334` 链接通过。KI-007 在 ARM 上关闭。 |
 | 2026-12-19 | K11 剩余（每任务 CPU 时间） | `Task.cpu_ticks: AtomicU32`（`bump_cpu_ticks/cpu_ticks`），`sched::on_tick` 每拍记给 `state==Running` 的任务（CPU 时间≠墙钟时间，架构无关，分辨率 1 tick）；`TaskStats.cpu_ticks` + `tasks::cpu_ticks(index) -> Option<u32>`。新断言 `api.task_cpu_time`（`elapsed=10 spin_delta=10 orch_delta_while_sleeping=0 …`）→ 自测数 ARM **34** / RISC-V **32**。K11 标 ✅。 |

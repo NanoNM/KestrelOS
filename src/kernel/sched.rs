@@ -74,6 +74,9 @@ static CURRENT: AtomicUsize = AtomicUsize::new(0);
 /// 已注册的任务数。
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// K12：启用了每任务栈底护栏的任务个数。
+static GUARDED_TASKS: AtomicUsize = AtomicUsize::new(0);
+
 /// 是否已经选定过"第一个运行的任务"。启动早期（仅注册、还没开始调度）为 false。
 static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -651,6 +654,48 @@ pub fn yield_now() {
         }
     });
     port::request_switch();
+}
+
+/// K12：打开/关闭任务 `index` 的每任务栈底护栏（架构端口在切入该任务时据此编程 MPU）。
+/// 返回 `false` 表示下标越界。
+pub fn set_guarded(index: usize, value: bool) -> bool {
+    if let Some(t) = TASKS.get(index) {
+        let old = t.stack_guarded();
+        if old != value {
+            t.set_stack_guarded(value);
+            if value {
+                GUARDED_TASKS.fetch_add(1, Ordering::AcqRel);
+            } else {
+                GUARDED_TASKS.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// 至少有一个任务启用了每任务栈底护栏（端口据此决定是否接管 MPU 区域 0）。
+#[inline]
+pub fn guards_in_use() -> bool {
+    GUARDED_TASKS.load(Ordering::Acquire) != 0
+}
+
+/// 当前运行任务是否启用了栈底护栏（切换路径查询）。
+#[inline]
+pub fn current_guarded() -> bool {
+    TASKS
+        .get(CURRENT.load(Ordering::Acquire))
+        .map(|t| t.stack_guarded())
+        .unwrap_or(false)
+}
+
+/// 当前运行任务的栈范围 `(lower, upper)`；没有当前任务时 `None`。供端口编程每任务 MPU 护栏。
+#[inline]
+pub fn current_stack_bounds() -> Option<(usize, usize)> {
+    TASKS
+        .get(CURRENT.load(Ordering::Acquire))
+        .map(|t| (t.stack_lower(), t.stack_upper()))
 }
 
 /// 设置任务的特权级属性（`true` = 非特权线程模式）。只在任务首次运行之前调用。

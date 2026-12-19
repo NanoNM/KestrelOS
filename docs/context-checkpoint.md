@@ -6,6 +6,19 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
+### 第十三轮（续 8，最新，2026-12-19）—— 内核补全 K12（部分）：每任务栈底护栏（ARM 自测 37 / RISC-V 32）
+
+- `src/kernel/task.rs`：`Task.stack_guarded: AtomicBool` + `stack_guarded()/set_stack_guarded()`。
+- `src/kernel/sched.rs`：`GUARDED_TASKS: AtomicUsize`、`set_guarded(index, bool)`、`guards_in_use()`、`current_guarded()`、`current_stack_bounds() -> Option<(usize, usize)>`。
+- `src/arch/armv7m/mpu.rs`：`arm_task_stack_guard(lower)`（区域 0 = `[aligned-32, aligned)`，`aligned = lower & !31`，32 B，AP=0b000，XN）、`region_config(index) -> Option<(RBAR, RASR)>`。
+- `src/arch/armv7m/switch.rs::apply_thread_privilege`：`if sched::guards_in_use() { match current_stack_bounds() { guarded → arm_task_stack_guard(lower), _ → clear_region(GUARD_REGION) } }`；无任务启用护栏时不碰区域 0（负向 `mpu-guard` 不回归）。
+- `src/tasks.rs`：`task_enable_stack_guard(index) -> bool`（RISC-V 端口无操作）。
+- 断言 `m7.per_task_stack_guard`（ARM 专属；`guarded_entry` + statics `GUARD_RBAR/GUARD_RASR` 均 cfg ARM）：diag
+  `task_guard created=true api=true stack_lower=0x200059d8 region0_enabled=true rbar=0x200059a0 expect_base=0x200059a0 rasr=0x10000009 cleared_for_orch=true ok=true`。
+- 实测：ARM debug/release **37/37**、英文 all checks passed；RISC-V debug/release **32/32**（0 warning）；负向 6 条全过；F407/H743 release 构建 0 warning，F407 `.text 0x1ab74` `.data 0x2e8` `.bss 0x1d33c`（实机未复测）。
+- **K12 记 🟡 部分**：未做——通用非特权应用任务创建 API、每任务数据/只读区域、RISC-V U 模式与按任务 PMP 区域、可配置故障降级策略。K1–K11 ✅，K12 部分；KI-001 仍 OPEN（ARM 最小切片 + 每任务栈护栏），KI-002（死锁检测/优先级天花板）、KI-032（删除其它任务）仍 OPEN，KI-007 已修（ARM），KI-016 更新为"可按任务启用护栏"。
+- 实机仍未复测（探针无响应）。
+
 ### 第十三轮（续 7，最新，2026-12-19）—— 内核补全 K10：tickless idle（ARM 自测 36 / RISC-V 32）
 
 - `src/kernel/port.rs`：`install_tickless(reprogram: fn(u32)->u32, elapsed: fn()->u32, rearm: fn())`、`tickless_installed()`、`tick_reprogram(ticks)->Option<u32>`、`tick_elapsed()->u32`、`tick_rearm()`。

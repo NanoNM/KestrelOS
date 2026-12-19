@@ -237,6 +237,9 @@ pub struct Task {
     app_param: AtomicUsize,
     /// 该任务被**换出**的次数（K11 运行时统计；只在 `sched::on_context_saved` 里自增）。
     switches_out: AtomicU32,
+    /// K12：该任务运行时是否启用**每任务栈底护栏**（由架构端口在切入时按此编程 MPU 区域）。
+    /// 默认 `false`（不改变既有行为）；由 `tasks::task_enable_stack_guard`/`sched::set_guarded` 打开。
+    stack_guarded: AtomicBool,
     /// 该任务是否已经**退役**（K5 任务删除）。
     ///
     /// `true` 表示这个 TCB 还占着槽位，但它描述的任务已经终止：状态为 `Dormant`、不在
@@ -314,6 +317,7 @@ impl Task {
             app_entry: AtomicUsize::new(0),
             app_param: AtomicUsize::new(0),
             switches_out: AtomicU32::new(0),
+            stack_guarded: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             cpu_ticks: AtomicU32::new(0),
             notify_value: AtomicU32::new(0),
@@ -440,6 +444,18 @@ impl Task {
     #[inline]
     pub fn bump_switches_out(&self) {
         self.switches_out.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 该任务是否启用了每任务栈底护栏（K12）。
+    #[inline]
+    pub fn stack_guarded(&self) -> bool {
+        self.stack_guarded.load(Ordering::Acquire)
+    }
+
+    /// 打开/关闭该任务的栈底护栏（只应由调度器在任务创建阶段调用）。
+    #[inline]
+    pub fn set_stack_guarded(&self, value: bool) {
+        self.stack_guarded.store(value, Ordering::Release);
     }
 
     /// 该任务是否已退役（已删除、等待槽位被复用）。

@@ -319,6 +319,20 @@ extern "C" fn pendsv_switch(psp: u32) -> u32 {
 /// 需要 `isb`：保证写 CONTROL 后取指按新特权级进行（真实芯片上必需，QEMU 上不可少写）。
 #[inline]
 fn apply_thread_privilege() {
+    // K12：每任务栈底护栏。只有被显式打开护栏的任务才占用 MPU 区域 0；未打开的任务运行期间
+    // 撤掉该区域的使能位（不影响其它区域/PRIVDEFENA 的默认映射）。
+    // 只在"确有任务启用了护栏"时才接管区域 0；否则完全不碰它（负向测试 `mpu-guard` 会手工装区域 0）。
+    if kernel::sched::guards_in_use() {
+        match kernel::sched::current_stack_bounds() {
+            Some((lower, _)) if kernel::sched::current_guarded() => {
+                let _ = crate::arch::armv7m::mpu::arm_task_stack_guard(lower);
+            }
+            _ => {
+                let _ =
+                    crate::arch::armv7m::mpu::clear_region(crate::arch::armv7m::mpu::GUARD_REGION);
+            }
+        }
+    }
     let unprivileged = kernel::sched::current_unprivileged();
     // SAFETY: 读-改-写 CONTROL 的 bit0（特权级）与 bit2（FPCA）是标准做法；只在 Handler 模式执行。
     // 注意 bit1（SPSEL）必须保持 1：任务用 PSP。

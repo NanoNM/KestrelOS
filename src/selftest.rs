@@ -82,6 +82,8 @@
 //!     它持有的互斥锁、TCB 退役；下一次 `task_create` 复用同一槽位与同一块栈且不泄漏。
 //! 30. `api.stack_size_classes`：多尺寸静态栈池（K4）——200/400/1024 字请求分别拿到 256/512/1024 字栈并真能运行，
 //!     退役后 `reclaim_stack_blocks()` 归还全部栈块（小/中/大三类都归零）。
+//! 37. （ARM 专属）`m7.per_task_stack_guard`：K12——为任务打开每任务栈底护栏后，它运行期间 MPU 区域 0
+//!     被编程为 `[栈底对齐点-32, 对齐点)` 无访问区域；它退出后 orch 运行时区域 0 被撤掉。
 //! 36. （ARM 专属）`api.tickless_idle`：空闲时 SysTick 被重编程为"下一个截止时刻才响"（tickless）；
 //!     `delay(20)` 期间 `suspend_count` 增加、`credited_ticks` 增加 ≥4，醒来时 tick 恰好前进 20..=21 拍。
 //! 35. （ARM 专属）`api.fpu_context_saved_on_switch`：两个同优先级浮点任务交替 `x *= 1.5` 六轮后与
@@ -522,6 +524,23 @@ extern "C" fn fpu_task_entry(param: *mut u8) -> ! {
     // 再验证一次：这个任务可以在任务上下文里正常做浮点比较/转换。
     let fr = if x > 0.0 { 1.0f32 } else { 0.0f32 };
     let _ = fr;
+    crate::tasks::task_delete_self()
+}
+
+// ---- K12 每任务栈底护栏用例（T37，仅 ARM）资源 ----
+/// 护栏任务运行时读回的 MPU 区域 0 配置：`(RBAR, RASR)`。
+#[cfg(feature = "arch-armv7m")]
+static GUARD_RBAR: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "arch-armv7m")]
+static GUARD_RASR: AtomicU32 = AtomicU32::new(0);
+
+/// T37 的护栏任务：读回运行期间区域 0 的配置后自删除。
+#[cfg(feature = "arch-armv7m")]
+extern "C" fn guarded_entry(_param: *mut u8) -> ! {
+    if let Some((rbar, rasr)) = crate::arch::armv7m::mpu::region_config(0) {
+        GUARD_RBAR.store(rbar, Ordering::Release);
+        GUARD_RASR.store(rasr, Ordering::Release);
+    }
     crate::tasks::task_delete_self()
 }
 
@@ -1828,7 +1847,62 @@ fn check_tickless(tally: &mut Tally) {
     tally.check("api.tickless_idle", ok);
 }
 
-/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。
+/// T37 的实现（独立栈帧）：每任务栈底护栏（K12 切片，**仅 ARM**）。
+///
+/// 1. 创建一个优先级 5 的任务并 `tasks::task_enable_stack_guard(idx)`；
+/// 2. 它运行期间读回 MPU 区域 0：必须**已使能**（RASR bit0=1）且基址等于它自己的栈底向下对齐
+///    后减 32（`aligned - 32`）——即"该任务的栈底护栏"确实被装到了硬件上；
+/// 3. 它自删除后 orch 继续运行：orch 未启用护栏，区域 0 应被撤掉（RASR bit0=0），
+///    且硬件区域配置不再指向那个任务的栈。
+#[cfg(feature = "arch-armv7m")]
+fn check_task_stack_guard(tally: &mut Tally) {
+    GUARD_RBAR.store(0, Ordering::Release);
+    GUARD_RASR.store(0, Ordering::Release);
+    let created = crate::tasks::task_create(guarded_entry, "guarded", 512, core::ptr::null_mut(), 5);
+    let idx = crate::tasks::task_find("guarded").unwrap_or(usize::MAX);
+    let enabled_api = idx != usize::MAX && crate::tasks::task_enable_stack_guard(idx);
+    let lower = crate::tasks::task_stats(idx).map(|s| s.stack_lower).unwrap_or(0);
+    // 等它运行并写完读回值后退出。
+    let mut seen = false;
+    for _ in 0..20 {
+        if GUARD_RASR.load(Ordering::Acquire) != 0 {
+            seen = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    let rbar = GUARD_RBAR.load(Ordering::Acquire);
+    let rasr = GUARD_RASR.load(Ordering::Acquire);
+    let aligned = (lower as u32) & !31;
+    let expect_base = if aligned >= 32 { aligned - 32 } else { 0 };
+    let on_hw = seen && (rasr & 1) == 1 && (rbar & !0x1F) == expect_base && lower != 0;
+    // 等它退役后再看 orch 自己的区域 0（未被清掉之前 orch 可能还没切回来，多等几拍）。
+    for _ in 0..10 {
+        if let Some((_, cur_rasr)) = crate::arch::armv7m::mpu::region_config(0)
+            && cur_rasr & 1 == 0
+        {
+            break;
+        }
+        sched::delay(1);
+    }
+    let cleared_for_orch = crate::arch::armv7m::mpu::region_config(0).map(|(_, r)| r & 1 == 0).unwrap_or(false);
+    let ok = created && enabled_api && on_hw && cleared_for_orch;
+    crate::kprintln!(
+        "  [diag] task_guard created={} api={} stack_lower={:#010x} region0_enabled={} rbar={:#010x} expect_base={:#010x} rasr={:#010x} cleared_for_orch={} ok={}",
+        created,
+        enabled_api,
+        lower,
+        (rasr & 1) == 1,
+        rbar,
+        expect_base,
+        rasr,
+        cleared_for_orch,
+        ok
+    );
+    tally.check("m7.per_task_stack_guard", ok);
+}
+
+/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。
 ///
 /// 每个用例结束时都确保辅助任务回到"已阻塞"的静止状态，下一个用例才能从确定
 /// 的状态开始。
@@ -2616,6 +2690,10 @@ extern "C" fn orch_entry() -> ! {
     // ---------------- T36（仅 ARM）：tickless idle（K10）----------------
     #[cfg(feature = "arch-armv7m")]
     check_tickless(&mut tally);
+
+    // ---------------- T37（仅 ARM）：每任务栈底护栏（K12 切片）----------------
+    #[cfg(feature = "arch-armv7m")]
+    check_task_stack_guard(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

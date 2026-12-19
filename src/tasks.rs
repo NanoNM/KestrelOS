@@ -547,6 +547,15 @@ pub fn cpu_ticks(index: usize) -> Option<u32> {
     sched::task_at(index).map(|t| t.cpu_ticks())
 }
 
+/// K12（ARM）：为任务 `index` 打开**每任务栈底护栏**：它运行期间 MPU 区域 0 指向
+/// `[栈底向下对齐 32 字节 - 32, 对齐点)` 的"任何特权级都不可访问"区域，栈一旦向下越界写就会
+/// 触发 MemManage；任务切出后区域 0 被撤掉。返回 `false` 表示下标越界。RISC-V 端口为无操作
+/// （PMP 按任务区域未实现）。只应在任务创建后、首次运行前调用（槽位复用后需重新调用）。
+#[inline]
+pub fn task_enable_stack_guard(index: usize) -> bool {
+    sched::set_guarded(index, true)
+}
+
 /// 按名字查找任务槽位下标；找不到返回 `None`。
 pub fn task_find(name: &str) -> Option<usize> {
     let mut i = 0;

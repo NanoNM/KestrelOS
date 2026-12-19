@@ -205,6 +205,29 @@ pub fn arm_no_access_guard(base: usize, bytes: usize) -> bool {
     set_region(GUARD_REGION, base, bytes, 0b000, false)
 }
 
+/// K12：把**每任务栈底护栏**编程到 [`GUARD_REGION`]（区域 0）：覆盖 `[lower 向下对齐到 32 字节 - 32, 对齐点)`。
+///
+/// 为什么是"向下对齐后再低 32 字节"：MPU 区域基址必须按区域大小（32 B）对齐，而任务栈底只保证
+/// 8 字节对齐；取 `aligned = lower & !31`，护栏 `[aligned-32, aligned)` 完整落在栈底之下，
+/// 任何从这里向下越界的访问都会命中它（栈底以下第一个 32 字节块）。若 `aligned == 0`（不可能出现在
+/// 正常 RAM）则拒绝。
+pub fn arm_task_stack_guard(lower: usize) -> bool {
+    let aligned = lower & !31;
+    if aligned < 32 {
+        return false;
+    }
+    set_region(GUARD_REGION, aligned - 32, 32, 0b000, false)
+}
+
+/// K12：读回区域 `index` 的 `(RBAR 基址, RASR)`（诊断/自测用；`RASR & 1 == 0` 表示未使能）。
+pub fn region_config(index: u32) -> Option<(u32, u32)> {
+    if region_count() == 0 || index >= region_count() {
+        return None;
+    }
+    wr(MPU_RNR, index);
+    Some((rd(MPU_RBAR), rd(MPU_RASR)))
+}
+
 /// 撤掉栈护栏（自测收尾用）。
 pub fn disarm_guard() -> bool {
     clear_region(GUARD_REGION)
