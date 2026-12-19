@@ -78,6 +78,12 @@ pub struct Semaphore {
 unsafe impl Sync for Semaphore {}
 
 impl Semaphore {
+    /// KI-032：把任务 `index` 从本信号量的等待位图里摘掉（`sched::terminate` 经 `waitreg` 调用）。
+    fn clear_waiter_bit(obj: usize, index: usize) {
+        // SAFETY: `obj` 是已在 `waitreg` 登记的 `Semaphore` 地址（都是 `static` 信号量）。
+        let sem = unsafe { &*(obj as *const Semaphore) };
+        sem.waiters.fetch_and(!(1u32 << index), Ordering::AcqRel);
+    }
     /// 创建初始计数为 `initial` 的信号量（`const fn`，可直接写进 `static`）。
     pub const fn new(initial: u32) -> Self {
         Self {
@@ -140,6 +146,10 @@ impl Semaphore {
                 // 4. 登记 + 阻塞（同临界区）。
                 let me = sched::current_index();
                 self.waiters.fetch_or(1u32 << me, Ordering::AcqRel);
+                crate::kernel::waitreg::register(
+                    self as *const Self as usize,
+                    Semaphore::clear_waiter_bit,
+                );
                 sched::block_current(
                     WaitKind::Notification,
                     remaining,
@@ -180,6 +190,7 @@ impl Semaphore {
             }
             let me = sched::current_index();
             self.waiters.fetch_or(1u32 << me, Ordering::AcqRel);
+            crate::kernel::waitreg::register(self as *const Self as usize, Semaphore::clear_waiter_bit);
             sched::block_current(
                 WaitKind::Notification,
                 0,
@@ -356,6 +367,7 @@ impl MutexCore {
     /// 临界区内完成，因此不存在"刚检查完就被唤醒、却还没登记"的丢唤醒窗口。
     fn register_waiter_and_block(&self, me: usize, owner: usize, remaining: u32) {
         self.waiters.fetch_or(1u32 << me, Ordering::AcqRel);
+        crate::kernel::waitreg::register(self as *const Self as usize, MutexCore::clear_waiter_bit);
         if let Some(t) = sched::current_task() {
             t.set_wait_owner(owner);
         }
@@ -512,6 +524,13 @@ impl MutexCore {
     ///
     /// 只在锁**成功获取**的那条路径上调用；幂等（表中已有本地址则直接返回）。表满时不登记；
     /// 是否登记的可观测性见 [`tracked_mutex_count`]。
+    /// KI-032：把任务 `index` 从本锁的等待位图里摘掉（`sched::terminate` 经 `waitreg` 调用）。
+    fn clear_waiter_bit(obj: usize, index: usize) {
+        // SAFETY: `obj` 是已在 `waitreg` 登记的 `MutexCore` 地址（都是 `static` 锁）。
+        let m = unsafe { &*(obj as *const MutexCore) };
+        m.waiters.fetch_and(!(1u32 << index), Ordering::AcqRel);
+    }
+
     fn register_self(&self) {
         let me = self as *const Self as usize;
         let mut i = 0;

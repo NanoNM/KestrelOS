@@ -301,7 +301,14 @@ pub fn kernel_unlock(id: u32) -> bool {
 static TOTAL_RELEASED: AtomicU32 = AtomicU32::new(0);
 
 pub fn release_user_mutexes_for_current() -> u32 {
-    let me = sched::current_index();
+    release_user_mutexes_of(sched::current_index())
+}
+
+/// 内核代**指定任务**（不一定在运行）释放它持有的全部用户态互斥锁（KI-032：终止任意任务）。
+///
+/// 与 [`release_user_mutexes_for_current`] 的区别只在"是谁"：这里不要求它正是当前任务。
+pub fn release_user_mutexes_of(index: usize) -> u32 {
+    let me = index;
     let mut released = 0u32;
     let mut i = 0;
     while i < USER_MUTEXES.len() {

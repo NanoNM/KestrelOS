@@ -49,7 +49,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 ```
 
 - ~~建议先做 M8 或 M9~~ → **M8 已完成**（QEMU 双 ISA 回归 + F407/H743 构建通过；实机复测待补）；下一步先做 **M9**；M10–M11 依赖 M9 的时序基础；M12 可以随时穿插。
-- 每个阶段结束时：`./run.sh --check --selftest`（ARM 38/38）、`./run.sh --arch riscv --selftest`（32/32）、负向 `./run.sh --check --neg <case>`（ARM 6 条 + RISC-V 2 条）、
+- 每个阶段结束时：`./run.sh --check --selftest`（ARM 39/39）、`./run.sh --arch riscv --selftest`（32/32）、负向 `./run.sh --check --neg <case>`（ARM 6 条 + RISC-V 2 条）、
   F407 release 实机自测、`realtime` 探针数字，全部复跑并记录；出现新缺陷按规则登记 KI。
 - 内核机制类工作统一记在 **`docs/kernel-completion-plan.md`**（K1–K12）。
 
@@ -155,3 +155,4 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 | 2026-12-20 | **K13（节拍负载计量）+ F407 debug 实机 38/38** | 新内核模块 `kernel::tickstat`（每拍耗时/最大值/超周期计数）+ ARM `SysTick` 记账 + `[profile.dev] opt-level=1` + 断言 `kernel.tick_load_measured`。F407 实测：debug 修前 `MAX=32185 > BUDGET=16000`、98% 节拍超周期（停滞）；修后 **debug 38/38 通过**（`max=4358`）、release **38/38**（`max=4426`）。→ KI-031 🟨 MITIGATED（F407）；H743 debug 待换板复测。ARM 自测 37 → 38。 |
 | 2026-12-20 | **KI-034：故障诊断处理器（`arch/armv7m/fault.rs`）** | `UsageFault`/`BusFault`/`HardFault` 处理器打印 `FAIL-FAST:` + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后停机；`SHCSR` 三项全开；新负向 `--neg usage-fault`（`udf #0`）。QEMU ARM debug/release/英文均 `OK: 负向测试通过`、`CFSR=0x00010000`；负向 7 条全过；QEMU ARM 38/38、RISC-V 32/32；F407 实机 release/debug 38/38。实机负向用例待板子复位后复测（`hw.sh --neg usage-fault`）。 |
 | 2026-12-20 | **K15：节拍热路径减负（最早截止缓存）** | `sched::on_tick` 未到 `EARLIEST_TIMEOUT` 时跳过每拍 O(N) 超时扫描；QEMU ARM debug ×6/release ×6 **38/38**、RISC-V 32/32、负向 8 项全过。实机 `tick_load` 对比待 F407 复位。 |
+| 2026-12-20 | **K16：终止任意其它任务（KI-032）** | `kernel::waitreg` + `sched::terminate` + `tasks::task_terminate`；断言 `api.task_terminate_other`（T39，仅 ARM）通过 → ARM QEMU **39/39**（debug ×5、release ×5）、RISC-V 32/32、负向 7 条全过。实机 39/39 待 F407 复位后复测。 |

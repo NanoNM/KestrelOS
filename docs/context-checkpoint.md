@@ -6,6 +6,15 @@
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
 > 保护域见 `docs/m7-protection-log.md`。**
 
+### 第二十轮（最新，2026-12-20）—— KI-032：`tasks::task_terminate(index)` 终止任意其它任务；新断言 `api.task_terminate_other`（T39）；ARM 自测 38 → 39
+
+- 新 `src/kernel/waitreg.rs`：32 槽等待对象登记表（`register(obj, ClearWaiterFn)` 幂等；`clear_waiter(obj,index)`；`registered_count()`）。`Semaphore::clear_waiter_bit`、`MutexCore::clear_waiter_bit`、`Queue::<CAP,WORDS>::clear_waiter_bits`（同时清 send/recv）在登记等待者处惰性登记。
+- `sched::terminate(index) -> bool`：摘等待位 → `syscall::release_user_mutexes_of(index)`（新增；`_for_current` 变薄封装）+ `sync::release_mutexes_owned_by(index)` → `mark_dormant/clear_wait/mark_retired` → `clear_ready_bit` → `recompute_effective_priorities()` → 必要时 `request_switch()`；`index==current` 走 `exit_current()`。
+- 门面 `tasks::task_terminate(index) -> bool`；空闲任务不特判（文档写明别删 idle）；被终止任务不运行析构。
+- 断言 T39（仅 ARM，`check_task_terminate`）diag：`task_terminate created=true blocked=true terminated=true retired=true lock_released=true live=16->17->18 waiter_got=true dead_not_woken=true reuse_idx=16 victim_idx=16 reuse_ran=true killed_ready=true never_ran=true ok=true`。
+- 结果：QEMU ARM debug **39/39** ×5、release **39/39** ×5、英文通过；RISC-V debug/release **32/32**（T39 仅 ARM）；负向 7 条全过。**实机 39/39 待复测**（F407 本轮开始/中/末各探测一次仍 SWD WAIT）。
+- 文档：known-issues（基线、KI-032 行入 §2 + 明细改写、§3 第二十轮；**并修复第十八轮脚本误删的 §2 表头与 FIXED 总表——已从 a2ead6e 恢复并补回 KI-034/KI-032 行**）、kernel-completion-plan（K16 小节 + 日志）、README（39/39、API）、architecture、app-writing-guide、roadmap、handover 快照、本文件。
+
 ### 第十八轮（2026-12-20）—— KI-034 故障诊断处理器（`arch/armv7m/fault.rs`）+ 负向用例 `--neg usage-fault`；`console::halt()` 调试器感知
 
 - 新 `src/arch/armv7m/fault.rs`：`UsageFault`/`BusFault`/`HardFault`（后者 `unsafe fn(&ExceptionFrame) -> !`）打印 `FAIL-FAST:` + 本地化原因 + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后 `console::halt()`；`mpu::init()` 的 `SHCSR` 改 `MEMFAULTENA|USGFAULTENA|BUSFAULTENA`；`src/text/{zh,en}.rs` 各加 8 条常量。
@@ -27,7 +36,7 @@
 - **F407 修后实机复测（02:06，板子换回 F407）**：`./hw.sh --selftest --speed 1000` release **37/37 全过**（`docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；护栏 diag `rasr=0x10080009 cleared_for_orch=true`、FPU `fpu_frame_saves=14`、tickless `credited=20`）；`./hw.sh --debug --selftest` 仍停在 `自测套件`（`docs/evidence/f407-debug-selftest-after-tex-fix-2026-12-20.log`）→ KI-033 修复在 M4 实机无回归，KI-031 不变。
 - 新登记 **KI-033**（🟩 FIXED）与 **KI-034**（🟥 OPEN：没有 UsageFault/BusFault/HardFault 诊断处理器，升级故障只表现为静默死循环、无 FAIL-FAST，与 KI-031 饿死外观相同）；KI-031 追加 H743 证据，范围收窄为"debug 构建实机自测不可用"，仍 🟥 OPEN。日志入库 `docs/evidence/h743-*.log`。详见 `docs/known-issues.md`、`docs/stm32h743-port-log.md` §5.2、`docs/ki-031-reproduction.md` §7。
 
-### 第十九轮（最新，2026-12-20）—— K15：节拍热路径减负（最早截止缓存跳过每拍超时扫描）；QEMU 回归全绿
+### 第十九轮（2026-12-20）—— K15：节拍热路径减负（最早截止缓存跳过每拍超时扫描）；QEMU 回归全绿
 
 - `src/kernel/sched.rs`：`static EARLIEST_TIMEOUT: AtomicU32`（保守下界；0 = 无有限超时等待）；`block_current` 写有限 deadline 后 `note_timeout(deadline)`（距 `now` 回绕安全取 min）；`on_tick` 的步骤 1 改为：`earliest != 0 && deadline_reached(now, earliest)` 才做 O(N) 全表扫描，扫描完 `recompute_earliest_timeout()`；新增 `earliest_timeout_hint()`、`refresh_timeout_hint()`。
 - 正确性论证：事件唤醒/任务退出只会让真实最早截止**变晚** → 缓存偏早 → 最多少量多余扫描；新阻塞会 `note_timeout` 取 min → 不会漏唤醒；判定函数与全表扫描相同（`deadline_reached`）。

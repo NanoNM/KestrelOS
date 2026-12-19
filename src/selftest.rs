@@ -321,6 +321,59 @@ static DEL_SURVIVOR_SEEN: AtomicU32 = AtomicU32::new(0);
 /// 存活对照任务长期阻塞用（永远不给）。
 static DEL_PARK: Semaphore = Semaphore::new(0);
 
+// ---- KI-032 终止其它任务用例（T39，仅 ARM）资源 ----
+/// 被终止任务等待的信号量（永远不给——它必须由 `task_terminate` 从等待位图里摘掉）。
+static KILL_SEM: Semaphore = Semaphore::new(0);
+/// 被终止任务先拿住的内核互斥锁：终止时内核必须代它释放（owner 回到 None）。
+static KILL_LOCK: Mutex = Mutex::new();
+/// 0 未尝试 / 1 已拿到 `KILL_LOCK` 并阻塞在 `KILL_SEM` / 2 运行过但被直接终止（ready 态被杀）。
+static KILL_STAGE: AtomicU32 = AtomicU32::new(0);
+/// 终止后新任务复用同一槽位时置 3；"活等待者"拿到信号量后置 4。
+static KILL_REUSE_RAN: AtomicU32 = AtomicU32::new(0);
+/// 活等待者是否拿到过 `KILL_SEM`（若死任务的等待位没被摘掉，信号量会被"交给"死任务而丢失）。
+static KILL_WAITER_GOT: AtomicU32 = AtomicU32::new(0);
+
+/// T39 的各类辅助任务（由 `param` 区分；都运行在任务上下文）。
+///
+/// - `param == 1`：拿住 `KILL_LOCK` → 置 `KILL_STAGE=1` → 永久阻塞在 `KILL_SEM`（应被别的任务终止）；
+/// - `param == 2`：置 `KILL_STAGE=2` 后自旋（测试"杀掉一个还就绪/正在跑的任务"）；
+/// - `param == 3`：置 `KILL_REUSE_RAN=3` 后永久阻塞在 `KILL_SEM`（证明槽位/栈块被复用、新任务真的跑了）；
+/// - `param == 4`：阻塞在 `KILL_SEM`，被 `give` 唤醒后置 `KILL_WAITER_GOT=4` 再自旋。
+#[cfg(feature = "arch-armv7m")]
+extern "C" fn kill_helper_entry(param: *mut u8) -> ! {
+    let p = param as usize;
+    match p {
+        1 => {
+            if KILL_LOCK.try_lock() {
+                KILL_STAGE.store(1, Ordering::Release);
+                let _ = KILL_SEM.take(Timeout::Forever);
+                KILL_STAGE.store(0xbad, Ordering::Release); // 不应醒来
+            }
+        }
+        2 => {
+            KILL_STAGE.store(2, Ordering::Release);
+            loop {
+                sched::delay(1);
+            }
+        }
+        3 => {
+            KILL_REUSE_RAN.store(3, Ordering::Release);
+            let _ = KILL_SEM.take(Timeout::Forever);
+        }
+        _ => {
+            if KILL_SEM.take(Timeout::Forever).is_ok() {
+                KILL_WAITER_GOT.store(4, Ordering::Release);
+            }
+            loop {
+                sched::delay(1);
+            }
+        }
+    }
+    loop {
+        sched::delay(1);
+    }
+}
+
 /// K5 的两种任务共用入口，由 `param` 区分：
 ///
 /// - `param == 1`：**自删除**任务——先拿住 `DEL_LOCK`（登记进内核锁表），把 `DEL_LOCK_TAKEN`
@@ -1940,6 +1993,118 @@ fn check_tick_load(tally: &mut Tally) {
     tally.check("kernel.tick_load_measured", ok);
 }
 
+/// T39 的实现：终止**其它**任务（KI-032，仅 ARM——共享内核实现，RISC-V 端口本轮不启用该断言）。
+///
+/// 1. `victim` 拿住 `KILL_LOCK` 后阻塞在 `KILL_SEM`（等待位图里有它）；`waiter` 也阻塞在 `KILL_SEM`；
+/// 2. orch 调 `tasks::task_terminate(victim_idx)`：
+///    - 返回 `true`；victim 的 `TaskStats` 变 `DORMANT` + `retired`；
+///    - 它持有的 `KILL_LOCK` 被内核代释放（owner=None）；
+///    - 它从 `KILL_SEM` 的等待位图里被摘掉：随后 `KILL_SEM.give()` 必须唤醒 `waiter`（拿到信号量）；
+/// 3. 新建任务复用 victim 的槽位（下标相同）并真正运行；
+/// 4. 再杀掉一个"刚创建、还就绪"的任务：返回 `true`、从未运行（`KILL_STAGE` 没被它改成 2）。
+#[cfg(feature = "arch-armv7m")]
+fn check_task_terminate(tally: &mut Tally) {
+    KILL_STAGE.store(0, Ordering::Release);
+    KILL_REUSE_RAN.store(0, Ordering::Release);
+    KILL_WAITER_GOT.store(0, Ordering::Release);
+    let live0 = crate::tasks::live_task_count();
+
+    // 1. victim：拿锁 → 阻塞在信号量。
+    let created = crate::tasks::task_create(kill_helper_entry, "kill_victim", 512, 1usize as *mut u8, 3);
+    let victim = crate::tasks::task_find("kill_victim").unwrap_or(usize::MAX);
+    let mut blocked = false;
+    for _ in 0..20 {
+        if KILL_STAGE.load(Ordering::Acquire) == 1 && sched::state_tag(victim) == "BLOCKED" {
+            blocked = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    // 2. waiter：同样阻塞在 KILL_SEM（优先级更低，确保 victim 先排上）。
+    let created_w = crate::tasks::task_create(kill_helper_entry, "kill_waiter", 512, 4usize as *mut u8, 2);
+    let _ = created_w;
+    for _ in 0..4 {
+        sched::delay(1);
+    }
+    let terminated = victim != usize::MAX && crate::tasks::task_terminate(victim);
+    let st = crate::tasks::task_stats(victim);
+    let retired = st.as_ref().map(|s| s.state == "DORMANT" && s.retired).unwrap_or(false);
+    let lock_released = KILL_LOCK.owner().is_none();
+    let live1 = crate::tasks::live_task_count();
+    // 3. 死任务的等待位必须已被摘掉：give 一次 → 必须交给活等待者。
+    let _ = KILL_SEM.give();
+    let mut waiter_got = false;
+    for _ in 0..10 {
+        if KILL_WAITER_GOT.load(Ordering::Acquire) == 4 {
+            waiter_got = true;
+            break;
+        }
+        sched::delay(1);
+    }
+    let dead_not_woken = KILL_STAGE.load(Ordering::Acquire) != 0xbad;
+    // 4. 槽位复用：新建任务应落在同一序号并真正运行。
+    let reused = crate::tasks::task_create(kill_helper_entry, "kill_reuse", 512, 3usize as *mut u8, 3);
+    let mut reuse_idx = usize::MAX;
+    let mut reuse_ran = false;
+    for _ in 0..20 {
+        if KILL_REUSE_RAN.load(Ordering::Acquire) == 3 {
+            reuse_ran = true;
+            reuse_idx = crate::tasks::task_find("kill_reuse").unwrap_or(usize::MAX);
+            break;
+        }
+        sched::delay(1);
+    }
+    let slot_reused = reuse_idx == victim;
+    // 5. 杀一个还就绪的任务：从未运行过。
+    KILL_STAGE.store(0, Ordering::Release);
+    let created2 = crate::tasks::task_create(kill_helper_entry, "kill_ready", 512, 2usize as *mut u8, 1);
+    let ready_idx = crate::tasks::task_find("kill_ready").unwrap_or(usize::MAX);
+    let killed_ready = ready_idx != usize::MAX && crate::tasks::task_terminate(ready_idx);
+    let never_ran = KILL_STAGE.load(Ordering::Acquire) == 0;
+    let ready_retired = crate::tasks::task_stats(ready_idx)
+        .as_ref()
+        .map(|s| s.state == "DORMANT" && s.retired)
+        .unwrap_or(false);
+    let live2 = crate::tasks::live_task_count();
+    let _ = live0;
+    let ok = created
+        && blocked
+        && terminated
+        && retired
+        && lock_released
+        && live1 == live0 + 1 // victim 退役（-1）后：live0 +1（waiter）
+        && waiter_got
+        && dead_not_woken
+        && reused
+        && reuse_ran
+        && slot_reused
+        && created2
+        && killed_ready
+        && never_ran
+        && ready_retired
+        && live2 == live0 + 2; // kill_reuse 在役（+1）、kill_ready 退役（-1）：净 live0+2
+    crate::kprintln!(
+        "  [diag] task_terminate created={} blocked={} terminated={} retired={} lock_released={} live={}->{}->{} waiter_got={} dead_not_woken={} reuse_idx={} victim_idx={} reuse_ran={} killed_ready={} never_ran={} ok={}",
+        created,
+        blocked,
+        terminated,
+        retired,
+        lock_released,
+        live0,
+        live1,
+        live2,
+        waiter_got,
+        dead_not_woken,
+        reuse_idx,
+        victim,
+        reuse_ran,
+        killed_ready,
+        never_ran,
+        ok
+    );
+    tally.check("api.task_terminate_other", ok);
+}
+
 /// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。/// 编排者（最高优先级）：顺序执行全部用例。
 ///
 /// 每个用例结束时都确保辅助任务回到"已阻塞"的静止状态，下一个用例才能从确定
@@ -2736,6 +2901,10 @@ extern "C" fn orch_entry() -> ! {
     // ---------------- T38（仅 ARM）：节拍负载计量（K13）----------------
     #[cfg(feature = "arch-armv7m")]
     check_tick_load(&mut tally);
+
+    // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
+    #[cfg(feature = "arch-armv7m")]
+    check_task_terminate(&mut tally);
 
     // ---------------- 汇总与退出 ----------------
     crate::kprintln!("{}", RULE_LIGHT);

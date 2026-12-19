@@ -313,6 +313,7 @@ impl<const CAP: usize, const WORDS: usize> Queue<CAP, WORDS> {
                 let me = sched::current_index();
                 debug_assert!(me < WAITER_LIMIT, "{}", crate::text::ASSERT_WAITER_INDEX);
                 self.send_waiters.fetch_or(1u32 << me, Ordering::AcqRel);
+                crate::kernel::waitreg::register(self as *const Self as usize, Queue::<CAP, WORDS>::clear_waiter_bits);
                 sched::block_current(WaitKind::Send, remaining, self as *const Self as usize);
                 blocked = true;
                 None
@@ -357,6 +358,7 @@ impl<const CAP: usize, const WORDS: usize> Queue<CAP, WORDS> {
                 let me = sched::current_index();
                 debug_assert!(me < WAITER_LIMIT, "{}", crate::text::ASSERT_WAITER_INDEX);
                 self.recv_waiters.fetch_or(1u32 << me, Ordering::AcqRel);
+                crate::kernel::waitreg::register(self as *const Self as usize, Queue::<CAP, WORDS>::clear_waiter_bits);
                 sched::block_current(WaitKind::Receive, remaining, self as *const Self as usize);
                 blocked = true;
                 None
@@ -433,6 +435,15 @@ impl<const CAP: usize, const WORDS: usize> Queue<CAP, WORDS> {
     }
 
     /// 把当前任务从等待位图里摘掉（幂等）。
+    /// KI-032：把任务 `index` 从本队列的发送/接收等待位图里摘掉（`sched::terminate` 经 `waitreg` 调用）。
+    fn clear_waiter_bits(obj: usize, index: usize) {
+        // SAFETY: `obj` 是已在 `waitreg` 登记的队列地址（都是 `static` 队列）。
+        let q = unsafe { &*(obj as *const Self) };
+        let bit = !(1u32 << index);
+        q.send_waiters.fetch_and(bit, Ordering::AcqRel);
+        q.recv_waiters.fetch_and(bit, Ordering::AcqRel);
+    }
+
     fn unregister_waiter(&self, field: &AtomicU32) {
         let index = sched::current_index();
         port::critical(|| {

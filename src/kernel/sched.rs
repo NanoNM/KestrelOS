@@ -832,6 +832,59 @@ pub fn exit_current() {
     port::request_switch();
 }
 
+/// **终止任意任务**（KI-032：`vTaskDelete(handle)` 的对应物）：让 `index` 退役并把它的槽位/栈块
+/// 交还给 `task_create` 复用；调度器继续运行。
+///
+/// # 语义
+///
+/// - 目标必须存在且未退役，否则返回 `false`（不报错、不改状态）；
+/// - 不能在锁/队列等待中被"半删"：先把目标从它等待对象的等待位图里摘掉（`waitreg`），
+///   再代它释放它持有的内核互斥锁与用户态互斥锁（与自删除路径一致）；
+/// - 若目标是**当前任务**，转交给 [`exit_current`]（随后由调用方/端口切换走）；
+/// - 若目标是 **Idle/空闲任务**（下标 0 之后的 `idle`）没有特判：调用者负责不删它（删了自己
+///   就没有可运行者了）。本函数不检查名字。
+/// - 目标处于 `Ready`/`Running` 时清就绪位；`Blocked` 时同时清等待状态。
+///
+/// 返回是否真的终止了一个在役任务。调用者若删的是更高优先级/当前任务，需要自己让出 CPU
+/// （内核会在临界区外请求切换）。
+pub fn terminate(index: usize) -> bool {
+    let me = current_index();
+    if index == me {
+        // 删自己：走既有自删除路径（它已经负责锁释放、退役与请求切换）。
+        exit_current();
+        return true;
+    }
+    let mut did = false;
+    let mut preempt = false;
+    port::critical(|| {
+        let Some(t) = TASKS.get(index) else { return };
+        if t.is_retired() || t.state() == Some(TaskState::Dormant) {
+            return;
+        }
+        // 1. 先摘掉它在等待对象里的等待位（对象可能之后仍想"唤醒"它）。
+        let obj = t.wait_obj();
+        if obj != 0 {
+            let _ = crate::kernel::waitreg::clear_waiter(obj, index);
+        }
+        // 2. 代它释放持有的锁（用户态锁 + 内核锁表里的互斥锁）。
+        let _ = crate::kernel::syscall::release_user_mutexes_of(index);
+        let _ = crate::kernel::sync::release_mutexes_owned_by(index);
+        // 3. 退役 TCB（Dormant + retired），清等待、清就绪位。
+        t.mark_dormant();
+        t.clear_wait();
+        t.mark_retired();
+        clear_ready_bit(index);
+        // 4. 继承链可能因为它不再等待而需要重算；若有更高优先级就绪者则请求切换。
+        recompute_effective_priorities();
+        preempt = should_preempt();
+        did = true;
+    });
+    if did && preempt {
+        port::request_switch();
+    }
+    did
+}
+
 /// 仍在役（未退役）的任务数（K5 诊断用）。与 [`task_count`] 的区别：后者是槽位
 /// 高水位（`COUNT`），任务删除后不会下降；本函数统计 `COUNT` 范围内未退役的 TCB。
 pub fn live_task_count() -> usize {

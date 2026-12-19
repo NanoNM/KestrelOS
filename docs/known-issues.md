@@ -26,10 +26,11 @@
 > 以下都是**当前真实存在**的边界。写功能说明、评审、或对外宣称能力时不得越过它们。
 > §1 末尾另保留两条已修复条目的历史记录（KI-017 / KI-018），只为让"曾经未修复"这件事可追溯。
 >
-> **当前基线（2026-12-20 第十七轮：K13 之后）**：QEMU ARM **38/38**、RISC-V **32/32**（debug/release/英文）；
-> 负向测试 **7 条全过**（`recursive`/`unlock-not-owner`/`mpu-guard`/`unpriv`/`stack-overflow`/`usage-fault` + RISC-V `mpu-guard`/`stack-overflow`）；**实机 STM32F407 release 与 debug 自测均 38/38 全过**（日志 `docs/evidence/f407-release-selftest-k13-2026-12-20.log`、`f407-debug-selftest-k13-2026-12-20.log`）；
+> **当前基线（2026-12-20 第二十轮：KI-032 之后）**：QEMU ARM **39/39**、RISC-V **32/32**（debug/release/英文）；
+> 负向测试 **7 条全过**（`recursive`/`unlock-not-owner`/`mpu-guard`/`unpriv`/`stack-overflow`/`usage-fault` + RISC-V `mpu-guard`/`stack-overflow`）；**实机 STM32F407 release 与 debug 自测均 38/38 全过**（K13 时点，日志 `docs/evidence/f407-release-selftest-k13-2026-12-20.log`、`f407-debug-selftest-k13-2026-12-20.log`）；第二十轮 ARM 断言 38→**39**（新增 `api.task_terminate_other`），**实机 39/39 待 F407 复位后复测**（板子当前 SWD WAIT）；
 > **实机 STM32H743 release 自测 37/37 全过**（同日修掉 KI-033 的 MPU 内存属性后；修前卡在 HardFault，日志 `docs/evidence/h743-release-selftest-prefix-2026-12-20.log` / `…-2026-12-20.log`）；
 > **debug 实机停滞已缓解（K13）**：`[profile.dev] opt-level=1` 后单次节拍处理 32185 → ≤4426 周期（预算 16000），F407 **debug 自测 38/38 通过**、`kernel.tick_load_measured` 把"每拍 < 一拍预算"变成机器判据；H743 debug 待换板复测（KI-031 现为 🟨 MITIGATED）；
+> **KI-032 已实现（第二十轮）**：`tasks::task_terminate(index)`（终止任意其它任务：摘等待位 `kernel::waitreg`、代释放内核/用户态锁、Dormant+退役、槽位复用）；断言 `api.task_terminate_other`（仅 ARM）。
 > **KI-034 已修（第十八轮）**：ARM 端口新增 `arch/armv7m/fault.rs`（`UsageFault`/`BusFault`/`HardFault` 处理器）+ `SHCSR` 三项全开 + 负向用例 `--neg usage-fault`（QEMU 通过；实机验证待板子复位）。§3 里各轮记录的数字是**当时的**断言数（历史值，按规则不改写）。
 
 | 编号 | 状态 | 严重度 | 一句话 | goto 锚点 |
@@ -199,10 +200,10 @@
   自动补 idle；`./run.sh --app` 一条命令跑应用固件（ARM 与 RISC-V 同一份应用代码，均已实测输出）。
 - **K5 起已提供**：`tasks::task_delete_self()`（`vTaskDelete(NULL)` 对应物）——内核代释放它仍持有的已登记内核互斥锁
   （定向移交给等待者），TCB 置 Dormant 并退役；它占的栈池块与槽位在下一次 `task_create` 时被复用（不泄漏）。
-  断言 `api.task_delete_reuse`（双 ISA）。仍不能删除**其它**任务（见 KI-032）。
+  断言 `api.task_delete_reuse`（双 ISA）。当时仍不能删除**其它**任务（KI-032；第二十轮已修，见 §2）。
 - **未做（决定 OPEN）**：
   1. 静态栈池只有 3 个尺寸类（小 256 字 ×2 / 中 512 字 ×2 / 大 1024 字 ×3，K4 起 `stack_words` 按够用最小类真实分配、该类满时向上借用更大的类）；没有任意字节数的动态切分，最大单栈 1024 字；
-  2. 只能删除自己；`vTaskDelete(handle)` 未提供（KI-032）；
+  2. 当时只能删除自己；`vTaskDelete(handle)` 未提供（KI-032；第二十轮已实现 `tasks::task_terminate`）；
   3. 无堆、无 ELF 加载器、无动态加载；改应用要重新编译；
   4. 无事件组/队列集（软件定时器 K6、任务通知 K7、递归锁/锁超时 K8、tickless K10、每任务栈底护栏 K12 均已提供）；无 C 头文件级 ABI 兼容层（是 Rust 门面）；
   5. 应用任务默认特权级；非特权应用任务还没有通用创建 API（只有 `selftest` 的手工建模）；
@@ -210,23 +211,18 @@
 - **缓解**：`docs/app-writing-guide.md` 已把边界、对照表与常见错误写清；示例应用与断言 `api.task_create_with_param`
   （两 ISA 都跑）保证 API 基本语义不回归。
 
-### KI-032
-- **状态**：🟥 **未实现（OPEN，功能缺口）** ｜ 严重度：中（内核机制完整性） ｜ 登记：2026-12-19 第十三轮（K5）
-- **goto**：`src/tasks.rs`（`task_delete_self`；无 `task_delete(index)`）、`src/kernel/sched.rs`（`exit_current` / `vacant_slot`）、
-  `src/kernel/ipc.rs`（`Queue::send_waiters/recv_waiters`）、`src/kernel/sync.rs`（`Semaphore.waiters` / `Mutex.waiters`）
-- **问题**：K5 只实现了 `vTaskDelete(NULL)`（任务删除自己）。`vTaskDelete(handle)`（删除其它任务）没有提供。
-  被远程删除的任务可能处于 `Blocked`：它在信号量/队列/互斥锁的等待位图里已经置了自己的位。若此时把它的
-  TCB 置 Dormant 并退役槽位，这些等待位没有统一回收路径；槽位被新任务复用后，残留的等待位可能让
-  `wake_highest_waiter(mask)` 在**新任务**正阻塞在别处时把它误唤醒（`select_highest_waiter` 只检查
-  `state == Blocked`，不检查"它是否正等在这个对象上"）。因此本轮**没有**暴露 `task_delete(index)`，
-  而不是提供一个带隐患的版本。
-- **为什么自删除安全**：调用者正在 CPU 上运行（`Running`），不可能同时是任何对象的等待者，所以不存在需清理的
-  等待位；`exit_current` 在临界区内一次完成"释放锁 → Dormant → retired"。
-- **修复方向**：给等待对象加"按任务下标清除等待位"的接口（`Queue::forget_waiter(index)` 清两个位图；
-  `Semaphore::forget_waiter` / `Mutex::forget_waiter`），在 `sched` 的"删除其它任务"路径里按 TCB 的
-  `wait_kind` + `wait_obj` 分派（此时才需要把 `wait_obj` 从"仅诊断"提升为可信的类型化引用）；
-  并限定不能删除 `CURRENT` 与 idle。完成后补断言：删除一个 Blocked 在信号量上的任务 → 信号量 `give`
-  不再唤醒它、其槽位可复用、继承优先级被撤回。
+### KI-032（历史记录：已修复，现行条目见 §2）
+- **状态**：🟩 **FIXED（2026-12-20 第二十轮）** ｜ 严重度：中（内核机制完整性） ｜ 登记：2026-12-19 第十三轮（K5）
+- **原问题**：K5 只实现了 `task_delete_self`（`vTaskDelete(NULL)`）。`vTaskDelete(handle)`（删除其它任务）没有提供：被远程删除的任务可能处于 `Blocked`，它在信号量/队列/互斥锁的等待位图里置着自己的位；直接把 TCB 退役会让位图残留，槽位复用后 `wake_highest_waiter` 可能把**新任务**误唤醒（`select_highest_waiter` 只看 `state == Blocked`）。
+- **修复（第二十轮）**：
+  1. 新内核模块 `src/kernel/waitreg.rs`：固定 32 槽登记表 `register(obj, clear_fn)` / `clear_waiter(obj, index)` / `registered_count()`；对象在**登记等待者时**惰性登记"按任务下标清等待位"的函数（`Semaphore::clear_waiter_bit`、`MutexCore::clear_waiter_bit`、`Queue::<CAP,WORDS>::clear_waiter_bits` 同时清 send/recv 两个位图）。表里只存 `static` 对象地址，永不释放。
+  2. `sched::terminate(index) -> bool`：目标非法/已退役 → `false`；否则在临界区内：按 `t.wait_obj()` 经 `waitreg::clear_waiter` 摘掉等待位 → `syscall::release_user_mutexes_of(index)`（新增；`release_user_mutexes_for_current` 现在是它的一层薄封装）+ `sync::release_mutexes_owned_by(index)` 代它释放全部互斥锁（有等待者则定向移交）→ `mark_dormant/clear_wait/mark_retired` → 清就绪位 → `recompute_effective_priorities()`，需要时请求切换。目标是当前任务时转 `exit_current()`。
+  3. 门面 `tasks::task_terminate(index) -> bool`（当前任务等价于 `task_delete_self`）；空闲任务没有特判（文档写明不要删 idle）。
+  4. 断言 `api.task_terminate_other`（T39，**仅 ARM**——共享内核实现，按用户 2026-12-20 指示暂停 RISC-V 新功能，RISC-V 自测保持 32 条）diag：
+     `task_terminate created=true blocked=true terminated=true retired=true lock_released=true live=16->17->18 waiter_got=true dead_not_woken=true reuse_idx=16 victim_idx=16 reuse_ran=true killed_ready=true never_ran=true ok=true`
+     —— 覆盖：杀掉阻塞在信号量上的任务（且它持有一把内核互斥锁被内核代释放）；该信号量随后 `give` 必须交给活的等待者（证明死任务等待位被摘掉）；新任务复用同一槽位 16 并运行；杀掉一个还就绪的任务（从未运行）。
+- **证据（2026-12-20，QEMU 实跑）**：ARM debug **39/39** ×5、release **39/39** ×5、英文 `all checks passed`；RISC-V debug/release **32/32**（不变）；负向 7 条全过（`recursive/unlock-not-owner/mpu-guard/unpriv/stack-overflow/usage-fault` + RISC-V `mpu-guard/stack-overflow`）。
+- **未完成**：实机（F407）39/39 复测待板子复位（当前 SWD WAIT）；终止空闲任务/同优先级正在运行的任务的边界只做了"当前任务走自删除"这一条；被终止任务的栈上 `Drop` 不运行（与自删除相同，文档已写明）。
 
 ### KI-031
 - **状态**：🟥 **未修复（OPEN）** ｜ 严重度：高（实机自测证据） ｜ 登记：2026-12-19 第五轮（STM32H743 实机端口）
@@ -490,6 +486,29 @@
 - **实机取证事故（2026-12-20 晚，记录在案）**：把 `neg-usage-fault` 固件烧到 F407 后，用 `probe-rs attach` 抓 RTT 时被 `pkill` 掉，随后 `probe-rs read/reset/download` 全部返回
   `Target device responded with a WAIT response`（含 `--connect-under-reset`、100/1000 kHz 都试过），探针仍在（`probe-rs list` 正常）。判断是"DAP 粘滞错误 + 目标停在故障后的 `wfi` 状态"叠加，需要**按下板子复位键或拔插 J-Link USB**恢复。教训：实机负向/故障类固件要用 `hw.sh --neg <case>`（它按 FAIL-FAST 收日志后终止 attach），不要手工 `pkill`。
 
+## 2. 已修复（FIXED）——附带修复方案简述
+
+| 编号 | 状态 | 一句话 | goto 锚点 |
+| --- | --- | --- | --- |
+| [KI-033](#ki-033) | 🟩 FIXED（第十六轮，2026-12-20） | MPU `set_region` 的 `RASR` 把 `TEX/C/S/B` 留 0 → 区域是 **Strongly-ordered**；Cortex-M7 对它的非对齐访问报 UsageFault(UNALIGNED)，`core::fmt` 扫描格式串时的 `ldr.w r1,[r2,#1]` 让 H743 release 自测在打印 `[diag] unpriv_bad …` 时升级成 HardFault 死循环 → 加 `TEX=0b001`（Normal、不可缓存）；H743 release 由"停住"变 **37/37**，QEMU 双 ISA/负向全回归 | `src/arch/armv7m/mpu.rs:167`（`set_region` 的 `rasr`） |
+| [KI-034](#ki-034) | 🟩 FIXED（第十八轮，2026-12-20） | 只使能 `MEMFAULTENA`：UsageFault/BusFault/特权 HardFault 全部升级进 cortex-m-rt 默认 `HardFault_` 的 `b .` 自旋（静默冻结、无 CFSR/HFSR）→ 新增 `arch/armv7m/fault.rs`（`UsageFault`/`BusFault`/`HardFault` 打印 `FAIL-FAST:` + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后停机）、`mpu::init()` 置 `USGFAULTENA\|BUSFAULTENA`、负向用例 `--neg usage-fault`（`udf #0`）；顺带 `console::halt()` 在有调试器（`DHCSR.C_DEBUGEN`）时忙等而非 `wfi` | `src/arch/armv7m/fault.rs`、`src/arch/armv7m/mpu.rs:131`、`src/negative.rs`（`NegCase::UsageFault`）、`src/console.rs`（`halt`） |
+| [KI-032](#ki-032) | 🟩 FIXED（第二十轮，2026-12-20） | `vTaskDelete(handle)` 缺失（K5 只有自删除）→ 新增 `kernel::waitreg`（等待对象登记"按任务下标清等待位"的函数）+ `sched::terminate(index)`（摘等待位、代释放内核/用户态锁、Dormant+退役、清就绪位、重算继承）+ 门面 `tasks::task_terminate(index)`；断言 `api.task_terminate_other`（ARM）验证停 BLOCKED 任务、锁被代释放、信号量交给活等待者、槽位复用、就绪任务被杀 | `src/kernel/waitreg.rs`、`src/kernel/sched.rs`（`terminate`）、`src/tasks.rs`（`task_terminate`）、`src/selftest.rs`（T39 `check_task_terminate`） |
+| [KI-007](#ki-007) | 🟩 FIXED（第十三轮，内核 K9 / 路线 M8） | ~~无 FPU 上下文~~ → ARM 切 `thumbv7em-none-eabihf`、`CPACR` 开 CP10/CP11、`FPCCR` 只清 `LSPEN`（保留 `ASPEN`）、`PendSV` 按 `EXC_RETURN` bit4 保存/恢复（硬件扩展帧 S0–S15/FPSCR + `vstmdb/vldmia` S16–S31）并重建 `EXC_RETURN`；RISC-V RV32IMAC 无 FPU 不适用 | `src/arch/armv7m/switch.rs`（`PendSV`）、`src/arch/armv7m/mod.rs`（`cpu::enable_fpu`）、`src/selftest.rs`（`check_fpu_context` / `api.fpu_context_saved_on_switch`） |
+| [KI-029](#ki-029) | 🟩 FIXED（第三轮续 12） | 偶发 `sched.round_robin_fairness`（ARM release）：判据用原始迭代次数比 ≤4，而两任务循环代码生成不同（实测 5.4–6.9 倍仍每拍轮转）→ 判据改为"两者都非零且比 ≤16"，并消除链式用例 T21 的固定窗口隐患 | `src/selftest.rs`（T3 `round_robin_fairness`、T21 `mutex_chained_inheritance`） |
+| [KI-028](#ki-028) | 🟩 FIXED（第三轮续 7） | 设计缺陷：`Mutex::lock()` 的重试循环不能在 `SVC` 处理器（Handler 模式）里用 → 整机挂死；改用 `lock_once_or_block()` | `src/kernel/sync.rs`（`lock_once_or_block`）、`src/kernel/syscall.rs`（`sys_lock`） |
+| [KI-027](#ki-027) | 🟩 FIXED（第三轮续 5） | 偶发 `sync.pi_prevents_inversion` 失败：固定 `delay(2)` 窗口到期时持锁者可能一次都没轮到（`l=0`）→ 改为状态驱动轮询 + 失败时打印诊断 | `src/selftest.rs`（T19，搜索 `[diag19]`） |
+| [KI-026](#ki-026) | 🟩 FIXED（第三轮续） | 负向测试判定把"预期…FAIL-FAST…"提示行算作故障输出 → 静默自旋的失败被误判通过 | `run.sh`（`MODE=neg` 的 `^FAIL-FAST:` 匹配）、`src/text/*/NEG_EXPECT_HINT` |
+| [KI-005](#ki-005) | 🟩 FIXED（第三轮） | 链式优先级继承 A→B→C 只有算法无实测 → 新增 4 个任务 + 2 条断言，变异测试可判别 | `src/selftest.rs`（`chain_*` / T21–T22）、`src/kernel/sched.rs`（`recompute_effective_priorities`） |
+| [KI-025](#ki-025) | 🟩 FIXED（第三轮） | **ARM 自测失败时 QEMU 仍以退出码 0 结束**，`run.sh` 打印 `OK: 自测通过` → 验证链路红灯报绿灯 | `src/console.rs`（`exit`） |
+| [KI-003](#ki-003) | 🟩 FIXED（第三轮） | release 下递归加锁"静默成功"破坏互斥 → 改为始终生效的 `fail_fast` + 负向回归 | `src/lib.rs`（`fail_fast`）、`src/kernel/sync.rs` |
+| [KI-017](#ki-017) | 🟩 FIXED（第三轮） | `sched.rs` 注释"`MAX_TASKS` 取 8"漂移 → 改为 12 | `src/kernel/sched.rs:13` |
+| [KI-018](#ki-018) | 🟩 FIXED（第三轮，探测完成） | MPU 存在性定论：QEMU `mps2-an386` 有 8 个 MPU 区域；RISC-V `pmpaddr0` 可读写 | `docs/m7-protection-log.md` §2 |
+| [KI-019](#ki-019) | 🟩 FIXED | ARM 自测编排者栈溢出（`TASK_STACK_WORDS` 512 → 1024） | `src/arch/armv7m/task.rs:61` |
+| [KI-020](#ki-020) | 🟩 FIXED | 嵌套临界区内层退出提前开中断（破坏调度不变式） | `src/kernel/port.rs:127`（`critical`） |
+| [KI-021](#ki-021) | 🟩 FIXED | IPC `send`/`receive` 的"登记等待者"与"进入阻塞"分两次临界区 → 丢唤醒 | `src/kernel/ipc.rs:288` / `:334` |
+| [KI-022](#ki-022) | 🟩 FIXED | 互斥锁定向移交唤醒者被误判为递归加锁 → 断言停机 | `src/kernel/sync.rs:289`（`lock` 唤醒后路径） |
+| [KI-023](#ki-023) | 🟩 FIXED（历史，M4） | 初始任务帧 `xPSR.T = 0` → 一启动就 HardFault | `docs/m4-log/02-frame-r4-r11.md:71` |
+
 ### KI-029
 - **状态**：🟩 **已修复（FIXED）** ｜ 严重度：中（验证可靠性，ARM release 偶发） ｜ 登记：2026-12-18 第三轮续 12（收尾核验时发现）
 - **goto**：`src/selftest.rs` T3（搜索 `sched.round_robin_fairness`、`RR_MAX`/`saturating_mul(16)`、`RrCounts`）；T21（搜索 `KI-029` / `ch_waited`）
@@ -716,3 +735,4 @@
 | 2026-12-20 | 第十七轮（K13：节拍负载计量 + debug 可用性，代码改动） | **新内核模块 `src/kernel/tickstat.rs`**（架构无关、4 个 32 位原子计数器 `record/samples/last_cycles/max_cycles/overruns/budget_cycles/overloaded/reset`）；ARM `arch/armv7m/mod.rs`：`cpu::CYCCNT_READY`、`cycles_if_available()`、`tick_period_cycles()`，`SysTick` 入口读 `CYCCNT`、末尾 `tickstat::record(used, budget)`（QEMU 无 DWT 计数器 → 不记账，自动退化）；**`Cargo.toml` `[profile.dev] opt-level=1`**（保留 debug_assertions/debuginfo）；新断言 `kernel.tick_load_measured`（ARM 专属）。**F407 实机实测**：修前 debug 停滞时 `MAX=32185 > BUDGET=16000`、`SAMPLES=12100/OVERRUNS=11869`（98% 超周期）→ 修后 **debug 自测 38/38 通过**（`tick_load measured=true samples=169 last=1589 max=4358 budget=16000 overruns=0`），release 亦 **38/38**（`max=4426`）。回归：QEMU ARM debug/release **38/38**、英文 `all checks passed`、RISC-V debug/release **32/32**（0 warning）、负向 7 项全过（ARM 5 + RISC-V 2）、F407/H743 的 debug+release 自测固件构建 0 warning。**KI-031 由 🟥 降为 🟨 MITIGATED**（F407 已验证；H743 debug 待换板复测）；`hw.sh` 的判定提示同步为 38/38。 |
 | 2026-12-20 | 第十八轮（KI-034：故障诊断处理器 + 负向用例，代码改动） | 新增 `src/arch/armv7m/fault.rs`：`UsageFault`/`BusFault`/`HardFault` 三个处理器打印 `FAIL-FAST:` + 本地化原因 + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后 `console::halt()`（`HardFault` 按 cortex-m-rt 要求 `unsafe fn(&ExceptionFrame) -> !`，不返回/不恢复）；`mpu::init()` 的 `SHCSR` 改写入 `MEMFAULTENA\|USGFAULTENA\|BUSFAULTENA`；中英文案各加 8 条常量；新负向用例 **`--neg usage-fault`**（`udf #0`；`NegCase::UsageFault`、`run.sh` token、`hw.sh --neg` 新模式、RISC-V 显式拒绝）；`console::halt()` 在有调试器（`DHCSR.C_DEBUGEN`）时忙等而非 `wfi`（有 `cpu::debugger_attached()`）。**实测**：QEMU ARM `--neg usage-fault` → `FAIL-FAST: UsageFault…` + `CFSR=0x00010000`，`OK: 负向测试通过`（日志 `docs/evidence/qemu-arm-neg-usage-fault-2026-12-20.log`；release 与 `--lang en` 亦通过）；负向 7 条全过；QEMU ARM 自测 38/38（debug/release）、RISC-V 32/32；**F407 实机 release 与 debug 自测均 38/38**（故障处理器改动后）。**未完成**：`--neg usage-fault` 的实机验证——F407 跑完该固件后 SWD 进入 WAIT 响应（DAP 粘滞错误 + 目标 `wfi`），需手动复位/断电，已实现调试器感知的忙等停机待复测。KI-034 → 🟩 FIXED。 |
 | 2026-12-20 | 第十九轮（K15：节拍热路径减负，代码改动） | `src/kernel/sched.rs`：新 `EARLIEST_TIMEOUT: AtomicU32`（保守下界：已知最早的有限超时截止，0 = 无）+ `note_timeout(deadline)`（`block_current` 写入有限 deadline 后按回绕安全距离取 min）+ `on_tick` 快路径（`earliest == 0 \|\| !deadline_reached(now, earliest)` → 跳过对全部槽位的超时扫描；到点才扫描并 `recompute_earliest_timeout()` 校准）+ `earliest_timeout_hint()/refresh_timeout_hint()` 诊断。事件唤醒/退出只会让真实最早截止变晚 → 缓存偏早 → 最多少量多余扫描，不漏唤醒。验证：QEMU ARM debug ×6、release ×6 全 **38/38**（依赖超时的 `sched.delay_accuracy`、`ipc.blocking_timeout_accuracy`、`sync.semaphore_timeout`、`api.task_notification`、`api.recursive_mutex_and_lock_timeout`、`api.tickless_idle`、`api.software_timer` 全部通过）；RISC-V debug **32/32**；负向 8 项全过。实机 `tick_load` 前后对比待 F407 复位后补（板子仍 SWD WAIT）。 |
+| 2026-12-20 | 第二十轮（KI-032：终止其它任务，代码改动） | 新 `src/kernel/waitreg.rs`（32 槽登记表：`register(obj, ClearWaiterFn)`、`clear_waiter(obj,index)`、`registered_count`）；`sync.rs` 的 `Semaphore::clear_waiter_bit`/`MutexCore::clear_waiter_bit`、`ipc.rs` 的 `Queue::<CAP,WORDS>::clear_waiter_bits`（清 send/recv）在各自登记等待者处惰性 `waitreg::register`；`sched::terminate(index) -> bool`（摘等待位 → `syscall::release_user_mutexes_of(index)` + `sync::release_mutexes_owned_by(index)` → Dormant+retired → 清就绪位 → 重算继承 → 必要时请求切换；目标是当前任务则走 `exit_current`）；`syscall::release_user_mutexes_for_current` 改为 `release_user_mutexes_of(current_index())` 的薄封装；门面 `tasks::task_terminate(index) -> bool`；新断言 **`api.task_terminate_other`**（T39，仅 ARM）：diag `task_terminate created=true blocked=true terminated=true retired=true lock_released=true live=16->17->18 waiter_got=true dead_not_woken=true reuse_idx=16 victim_idx=16 reuse_ran=true killed_ready=true never_ran=true ok=true`。结果：ARM QEMU debug **39/39** ×5、release **39/39** ×5、英文通过；RISC-V debug/release **32/32**；负向 7 条全过。**实机待 F407 复位后复测**。KI-032 → 🟩 FIXED。 |

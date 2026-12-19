@@ -346,6 +346,24 @@ pub fn task_create(
 /// - 只应在任务函数里作为最后一步调用（类型是 `-> !`，任务不会返回）；
 /// - 任务代码里局部变量的析构不会运行（Rust 的 `Drop` 在 `-> !` 里被跳过）；需要释放的
 ///   资源请用内核对象（互斥锁/信号量/队列）。
+/// 终止**任意其它任务**（KI-032；FreeRTOS `vTaskDelete(handle)` 的对应物）。
+///
+/// - `index`：目标任务下标（可用 [`task_find`] 按名字查，或用 [`task_stats`] 的下标）；
+/// - 返回 `true` 表示确实终止了一个在役任务；`false` = 下标非法/已退役/不存在；
+/// - 目标是**当前任务**时等价于 [`task_delete_self`]（本函数随后不再返回）；
+/// - 内核会：把它从所等待对象的等待位图里摘掉（队列/信号量/互斥锁，`kernel::waitreg`）、
+///   代它释放持有的内核互斥锁与用户态互斥锁（有等待者则定向移交）、TCB 置 `Dormant` + 退役、
+///   清就绪位；其槽位与栈块由后续 [`task_create`] 复用；
+/// - **不要**终止空闲任务（当前实现没有特判）。
+///
+/// 被终止的任务不会收到任何通知、也不会运行任何析构代码（与自删除相同）。
+pub fn task_terminate(index: usize) -> bool {
+    if index == crate::kernel::sched::current_index() {
+        task_delete_self();
+    }
+    crate::kernel::sched::terminate(index)
+}
+
 pub fn task_delete_self() -> ! {
     sched::exit_current();
     // ARM：PendSV 是异步挂起的，exit_current 返回后可能还会执行几条指令才被换走。
