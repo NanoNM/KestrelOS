@@ -47,6 +47,9 @@ platform-stm32f405 = ["arch-armv7m"]
 # H7 自测开关：外部把 SPI1 的 PA7(MOSI) 与 PA6(MISO) 短接后才打开 —— 断言 `m7.spi_loopback`
 # 会判"收到的字节 == 发出的字节"。不短接时该断言不编译（否则 MISO 悬空读 0，属环境而非硬件错）。
 spi-loopback-wired = []
+# H6 自测开关：外部把 USART1 的 PA9(TX) 与 PA10(RX) 短接后才打开 —— 断言 `m7.uart_loopback`
+# 判"收到 == 发出"。不短接时只判 `m7.uart_config`（寄存器/波特率/发送完成）。
+uart-loopback-wired = []
 
 # ---- 面向人的文本语言（见 src/text/mod.rs）。二选一；不选即中文。----
 lang-zh = []

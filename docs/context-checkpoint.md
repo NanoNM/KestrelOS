@@ -11,6 +11,16 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第四十一轮（最新，2026-12-20）—— 阶段 1 **H9 DMA 完成**（DMA2 内存到内存，F405 **46/46**）；H6 环回改为可选 feature（PA9–PA10 短接失效）
+
+- 新 `src/platform/stm32f4/dma.rs`：`Controller::{Dma1,Dma2}`（DMA1 0x40026000 / DMA2 0x40026400；RCC_AHB1ENR bit21/22）；`Stream::new(ctrl, 0..=7)`；标志位组 6 位（FE/DME/TE/HT/TC；stream 0–3 在 LISR/LIFCR，4–7 在 HISR/HIFCR）；`configure(dir, pinc, minc, items, par, m0ar, channel)`（32 位 PSIZE/MSIZE、PL 高、TCIE、FCR=0 直接模式）；`enable/disable/clear_flags/flags/wait_done(spin)`；`mem_copy_words(stream,src,dst,words)` —— **只有 DMA2 支持 MEM2MEM**（DIR=10、PAR=源、M0AR=目的），DMA1 请求返回 `Err(Config)`；`in_ccm(addr)` 诊断（CCM 不可 DMA）。
+- 新断言 `m7.dma_mem2mem`（F4）：`[diag] dma in_sram=true copy_ok=true equal=true ndtr=0 en_off=true dma1_rejected=true cr=0x00025690 par=0x2001b40c m0ar=0x2001b3ec ok=true`。测试缓冲 `static mut DMA_SRC/DMA_DST: [u32; 8]` 放 SRAM；**16 字时 F405 SRAM 溢出 28 B**（128 KiB 已接近用满）→ 取 8 字。临时发现 Rust 2024 `static_mut_refs`：用 `&raw const` 取地址。
+- **H6 状态变化**：本轮前两次实跑 `m7.uart_loopback` 失败（`sent=4 recv=0 sr=0x00c0`），同一固件在 19:32 / 22:33 曾 4/4 通过 → 判断为**断电重插后 PA9–PA10 跳线不再短接**（不是代码回归）。处理：断言拆为 `m7.uart_config`（始终编译：BRR/有效波特率/CR1/发送 4 字节/TC/无错误）与 `m7.uart_loopback`（仅在 feature `uart-loopback-wired` 下编译；`hw.sh --uart-loopback` 打开，需重新短接）。Cargo feature `uart-loopback-wired`（与 `spi-loopback-wired` 对称）；`hw.sh` 加 `--uart-loopback`。
+- 清理：编辑 selftest 时误留一份旧的 H7/H6 实现导致 `check_spi` 重复定义 → 已删除重复块（`check_spi`/`check_uart`/`check_i2c`/`check_dma_mem2mem` 各一份）。
+- **F405 实机（一次）**：`./scripts/hw.sh --chip f405 --selftest --speed 1000 --timeout 30` → **46/46**（`docs/evidence/f405-release-selftest-46-dma-2026-12-20.log`）。QEMU：仅 `cargo build --features selftest` 编译检查通过（用户指示不频繁跑 QEMU）。
+- 边界：DMA 外设方向（USART/SPI + DMA）已备 `configure` 但**未接入/未验证** → `NOT VERIFIED`；H7 自收、H8 write/read、H6 自收均待接线/器件。
+- 文档：STATUS §5.1（H9 ✅ 行、H6 行更新、46/46、§11 改 H10 IWDG）、roadmap §8.5 勾 H9 + §8 行、hardware-validation §3.5、results.jsonl（旧 F405 selftest 标 superseded）、handover、CHANGELOG。**下一步 H10 IWDG → H11 复位原因。**
+
 ### 第四十轮（最新，2026-12-20）—— 阶段 1 **H8 I2C 完成**：`src/platform/stm32f4/i2c.rs` + 无器件探测路径实机 **45/45**
 
 - 用户指示：**QEMU 不用频繁测试**（本轮只做编译检查，不跑 QEMU 自测）；**I2C 上无设备**（只验真实可达路径）。

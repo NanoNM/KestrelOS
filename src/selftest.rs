@@ -2053,6 +2053,68 @@ fn check_tick_load(tally: &mut Tally) {
 /// 禁用态下软件挂起 → `is_pending=true` → 清零 → `false`；`enable` → `is_enabled=true` →
 /// `disable` → `false`；`set_priority(0x80)` → 读回 0x80（高 4 位有效），最后恢复 0。
 /// 全程该 IRQ 未被使能地挂着 → 不会进入 handler，不影响调度。
+/// H9（STM32F4 实机）：DMA2 内存到内存拷贝（不依赖任何外设）。
+///
+/// 判据：
+/// 1. 源/目的缓冲都在 SRAM（不在 CCM：CCM 不可 DMA）；
+/// 2. `mem_copy_words(DMA2, stream0)` → `Ok`：8 个 32 位字逐字相等；
+/// 3. 传输后 `NDTR==0`、`CR.EN==0`（已关闭）、`PAR`/`M0AR` 读回与配置一致；
+/// 4. DMA1 请求内存到内存 → 必须 `Err(Config)`（只有 DMA2 支持 MEM2MEM）。
+#[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
+fn check_dma_mem2mem(tally: &mut Tally) {
+    use crate::platform::stm32f4::dma;
+
+    // F405 的 128 KiB SRAM 已接近用满（加 2×16 字会溢出 28 B），故取 8 字（32 字节）足够证明搬运。
+    static mut DMA_SRC: [u32; 8] = [0; 8];
+    static mut DMA_DST: [u32; 8] = [0; 8];
+    const N: usize = 8;
+    // SAFETY: 自测单线程（编排者最高优先级），此处独占访问两块静态缓冲。
+    unsafe {
+        for i in 0..N {
+            DMA_SRC[i] = 0xA5A5_0000u32.wrapping_add((i as u32).wrapping_mul(0x0101_0101));
+            DMA_DST[i] = 0;
+        }
+    }
+    let src = (&raw const DMA_SRC) as usize;
+    let dst = (&raw const DMA_DST) as usize;
+    let in_sram = !dma::in_ccm(src) && !dma::in_ccm(dst);
+
+    let Some(s0) = dma::Stream::new(dma::Controller::Dma2, 0) else {
+        tally.check("m7.dma_mem2mem", false);
+        return;
+    };
+    let res = dma::mem_copy_words(s0, src, dst, N);
+    let mut equal = true;
+    // SAFETY: 同上。
+    unsafe {
+        for i in 0..N {
+            if DMA_DST[i] != DMA_SRC[i] {
+                equal = false;
+            }
+        }
+    }
+    let ndtr_zero = s0.ndtr() == 0;
+    let en_off = s0.cr() & 1 == 0;
+    let bad_src = dma::Stream::new(dma::Controller::Dma1, 0).map_or(false, |d1| {
+        dma::mem_copy_words(d1, src, dst, N) == Err(dma::DmaError::Config)
+    });
+    let ok = in_sram && res.is_ok() && equal && ndtr_zero && en_off && bad_src;
+    crate::kprintln!(
+        "  [diag] dma in_sram={} copy_ok={} equal={} ndtr={} en_off={} dma1_rejected={} cr={:#010x} par={:#010x} m0ar={:#010x} ok={}",
+        in_sram,
+        res.is_ok(),
+        equal,
+        s0.ndtr(),
+        en_off,
+        bad_src,
+        s0.cr(),
+        s0.par(),
+        s0.m0ar(),
+        ok
+    );
+    tally.check("m7.dma_mem2mem", ok);
+}
+
 /// H8（STM32F4 实机）：I2C1 主机配置读回 + 总线空闲 + **无器件的地址探测路径**。
 ///
 /// 总线上没有从设备（用户 2026-12-20 告知），所以只验证真实可达的路径：
@@ -2194,17 +2256,18 @@ fn check_spi(tally: &mut Tally) {
     }
 }
 
-/// H6（仅 F405：实机 PA9/PA10 已短接成环回）：USART1 8N1 收发环回 + 寄存器读回。
+/// H6（仅 F405）：USART1 8N1 配置读回 + 发送；外部把 PA9(TX)–PA10(RX) 短接时追加环回自收
+/// （编译期 feature `uart-loopback-wired`，由 `hw.sh --uart-loopback` 打开）。
 ///
-/// 判据：
-/// 1. `init` 成功、`brr()` 读回 == `compute_brr(pclk2, baud)`（155200→729 之类），
-///    `effective_baud()` 与目标偏差 ≤ 1%；
-/// 2. `CR1` 读回含 `UE|TE|RE`（外设真的开了），`APB2ENR.USART1EN` 置位；
-/// 3. **环回**：发 4 个字节（0x55/0xAA/0x5A/0xA5 + 字符串），按顺序读回逐字节相等
-///    （PA9 与 PA10 外部短接 → 自己发的自己收到）；
-/// 4. 状态：发送后 `TC` 置位，全程无 `ORE/FE/NE/PE`。
+/// 无需接线的判据：
+/// 1. `init` 成功、`brr()` 读回 == `compute_brr(pclk2, baud)`、`effective_baud()` 偏差 ≤ 1%；
+/// 2. `CR1` 读回含 `UE|TE|RE`；
+/// 3. 发 4 字节都能完成、`flush()` 等到 `TC`、`SR` 无 `ORE/FE/NE/PE`。
+///
+/// `uart-loopback-wired` 打开时（需 PA9–PA10 短接）：收到的字节 == 发出的字节（逐字节发一个读一个；
+/// USART 只有 1 字节 RDR，连发会 ORE）。
 #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
-fn check_uart_loopback(tally: &mut Tally) {
+fn check_uart(tally: &mut Tally) {
     use crate::platform::stm32f4::uart;
     use crate::platform::{Pin, Port};
 
@@ -2213,23 +2276,17 @@ fn check_uart_loopback(tally: &mut Tally) {
     let rx = Pin::new(Port::A, 10);
     let Ok(u) = uart::init(uart::Instance::Usart1, tx, rx, BAUD) else {
         crate::kprintln!("  [diag] uart init failed");
-        tally.check("m7.uart_loopback", false);
+        tally.check("m7.uart_config", false);
         return;
     };
     let brr = u.brr();
     let pclk2 = crate::platform::stm32f4::clock::info().pclk2_hz;
     let expect_brr = uart::compute_brr(pclk2, BAUD).unwrap_or(0);
     let eff = u.effective_baud();
-    let baud_err_permille = if BAUD == 0 {
-        0
-    } else {
-        ((eff as i64 - BAUD as i64) * 1000 / BAUD as i64).abs()
-    };
+    let baud_err_permille = ((eff as i64 - BAUD as i64) * 1000 / BAUD as i64).abs();
     let cr1 = u.cr1();
     let cr1_ok = cr1 & (1 << 13) != 0 && cr1 & (1 << 3) != 0 && cr1 & (1 << 2) != 0;
 
-    // 环回：**逐字节 发一个 → 立刻读回一个**。USART 接收只有 1 字节 RDR（无 FIFO）：
-    // 先连发 4 个再读会触发 ORE 溢出（实测：sent=4 recv=0、sr 的 ORE 被读出清零）。
     let pattern = [0x55u8, 0xAA, 0x5A, 0xA5];
     let mut sent = 0usize;
     let mut got = [0u8; 4];
@@ -2239,38 +2296,31 @@ fn check_uart_loopback(tally: &mut Tally) {
             break;
         }
         sent += 1;
+        #[cfg(feature = "uart-loopback-wired")]
         if let Some(r) = u.read_byte_timeout(5_000_000) {
             got[i] = r;
             recv += 1;
         }
+        #[cfg(not(feature = "uart-loopback-wired"))]
+        let _ = i;
     }
     let flushed = u.flush();
-    let loop_ok = sent == pattern.len() && recv == pattern.len() && got == pattern;
     let sr = u.status();
     let no_errors = sr & ((1 << 0) | (1 << 1) | (1 << 2) | (1 << 3)) == 0;
-    let tc_ok = flushed;
-
-    let ok = brr == expect_brr && baud_err_permille <= 10 && cr1_ok && loop_ok && no_errors && tc_ok;
+    let cfg_ok = brr == expect_brr && baud_err_permille <= 10 && cr1_ok && sent == pattern.len() && flushed && no_errors;
     crate::kprintln!(
-        "  [diag] uart baud={} brr={}(expect {}) eff={} err_permille={} cr1={:#06x} sent={} recv={} got={:#04x},{:#04x},{:#04x},{:#04x} tc_ok={} no_errors={} sr={:#06x} ok={}",
-        BAUD,
-        brr,
-        expect_brr,
-        eff,
-        baud_err_permille,
-        cr1,
-        sent,
-        recv,
-        got[0],
-        got[1],
-        got[2],
-        got[3],
-        tc_ok,
-        no_errors,
-        sr,
-        ok
+        "  [diag] uart baud={} brr={}(expect {}) eff={} err_permille={} cr1={:#06x} sent={} recv={} got={:#04x},{:#04x},{:#04x},{:#04x} tc_ok={} no_errors={} sr={:#06x} wired={} ok={}",
+        BAUD, brr, expect_brr, eff, baud_err_permille, cr1, sent, recv, got[0], got[1], got[2], got[3], flushed, no_errors, sr,
+        cfg!(feature = "uart-loopback-wired"), cfg_ok
     );
-    tally.check("m7.uart_loopback", ok);
+    tally.check("m7.uart_config", cfg_ok);
+
+    #[cfg(feature = "uart-loopback-wired")]
+    {
+        let loop_ok = sent == pattern.len() && recv == pattern.len() && got == pattern;
+        crate::kprintln!("  [diag] uart_loopback wired=true recv_ok={} ok={}", loop_ok, loop_ok);
+        tally.check("m7.uart_loopback", loop_ok);
+    }
 }
 
 #[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
@@ -3416,15 +3466,18 @@ extern "C" fn orch_entry() -> ! {
     // H4/H5（仅 STM32F4 实机平台）：GPIO 复用配置 + NVIC 中断管理。
     #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
     check_gpio_nvic(&mut tally);
-    // H6（仅 F405：PA9/PA10 已短接）：USART1 环回。
+    // H6（仅 F405）：USART1 配置 + 发送（PA9–PA10 短接时追加环回自收）。
     #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
-    check_uart_loopback(&mut tally);
+    check_uart(&mut tally);
     // H7（STM32F4）：SPI1 主机配置 + 发送通路（外部短接 PA7–PA6 时追加自收）。
     #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
     check_spi(&mut tally);
     // H8（STM32F4）：I2C1 配置 + 总线探测（无器件 → NoAck 路径）。
     #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
     check_i2c(&mut tally);
+    // H9（STM32F4）：DMA2 内存到内存拷贝。
+    #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
+    check_dma_mem2mem(&mut tally);
 
     // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
     #[cfg(feature = "arch-armv7m")]
