@@ -18,7 +18,7 @@
 <!-- STATUS:AUTOGEN:BEGIN -->
 - 状态生成时间：2026-12-20 21:58 (Asia/Shanghai)
 - 分支：`main`
-- Commit（区块生成时的 HEAD 快照）：`495b0a3`（`495b0a3bca27a6ebd7634d11f712a4b95eb4d445`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`865081e`（`865081e53afc6f20df6906367aef50370d24d6c7`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
