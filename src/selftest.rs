@@ -2329,11 +2329,12 @@ fn check_hal_stm32f4(tally: &mut Tally) {
         Pin::new(Port::A, 5),
         Pin::new(Port::A, 6),
         Pin::new(Port::A, 7),
-        spidrv::Config::mode0(3),
+        spidrv::Config::mode0(4), // div_log2=4 → /16 → 5.25 MHz（与 H7 断言同一配置）
     );
     let spi_ok = match spi_res {
         Ok(mut s) => {
             let mut buf = [0x11u8, 0x22, 0x33, 0x44];
+            // MISO（PA6）悬空，收到的字节不判；只判全双工传输/flush 成功、频率与寄存器读回。
             let xfer = hal::spi_transfer_and_flush(&mut s, &mut buf).is_ok();
             let wrote = s.write(&[0x01, 0x02, 0x03, 0x04]).is_ok();
             xfer && wrote && s.clock_hz() == 5_250_000 && s.cr1() & ((1 << 2) | (1 << 6)) == ((1 << 2) | (1 << 6))
@@ -2387,14 +2388,18 @@ fn check_hal_stm32f4(tally: &mut Tally) {
         }
     }
 
+
     // 7) NVIC：IRQ 37（USART1）使能/挂起/清除/禁用读回。
+    // 注意顺序：**禁用态**下挂起/清除（IRQ 37 没有注册 handler，使能时挂着会进 cortex-m-rt 的
+    // DefaultHandler 自旋），再 enable → 读回 → disable；全程不出现"已使能且挂起"的状态。
     let mut nv = Nvic;
-    let nvic_ok = nv.enable(37).is_ok()
-        && nv.is_enabled(37) == Ok(true)
+    let nvic_ok = nv.is_enabled(37) == Ok(false)
         && nv.set_pending(37).is_ok()
         && nv.is_pending(37) == Ok(true)
         && nv.clear_pending(37).is_ok()
         && nv.is_pending(37) == Ok(false)
+        && nv.enable(37).is_ok()
+        && nv.is_enabled(37) == Ok(true)
         && nv.disable(37).is_ok()
         && nv.is_enabled(37) == Ok(false);
 
