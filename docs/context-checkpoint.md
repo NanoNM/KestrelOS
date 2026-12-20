@@ -11,6 +11,12 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第二十七轮（最新，2026-12-20）—— 用户告知板载晶振：一颗 8 MHz + 一颗 32 MHz（只写入文档，未执行）
+
+- **事实**：`'+fact+'`。**F407 用 8 MHz HSE**（F407 datasheet HSE 范围 4–26 MHz，32 MHz 不能作 F407 HSE；若 32 MHz 实为 32.768 kHz 则是 LSE/RTC 晶振，或属 H743 板——下轮向用户确认）。
+- **M9 可执行配置（已写入 roadmap M9）**：HSE 8 MHz → `FLASH_ACR` 5 WS + 预取/指令数据缓存 → `PLLCFGR`：PLLM=8（1 MHz 基准）、PLLN=336、PLLP=2 → 168 MHz、PLLQ=7 → 48 MHz，PLLSRC=HSE → `CFGR` SW=PLL，AHB /1=168 MHz、APB1 /4=42 MHz、APB2 /2=84 MHz → `CORE_CLOCK_HZ=168_000_000`、`TARGET_TICK_HZ=1000`（reload 167999）→ 用 `realtime` 探针 DWT 实测 168 MHz 下每拍周期数与 drift（记录 `RCC_CFGR` 读回值），改 `CORE_CLOCK_HZ` 同时要同步 `docs/stm32f407-port-log.md`、`docs/realtime-measurements-f407.md`。
+- **待用户确认**：32 MHz 晶振到底是 32 MHz 还是 32.768 kHz、装在哪块板；HAL 选型（A/B/C，推荐 A）与 IMU 型号仍待确认。未改代码、未构建。
+
 ### 第二十六轮（最新，2026-12-20）—— 用户提出「接入 HAL 抽象层」：只写入任务大纲/方案，未执行
 
 - 方案落盘 `STATUS.md` §6 与 roadmap M10（`- [ ] **HAL 抽象层**` 置于 SPI 驱动之前）：新增 `src/hal/`（trait 门面 + 错误 + mock，不得含芯片名/寄存器地址，`run.sh --check` 纯度检查扩展到 `src/hal/`）；`src/drivers/` 芯片无关驱动泛型 over trait；`src/platform/stm32f407|h743` 做寄存器实现、`qemu_*` 做 mock；`src/kernel/`、`src/arch/` 不动、内核不依赖 HAL。

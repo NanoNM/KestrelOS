@@ -6,6 +6,8 @@
 > 已提供软件定时器（K6）、任务通知（K7）、运行时统计/每任务 CPU 时间（K11）、tickless idle（K10，ARM）、每任务栈底护栏（K12 部分）；
 > 自测为 ARM **37/37**、RISC-V **32/32**；**实机 F407 与 STM32H743 的 release 自测均于 2026-12-20 通过 37/37**（含 FPU/tickless/护栏；日志 `docs/evidence/`；H743 还修了 KI-033：MPU 区域属性原为 Strongly-ordered 致 M7 非对齐访问 UsageFault 升级 HardFault）。debug 自测停滞（KI-031）根因 = debug 未优化构建每拍内核开销超 1 ms 周期；2026-12-20 第十七轮 K13（`[profile.dev] opt-level=1` + `kernel::tickstat` 节拍负载计量 + 断言 `kernel.tick_load_measured`）后 F407 **debug 自测 38/38 通过**（单拍 ≤4358 周期 < 16000 预算；修前 32185 周期、98% 超周期），KI-031 记为 🟨 MITIGATED（H743 debug 待换板复测）；自测数为 **ARM 40/40**（K17 `task_create_unprivileged`/每任务数据区断言后；实机 40/40 待复位后复测）、RISC-V 32/32。KI-034 已修（第十八轮：`arch/armv7m/fault.rs` 三个故障诊断处理器 + `SHCSR` 三项全开 + 负向用例 `--neg usage-fault`，QEMU 已验证，实机负向待板子复位后补）；负向 7 条全过。开发优先级：暂停 RISC-V 新功能，集中 ARM。
 >
+> **板载晶振（2026-12-20 用户告知）**：有一颗 8 MHz 和一颗 32 MHz（F407 取 8 MHz HSE → PLL → 168 MHz：PLLM=8/N=336/P=2/Q=7，FLASH 5 WS；32 MHz 待确认是否 32.768 kHz RTC 晶振或属 H743）。
+>
 > **HAL 抽象层（2026-12-20 用户提出，未实现）**：方案见 `STATUS.md` §6 —— `embedded-hal` 1.0 trait 门面（`src/hal/`）+ 平台寄存器实现 + QEMU mock，驱动放 `src/drivers/`；内核/arch 不依赖 HAL。
 >
 > **当前状态唯一入口：根目录 `STATUS.md`**（测试基线证据表 + P0–P5 后续任务大纲 + 归档项；2026-12-20 按外部技术分析报告调整：暂停内核横向加特性，实机主线 时钟→SPI/DMA/IMU→PWM/RC→安全与实时性证据→飞控应用）。
