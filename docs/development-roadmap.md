@@ -1,0 +1,179 @@
+# 开发路线图（development roadmap）—— 把 KestrelOS 做成无人机飞控底座（待慢慢实现）
+
+> 状态：**路线图，不是已实现能力**；本文只表达**未来计划与阶段验收**，不存放当前测试统计（当前基线与数字只看 [`STATUS.md`](../STATUS.md)，实机证据见 [`docs/hardware-validation.md`](hardware-validation.md)）。
+> 每完成一项：改勾选框 + 在 §8 进度日志追加一行 + 更新 `docs/known-issues.md` §3 + 更新 `STATUS.md`。未完成项一律不得在 README/对外口径里写成"已支持"。
+> 本文件由 `docs/flight-controller-roadmap.md` 更名而来（2026-12-20 SSOT 整理；旧路径保留指针）。
+>
+> **当前开发优先级（2026-12-20 用户指示 + 外部技术分析报告调整）**：**暂停 RISC-V 新功能投入，集中 ARM 实机（STM32F407 / STM32H743）；不再横向加内核特性，转向飞控底座**。
+> 调整后的顺序（详见 `STATUS.md` §3）：**P0** 保住硬件基线（H743 换板后 release/debug/`--neg usage-fault` 复测；SWD 恢复手册）→ **P1** M9 时钟（F407 HSE/PLL/Flash WS，实测频率）→ **P2** M10 SPI+DMA+IMU → **P3** M11 PWM+RC（DShot 后续）→ **P4** M12 实时性证据（中断延迟/关中断/临界区/WCET/H743）+ M13 Watchdog/failsafe/参数存储 → **P5** M14 飞控应用层。
+> RISC-V 只做共享内核回归（32/32）；内核遗留项（KI-001 余项、KI-002/KI-004/KI-013 死锁/继承/天花板、K15 再减负）**降为按需**；KI-035（QEMU 偶发）归档不修。
+> 工作约定：**系统为硬件设计**，只有可能影响硬件设备的错误才是有效错误；**每个自测项目跑一次即可**；尽量节省 token。
+>
+> 定位：**实验 / 学习 / 研究级飞控**。不是适航/量产级飞控（没有冗余通道、没有安全认证、没有
+> 经过飞行小时验证），不要直接上无系绳真机。
+
+## 1. 当前基线
+
+**不在此维护。** 当前版本、各平台自测结果（每项绑定 commit/日期/证据）见 [`STATUS.md`](../STATUS.md)；实机证据索引见 [`docs/hardware-validation.md`](hardware-validation.md)。
+本文件只列出与后续计划相关的能力差距（下表）。
+
+## 2. 飞控需求 vs 现状（差距总览）
+
+| 飞控典型需求 | 现状 | 判定 |
+| --- | --- | --- |
+| 控制环 500 Hz–8 kHz、抖动小 | 1 kHz 节拍抖动 750 ns；但单次切换 ≈45 µs、IPC 唤醒 ≈110 µs | 节拍源够好，**开销要等 M9 降下来** |
+| PID / 姿态解算用浮点 | ✅ 任务内可用单精度硬件浮点，FPU 上下文随切换保存/恢复（M8/K9，QEMU 与 F407/H743 实机验证）；RISC-V 无 FPU（软浮点库） | ✅ 不再阻断 |
+| 时间基准准确 | HSI RC ±1%（相对绝对时间未校准）；未切 PLL | 🚫 阻断 → M9 |
+| IMU / RC / PWM / 遥测 | 无外设驱动 | 🚫 阻断 → M10、M11 |
+| 中断延迟、最长关中断、WCET 可证明 | 未测 | ⚠️ 证据缺口 → M12 |
+| 看门狗、failsafe、参数存储、故障隔离 | 缺失或仅最小切片 | ⚠️ → M13 |
+| 资源 | 512K Flash / 128K SRAM / 64K CCM；~8 个任务约 32 KiB 栈，可行 | ✅ 基本够 |
+
+## 3. 阶段总览与依赖
+
+```text
+M8 FPU 上下文 ✅ ─┐
+M9 168 MHz PLL ──┼─→ M10 SPI+DMA IMU ─→ M11 PWM/DShot + RC ─→ M14 飞控应用（用户代码）
+M12 实时性证据 ──┘         │                     │
+M13 安全（看门狗/failsafe/参数/隔离）───────────┴─→ 真机系绳试飞（最后）
+```
+
+- ~~建议先做 M8 或 M9~~ → **M8 已完成**；下一步先做 **M9**；M10（HAL + SPI/I2C/UART）依赖 M9 的时钟分频基础；**M11/M14（飞控相关）暂缓**（用户 2026-12-20）；M12 可在 HAL 稳定后穿插。
+- 每个阶段结束时**各跑一次**对应回归（用户约定：自测项目跑一次即可，不做重复连跑）：共享内核改动 → `./run.sh --check --selftest`（ARM 40/40）+ `./run.sh --arch riscv --selftest`（32/32）；涉及锁/MPU/故障 → `--neg <case>` 一次；平台/时钟/驱动改动 → `./scripts/hw.sh --selftest`（F407，一次）与 `realtime` 探针；把数字写进文档。出现新缺陷按规则登记 KI。只有可能影响硬件设备的错误才记为有效错误。
+- 内核机制类工作统一记在 **`docs/kernel-completion-plan.md`**（K1–K12）。
+
+## 4. 阶段明细（勾选框即进度，`[x]` = 已实测完成）
+
+### M8 — FPU 上下文（解除 KI-007）✅ 已完成（= 内核 K9）
+
+- [x] 目标三元组切 `thumbv7em-none-eabihf`（`.cargo/config.toml`、`run.sh`、`hw.sh`；RISC-V 不受影响）。
+- [x] 平台 `init()`（QEMU mps2-an386 / F407 / H743）调 `armv7m::cpu::enable_fpu()`：`CPACR.CP10/CP11` 全访问 +
+  `FPCCR` **只清 `LSPEN`（保留 `ASPEN`）** → 急切换。实测：清掉 ASPEN 后浮点指令不再置 FPCA、异常永不压扩展帧（`fpu_frame_saves=0`）。
+- [x] `arch/armv7m/switch.rs` / `task.rs`：`PendSV` 按 `EXC_RETURN` bit4 区分基本/扩展帧；扩展帧额外 `vstmdb/vldmia {d8-d15}`
+  保存 S16–S31（AAPCS 被调用者保存、硬件不管），帧类型编进 context 的 bit0 随 TCB 保存；恢复时按帧类型用
+  `movw/movt lr, #0xFFFD / #FFED` **重建 `EXC_RETURN`**（原 push 的 lr 属于旧任务）。初始帧仍是基本帧，任务首次用浮点后由硬件升级。
+  另修掉启动 `svc` 与 SysTick 尾链（`start_first_task` 临时关 SysTick + 清 PENDST，`SVCall` 里恢复）。
+- [x] 自测新增 `api.fpu_context_saved_on_switch`（ARM 专属）：两个同优先级浮点任务各 6 轮 `x = black_box(x)*1.5`
+  且每轮 `delay`，结果与 `seed*1.5^6` 逐位相等；diag debug `fpu_frame_saves=20 ctrl_readback=0x6 a_switches=11 b_switches=7`。
+  现有断言不回归（ARM 38/38、RISC-V 32/32）。
+- **验收（当时，2026-12-19 M8 完成时）**：QEMU ARM 38/38（debug/release/英文）满足"任务内浮点不再 UsageFault、结果逐位正确"（当前计数见 STATUS.md）；
+  **F407 与 H743 的 release 实机均通过（37/37 时点；F407 现为 38/38，2026-12-20）**，FPU 断言 diag `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`；`realtime` 探针数字未在启用 FPU 后重测。
+- **边界**：S0–S15/FPSCR 由逐位结果直接验证；S16–S31 已实现且对称，但自测未单独构造"s16–s31 跨切换"断言；浮点任务每异常帧多 104 B。
+- **备注**：QEMU `mps2-an386` 的 Cortex-M4 模型支持 FPU；H743 为双精度 FPU（其 `eabihf` 目标下 `f64` 走软浮点库）。
+
+### M9 — HSE + PLL 168 MHz（F407）
+
+- [x] 确认板载晶振：**用户 2026-12-20 确认：8 MHz = HSE（主晶振），32.768 kHz = LSE（RTC 低速晶振）**。F407 取 **8 MHz HSE**；F407 的 HSE 上限 26 MHz。**LSE/RTC 不用于系统时钟、M9 首切片不启用**；若 M13 参数存储/时间戳需要 RTC 再单独立项（LSE 32.768 kHz、`RCC_BDCR` 的 `LSEON/LSERDY/RTCSEL`）。H743 板载 HSE 频率另行确认（当前 H743 仍是 HSI 64 MHz）。
+- [ ] 平台时钟树（F407，HSE = 8 MHz）：`RCC_CR.HSEON` 等 `HSERDY` → 配 `FLASH_ACR`（168 MHz 需 **5 WS** + 预取/指令数据缓存使能）→ `PLLCFGR`：**PLLM=8（8/8=1 MHz）、PLLN=336、PLLP=2（→168 MHz）、PLLQ=7（→48 MHz）**，`PLLSRC=HSE` → 开 PLL 等 `PLLRDY` → `CFGR`：`SW=PLL`，AHB `/1 =168 MHz`、APB1 `/4 =42 MHz`、APB2 `/2 =84 MHz`（APB1 定时器时钟 ×2 注意）→ 等 `SWS=PLL`；`CORE_CLOCK_HZ` 改为 168_000_000、`TARGET_TICK_HZ` 保持 1000（reload 167999）；SysTick 仍用核心时钟。
+- [ ] **实测依据**（不是只写配置值）：`realtime` 探针 DWT 读回 168 MHz 下每拍周期数 ≈167999 / 1000 拍 drift；记录 `RCC_CFGR` 读回值；与 16 MHz HSI 基线对比。
+- [ ] 更新 `docs/stm32f407-port-log.md` 的时钟事实与 `docs/realtime-measurements-f407.md`（或新文档）的数字。
+- **验收**：`realtime` 探针在 168 MHz 重测（不是外推）：单次切换目标 ≤10 µs、IPC 唤醒 ≤25 µs（以实测为准）；SysTick 1000 拍 drift 在 ±几十 ppm 内；F407 release 自测仍全过（计数见 `STATUS.md`，不在此重复）。
+
+### M10 — **HAL 抽象层（选型 A 已定案）+ SPI / I2C / UART**（飞控相关本轮先不实现；方案见 `STATUS.md` §6）
+
+- [ ] **HAL 抽象层（用户定案选型 A）**：新增 `src/hal/`（trait 门面 + 错误 + mock，**不含芯片名/寄存器**）：`embedded-hal` 1.0 的 `digital::{InputPin,OutputPin}`、`spi::{SpiBus,SpiDevice}`、`i2c::I2c`、`serial::{Read,Write}`（UART）、`delay::DelayNs` + 自定义 `hal::{Dma, Irq}`；厂商 HAL crate 不采用（可选只用 `*-pac` 寄存器定义）。`run.sh --check` 纯度检查扩展到 `src/hal/`。先 GPIO 适配（旧 API 保留）+ `DelayNs`。
+- [ ] **SPI 实现**（F407 平台 + QEMU mock）：阻塞收发 + 中断/DMA 路径（DMA 缓冲放 SRAM，CCM 不可 DMA）；片选走 `OutputPin`。
+- [ ] **I2C 实现**（F407 + QEMU mock）：主机阻塞读写 + 超时/错误映射（`ErrorKind::Other`/`NoAck`）。
+- [ ] **UART 实现**（F407 + QEMU mock）：阻塞收发 + 中断收发；控制台仍走 RTT（UART 只作外设，不替换 console）。
+- [ ] 用户侧示例（`user/`）只做"外设自检"：SPI 环回/读 ID、I2C 扫描、UART 回显；飞控业务（IMU/RC/PWM）**暂缓**。
+- [ ] 平台增加 SPI 外设抽象与驱动（`platform::spi`，实现 `hal::SpiBus`/`SpiDevice`），片选引脚用 `Pin`/`platform::gpio`；DMA 通道与缓冲区放 **SRAM**（CCM 不可 DMA，注意 F407 的 CCM 已用于启动栈与 RTT 缓冲）。
+- [ ] 数据就绪（DRDY）外部中断：平台提供"注册中断处理"的抽象；ISR 只做时间戳 + 投递/置标志，解算放任务（队列/信号量唤醒已有 API）。
+- [ ] 用户侧示例 IMU 读任务（`user/`）：1 kHz 采样并打印时间戳差值统计。
+- **验收（本轮范围）**：`src/hal/` 无芯片名（纯度检查）；同一份 SPI/I2C/UART 代码在 QEMU mock 自测有断言、在 F407 实机各跑**一次**（日志入 `docs/evidence/`）：SPI 环回或读器件 ID、I2C 扫描到预期地址、UART 回显正确；`docs/stm32f407-port-log.md` 增加外设与引脚事实。IMU/飞控链路验收推迟到 M10 后续（暂缓）。
+
+### M11 — 执行器输出与遥控输入（**暂缓**：用户 2026-12-20「飞控相关先不实现」）
+
+- [ ] TIM PWM 输出（多通道；占空比与频率按电调规格）或 DShot（需要更紧的定时/ DMA）；平台提供 `platform::pwm` 抽象。
+- [ ] RC 输入：PWM 捕获 或 UART 协议（SBUS/IBUS/CRSF）；输入丢失/帧错的显式状态。
+- [ ] 用户示例：读 RC → 映射到 PWM（电机/舵机）。
+- **验收**：示波器/逻辑分析仪波形：PWM 频率/脉宽正确；丢输入时进入安全输出；相关测量记入文档。
+
+### M12 — 实时性证据补全
+
+- [ ] 外部中断延迟：GPIO 翻转 + 逻辑分析仪/示波器，测"引脚边沿 → ISR 第一条指令"（F407 至少）；写入 `docs/realtime-measurements-f407.md`。
+- [ ] 最长关中断 / 最长临界区：在 `kernel::port::critical`（或 `irq_save/irq_restore`）进出打 DWT 时间戳统计 max（默认关闭，`realtime` 或新 feature 打开）。
+- [ ] 拥挤负载下的最坏唤醒值：多任务同时就绪、时间片到期、打印/慢设备、互斥锁链场景重复 `realtime` 探针。
+- [ ] H743 板接上时用同一探针补一组 H743 数据（`docs/realtime-measurements-h743.md`）。
+- **验收**：`docs/realtime.md` §3 的条目逐项从"未测"变为带数字的"已测（条件）"或明确保持未测。
+
+### M13 — 安全与可靠性（飞控必需）
+
+- [ ] IWDG 看门狗：平台提供 `platform::watchdog`（喂狗任务/心跳检查）。
+- [ ] failsafe 状态机（用户层或库）：丢 RC / IMU 超时 / 任务超时 → 安全输出（停桨/缓降）。
+- [ ] 参数存储：Flash 参数区读写（F407 扇区擦写）或 EEPROM 仿真。
+- [ ] 故障隔离：给 I/O 任务开按任务 MPU 区域（KI-001 剩余项；**每任务栈底护栏已可用** `tasks::task_enable_stack_guard`，K12 部分）；互斥锁超时已可用（`Mutex::lock_timeout` / `RecursiveMutex`），剩余的是死锁检测/优先级天花板（KI-002 剩余项）。
+- [ ] 收尾 KI-031：实机 debug 自测停滞的原因定位（`realtime` 探针已证 debug 代码慢一个数量级，是否还有栈溢出等其它原因待查）。
+- **验收**：断 RC 测试进入安全状态；看门狗复位实测；异常任务被隔离且系统继续。
+
+### M14 — 飞控应用（用户代码，`user/`）
+
+- [ ] 传感器融合（姿态解算）、PID 控制环（由 IMU DRDY 或定时唤醒驱动，而不是 1 kHz tick）、混控输出、故障检测。
+- [ ] 先在仿真（QEMU 桩数据）验证逻辑，再上实机系绳/台架测试；**不要**直接无保护试飞。
+- **验收**：台架测试（电机卸桨）可控；日志记录；有 failsafe。
+
+## 5. 明确不做 / 边界（不要越界承诺）
+
+- 不做：EDF/截止期调度、带宽预留、多核 SMP、动态内存/加载、POSIX、适航认证。
+- 不做（暂缓）：优先级天花板、死锁检测、高分辨率亚 tick 定时器（若 M10/M11 需要 one-shot，再单独立项）。
+- 所有"硬实时/可用于飞控"的对外口径，必须等 M8–M13 完成并引用实测文档；在此之前只能说"实验级/学习用途"。
+- 验证纪律不变：每次只加一类能力；结论必须有构建输出与实机（或明确标注 QEMU）日志；新缺陷登记 `docs/known-issues.md`（goto 锚点 + 状态标记）。
+
+## 6. 新会话如何继续（给下一位 Agent / 自己）
+
+1. 先读 `STATUS.md`（唯一当前状态）、`docs/hardware-validation.md`、`docs/testing.md`；缺陷看 `docs/known-issues.md` §1。
+2. 先看 `STATUS.md` §3 的优先级（P0→P5），从 §4 里挑**第一个未勾选的阶段**按验收标准执行；改动只在对应层（时钟在 arch+platform，驱动在 platform，示例在 `user/`）。内核保护域/死锁/天花板等遗留项**降为按需**，不要优先做。
+3. 收尾三件事：跑**一次**对应回归（见 §3 说明，不重复连跑）、把数字写进文档（绑定日期/commit/构建/平台/命令/日志）、在本文件 §8 追加一行并在 `docs/known-issues.md` §3 追加变更记录。
+4. 实机操作：优先用 `./scripts/hw.sh --app|--selftest|--realtime`（见 `./scripts/hw.sh --help`）。踩过的坑：F407 芯片名 `STM32F407VE`；运行中 `probe-rs read` 结果不可靠（halt 后读才准）；download 偶报 `Target device did not respond` → 先 `reset` 重试；板子上的 LED 属用户声明（`user/` 由用户编辑，不要改）；debug 构建不代表实时性能。
+
+## 7. 关键文件索引
+
+| 主题 | 文件 |
+| --- | --- |
+| 缺陷登记册 | `docs/known-issues.md`（KI-001 保护域、KI-002 死锁检测/天花板〔锁超时已可用〕、KI-031 实机 debug 自测；KI-007 FPU 已在 ARM 修复） |
+| 实测数据 | `docs/realtime-measurements-f407.md`、`docs/realtime.md` §2.1/§3 |
+| 实机端口 | `docs/stm32f407-port-log.md`、`docs/stm32h743-port-log.md` |
+| 应用写法 | `docs/writing-a-task.md`、`docs/app-writing-guide.md` |
+| 测量设施 | `src/realtime.rs`、`src/arch/armv7m/mod.rs`（`cpu::enable_cycle_counter/cycles`）、`platform::cycles()` |
+| 平台层 | `src/platform/stm32f407.rs`（时钟/引脚映射/`init`）、`src/platform/gpio.rs`、`src/rtt.rs`；计划中的 `src/hal/`（见 STATUS §9） |
+| 状态/测试/实机证据 | `STATUS.md`、`docs/testing.md`、`docs/hardware-validation.md` |
+| 实机脚本 | `scripts/hw.sh`（根 `hw.sh` 为兼容垫片；编译 → 烧录 → 复位 → RTT 日志；`--app|--selftest|--realtime`，`--chip h743`） |
+
+## 8. 进度日志（追加式；每次完成一项写一行）
+
+| 日期 | 阶段 | 结果 / 证据 |
+| --- | --- | --- |
+| 2026-12-19 | 路线图建立 | 本文建立；基线为 F407 release 实测（抖动 750 ns / drift +1~+2 ppm / 切换 ≈45 µs / IPC 唤醒 ≈110.6 µs）。M8–M14 均未开始。 |
+| 2026-12-19 | **M8 FPU 上下文 → ✅ 已完成**（= 内核 K9） | 目标切 `thumbv7em-none-eabihf`；`cpu::enable_fpu()`（CPACR + FPCCR 只清 LSPEN）；`PendSV` 帧类型感知（扩展帧 `vstmdb/vldmia` S16–S31、重建 `EXC_RETURN`）；修启动 `svc`/SysTick 尾链。证据：QEMU ARM **37/37**（debug/release/英文）含 `api.fpu_context_saved_on_switch`（debug `fpu_frame_saves=20`、release `14`，逐位正确）、RISC-V 32/32；F407/H743 各 release 构建 0 warning。**F407 实机待复测**。 |
+
+| 2026-12-20 | **实机复测 + KI-031 取证**（无代码改动） | F407 `./scripts/hw.sh --selftest --speed 1000` release **37/37 全过**（首次跑通当前全量断言，含 M8 FPU、K10 tickless、K12 护栏；日志 `docs/evidence/f407-release-selftest-2026-12-20.log`）→ M8 的"F407 实机待复测"边界关闭。F407 `./scripts/hw.sh --debug --selftest` 停滞复现；SWD 取证：`TICK_COUNT` 仍涨但 ≈572 拍/s、`ICSR` 恒 `VECTACTIVE=0x0F`、`READY=0x0003fffe`/`CURRENT=0` 不变、halt PC 全在 tick 路径 → debug 每拍内核开销 >1 ms 周期致线程饿死（详见 `docs/ki-031-reproduction.md`）。KI-031 仍 🟥 OPEN；H743 未复测。 |
+| 2026-12-20 | **H743 实机复测 + KI-033 修复**（`src/arch/armv7m/mpu.rs`） | H743 release 自测修前停在 `[通过] m7.unprivileged_task_syscalls` 后的 `HardFault_`：SWD 取证 `HFSR=0x40000000`(FORCED)、`CFSR=0x01000082`(UNALIGNED)、`PC=core::fmt::write` 的 `ldr.w r1,[r2,#0x1]` 非对齐读 Flash `.rodata`、区域 1 `RASR=0x0600002b`(TEX/C/B/S=0 → Strongly-ordered)；`mpu::set_region` 的 RASR 加 `TEX=0b001`(Normal 不可缓存) 后 **H743 release 自测 37/37 全过**（FPU/tickless/护栏/非特权任务/任务参数全部通过）。H743 debug 自测仍停滞：`TICK_COUNT` ≈820–842 拍/s、`ICSR` 恒在 SysTick、`READY=0x0003fffe`、`CURRENT=0` → 与 F407 同因（KI-031 OPEN）。新登记 KI-033（🟩 FIXED）/ KI-034（🟥 OPEN：无 UsageFault/HardFault 诊断处理器）。QEMU 双 ISA 与负向全回归；F407 实机本轮未复测。 |
+| 2026-12-20 | **F407 修后实机复测**（无新代码改动） | 板子换回 F407：`./scripts/hw.sh --selftest --speed 1000` release **37/37 全过**（`docs/evidence/f407-release-selftest-after-tex-fix-2026-12-20.log`；护栏 `rasr=0x10080009 cleared_for_orch=true`、FPU `fpu_frame_saves=14`、tickless `credited=20`）；`./scripts/hw.sh --debug --selftest` 仍停在 `自测套件`（KI-031）。→ KI-033 修复在 Cortex-M4（F407）与 Cortex-M7（H743）两块实机 + QEMU 双 ISA 均无回归。 |
+| 2026-12-20 | **K13（节拍负载计量）+ F407 debug 实机 38/38** | 新内核模块 `kernel::tickstat`（每拍耗时/最大值/超周期计数）+ ARM `SysTick` 记账 + `[profile.dev] opt-level=1` + 断言 `kernel.tick_load_measured`。F407 实测：debug 修前 `MAX=32185 > BUDGET=16000`、98% 节拍超周期（停滞）；修后 **debug 38/38 通过**（`max=4358`）、release **38/38**（`max=4426`）。→ KI-031 🟨 MITIGATED（F407）；H743 debug 待换板复测。ARM 自测 37 → 38。 |
+| 2026-12-20 | **KI-034：故障诊断处理器（`arch/armv7m/fault.rs`）** | `UsageFault`/`BusFault`/`HardFault` 处理器打印 `FAIL-FAST:` + `CFSR/HFSR/DFSR/MMFAR/BFAR` 后停机；`SHCSR` 三项全开；新负向 `--neg usage-fault`（`udf #0`）。QEMU ARM debug/release/英文均 `OK: 负向测试通过`、`CFSR=0x00010000`；负向 7 条全过；QEMU ARM 38/38、RISC-V 32/32；F407 实机 release/debug 38/38。实机负向用例待板子复位后复测（`hw.sh --neg usage-fault`）。 |
+| 2026-12-20 | **K15：节拍热路径减负（最早截止缓存）** | `sched::on_tick` 未到 `EARLIEST_TIMEOUT` 时跳过每拍 O(N) 超时扫描；QEMU ARM debug ×6/release ×6 **38/38**、RISC-V 32/32、负向 8 项全过。实机 `tick_load` 对比待 F407 复位。 |
+| 2026-12-20 | **K16：终止任意其它任务（KI-032）** | `kernel::waitreg` + `sched::terminate` + `tasks::task_terminate`；断言 `api.task_terminate_other`（T39，仅 ARM）通过 → ARM QEMU **39/39**（debug ×5、release ×5）、RISC-V 32/32、负向 7 条全过。实机 39/39 待 F407 复位后复测。 |
+| 2026-12-20 | **K17：非特权应用创建 API + 每任务数据区（KI-001 切片）** | `tasks::task_create_unprivileged` + `UserStack1024`/`UserData256` + `TaskStack::prepare_raw` + MPU 区域 4（栈）/5（数据区）按任务装撤；断言 `m7.unprivileged_app_api`（T40）通过 → ARM QEMU **40/40**（debug ×3、release ×3）、RISC-V 32/32、负向 8 项全过。实机待复位复测；KI-001 仍 OPEN（余项见登记册）。 |
+| 2026-12-20 | **F407 复位后实机全量复测：release/debug 40/40、`--neg usage-fault` 通过** | `./scripts/hw.sh --selftest` 40/40、`--debug --selftest` 40/40（`tick_load measured=true samples=150 last=2165 max=5128 budget=16000 overruns=0`；`task_terminate … idle_idx=1 idle_protected=true`；`unpriv_app … magic=0x5a5aa5a5 … ok=true`）；`--neg usage-fault` → `FAIL-FAST: UsageFault…` + `CFSR=0x00010000`，停机后 SWD 仍可读；`--app` 正常。日志 `docs/evidence/f407-*-40-2026-12-20.log`。KI-034 实机闭环；KI-031 F407 侧再次确认（H743 待换板）。 |
+| 2026-12-20 | **任务大纲调整（按外部技术分析报告；只改文档，未执行）** | 新增根目录 `STATUS.md` 作为唯一当前状态入口（基线证据表 + P0–P5 任务大纲 + 归档项）；路线图顶部优先级改为 P0 硬件基线 → P1 M9 时钟 → P2 M10 SPI/DMA/IMU → P3 M11 PWM/RC → P4 M12 实时性证据 + M13 安全 → P5 M14 飞控应用；RISC-V 只做回归、内核遗留项降为按需、KI-035 归档不修；**修正文档漂移**：F407 实机 38/38→40/40（release/debug）、roadmap 基线与 debug 行、README 状态矩阵/`hw.sh` 用法注释的旧数字；回归纪律改为"每项跑一次"。 |
+| 2026-12-20 | **任务大纲调整（HAL 抽象层；只改文档，未执行）** | 用户提出「接入 HAL 抽象层」：写入 `STATUS.md` §6 方案（分层 `user → drivers → hal(trait) → platform 实现 / QEMU mock`，内核/arch 不变且纯度检查扩到 `src/hal/`；推荐 `embedded-hal` 1.0 trait + 自研实现、厂商 HAL crate 不整体接管、DMA 自定义 trait；落地顺序 GPIO→Delay→SPI→mock→DMA→IMU→H743 复用）；M10 增 HAL 清单并置于 SPI 驱动之前；选型待用户确认。 |
+| 2026-12-20 | **M9 前置事实确认（用户告知晶振；只改文档，未执行）** | 板上有一颗 **8 MHz** 和一颗 **32 MHz** 晶振：F407 取 8 MHz HSE（F407 HSE 上限 26 MHz，32 MHz 不能作其 HSE，待确认是否为 32.768 kHz RTC 晶振或属 H743）；M9 清单写入具体 PLL 参数（PLLM=8/N=336/P=2/Q=7 → 168/48 MHz；AHB 168、APB1 42、APB2 84；FLASH 5 WS）与实测验收。 |
+| 2026-12-20 | **M9 前置事实闭环（用户确认 32.768 kHz = LSE）** | 用户确认板载晶振为 **8 MHz HSE + 32.768 kHz LSE（RTC）**：M9 用 8 MHz HSE → PLL → 168 MHz；LSE/RTC 不用于系统时钟、M9 首切片不启用（M13 若需 RTC 再立项）；H743 HSE 频率另行确认。只改文档，未执行。 |
+| 2026-12-20 | **范围定案：HAL 选型 A；SPI/I2C/UART 都实现；飞控先不做** | 用户指示：晶振 32.768（= LSE/RTC，已记）；F407 采用 **A 方案**（embedded-hal 1.0 trait + 自研平台实现 + QEMU mock，不采用厂商 HAL crate）；**SPI、I2C、UART 三者都要实现**；**飞控相关（PWM/DShot/RC/IMU 业务/姿态解算）本轮先不实现**——M11/M14 暂缓，P3/P5 降后。M10 清单改写为 HAL 门面 → GPIO/Delay → SPI → I2C → UART → 外设自检示例，验收改为 QEMU mock 断言 + F407 实机各一次。只改文档，未执行。 |
+
+## 9. 调整后的优先级与任务大纲（2026-12-20 按外部技术分析报告调整；原 STATUS.md §3 迁入）
+
+原则：不再横向加架构/内核特性；以 **STM32F407/H743 实机为主线**，沿「时钟 → HAL/外设 → 输入输出 → 安全/时序证据 → 应用」推进；RISC-V 只做共享内核回归（32/32）。内核遗留项（KI-001 余项、KI-002 死锁检测/天花板、K15 再优化等）**降为按需**。
+
+| 优先级 | 任务 | 内容与验收（实机证据为准） | 状态 |
+| --- | --- | --- | --- |
+| P0 | 保住硬件基线可信 | H743 接回后 `./scripts/hw.sh --chip h743 --selftest`（一次）→ `--debug --selftest` → `--neg usage-fault`，结果入 `docs/hardware-validation.md`；SWD 异常按 `docs/stm32f407-port-log.md` §8 恢复，不误判为内核错误 | 待换板 |
+| P1 | M9 时钟系统（F407 8 MHz HSE → PLL 168 MHz，Flash 等待周期） | 参数与验收见 §4 M9；LSE 32.768 kHz 仅 RTC，不用于系统时钟，M9 不启用；`realtime` DWT 实测（不是外推） | 未开始（下一步） |
+| P2 | M10 最小外设驱动框架：**HAL 抽象层（选型 A 已定案）→ SPI → I2C → UART** | `src/hal/`（`embedded-hal` 1.0 trait：`digital::{InputPin,OutputPin}`、`spi::{SpiBus,SpiDevice}`、`i2c::I2c`、`serial::{Read,Write}`、`delay::DelayNs` + 自定义 `hal::{Dma,Irq}`）+ F407 寄存器实现 + QEMU mock；不采用厂商 HAL crate；纯度检查扩到 `src/hal/`；QEMU mock 断言 + F407 实机各一次 | 未开始 |
+| P3 | M11 输入/输出链路（PWM → RC → DShot） | **暂缓**（用户 2026-12-20：飞控相关先不实现）；等 HAL + 时钟稳定后再启动 | 暂缓 |
+| P4 | M12 实时性证据 + M13 安全（Watchdog/failsafe/参数存储） | 中断延迟、最长关中断/临界区、高负载最坏切换、栈水位、H743 实测；仅按需推进 | 未开始 |
+| P5 | M14 飞控应用层（姿态估算/PID/控制分配/遥测） | **暂缓**（飞控相关先不实现） | 暂缓 |
+| — | 归档 / 按需 | KI-035（QEMU 偶发）归档不修；KI-001 余项、KI-002/KI-004/KI-012/KI-013/KI-014、K15 再减负：仅当链路需要时再做 | 归档/按需 |
+
+**HAL 方案要点**（`src/hal/` 新目录；`src/drivers/` 芯片无关驱动；`src/platform/stm32f407|h743` 寄存器实现；`qemu_*` mock；`src/kernel/`、`src/arch/` 不动）：HAL 实现属特权代码，不向非特权任务直接暴露外设（KI-001）；不引入 async 执行器。
+**F407 外设映射（引脚以实际接线为准，待用户确认）**：SPI1/SPI2（PA5/PA6/PA7、PB13/PB14/PB15，片选走 `OutputPin`）、I2C1/I2C2（PB6/PB7、PB10/PB11）、USART1/USART2（PA9/PA10、PA2/PA3）；控制台仍走 RTT，UART 只作外设。
+| 2026-12-20 | **SSOT 整理：本文件由 `flight-controller-roadmap.md` 更名** | 职责收敛为"未来计划"：§1 当前基线移出（指向 `STATUS.md`/`docs/hardware-validation.md`）；原 `STATUS.md` §3 的 P0–P5 大纲与 HAL 方案迁入 §9；实机命令改为 `./scripts/hw.sh`。 |

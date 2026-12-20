@@ -1,0 +1,40 @@
+# Changelog（正式版本变更历史）
+
+本文件只记录**已发布版本**的变更（Keep a Changelog 风格）。项目至今**没有 git tag / 正式发布**，全部变更累积在
+`[Unreleased]`；正式发布时：把 `[Unreleased]` 改名为 `## [x.y.z] - YYYY-MM-DD`、打 tag、同步 `Cargo.toml` 的 `version` 与 `STATUS.md` §1。
+
+- 当前测试基线/完成度：见 [`STATUS.md`](STATUS.md)（唯一权威入口）。
+- 路线图与未完成项：见 [`docs/development-roadmap.md`](docs/development-roadmap.md)。
+- 缺陷与修复过程：见 [`docs/known-issues.md`](docs/known-issues.md)。
+
+## [Unreleased]
+
+### Added
+
+- 真实芯片端口 **STM32F407**（Cortex-M4F，HSI 16 MHz，RTT 控制台、DWT 周期计数器、CCM 链接布局）与 **STM32H743**（Cortex-M7，HSI 64 MHz）。
+- 内核机制 K1–K17：固定优先级抢占调度/时间片、静态栈池与槽位复用、有界 IPC 队列、信号量/互斥锁（优先级继承、定向移交、限时、递归）、软件定时器、任务通知、tickless idle（ARM）、FPU 上下文保存恢复（ARM）、每任务 CPU 统计、节拍负载计量（`tickstat`）、终止任意任务（`task_terminate`）、每任务栈底护栏、非特权应用创建 API 与每任务栈/数据 MPU 区域（KI-001 切片）。
+- ARM 故障诊断处理器（`arch/armv7m/fault.rs`：UsageFault/BusFault/HardFault → `FAIL-FAST` + `CFSR/HFSR/DFSR/MMFAR/BFAR`）与实机负向用例 `--neg usage-fault`；`console::halt()` 调试器感知忙等。
+- 文档体系：`STATUS.md`（SSOT 唯一状态入口）、`docs/testing.md`、`docs/hardware-validation.md`、`docs/development-roadmap.md`、`CHANGELOG.md`；`scripts/hw.sh`（根 `hw.sh` 兼容垫片）。
+- RISC-V RV32IMAC（QEMU `virt`）第二 ISA 端口：调度/IPC/同步自测与 PMP 护栏、栈溢出负向（作为共享内核回归，不再新增功能）。
+
+### Changed
+
+- 产品方向（2026-12-20）：暂停 RISC-V 新功能，集中 ARM 实机；按外部技术分析报告转向硬件底座：P0 硬件基线 → P1 M9 时钟（F407 8 MHz HSE → PLL 168 MHz）→ P2 M10 HAL 抽象层（选型 A：`embedded-hal` 1.0 trait + 自研实现）+ SPI/I2C/UART；**飞控相关功能（PWM/DShot/RC/IMU 业务/姿态解算）暂缓**。
+- 测试纪律：每个自测项目跑一次即可；硬件相关错误才是有效错误（用户约定，见 `STATUS.md`）。
+- `[profile.dev] opt-level = 1`（K13）：节拍处理降到 ≤4426 周期（预算 16000），解掉 debug 实机自测停滞（KI-031）。
+- `tasks::task_terminate` 拒绝终止空闲任务；`sched::on_tick` 用最早截止缓存（K15）跳过无谓全表扫描。
+
+### Fixed
+
+- **KI-033**：MPU 区域内存属性改为 Normal 不可缓存（`TEX=0b001`），修复 Cortex-M7 上 `core::fmt` 非对齐读触发 UsageFault → HardFault 停滞（H743 release 自测 37/37）。
+- **KI-034**：无 Usage/Bus/HardFault 诊断处理器（静默死循环）→ 已修（QEMU + F407 实机）。
+- **KI-032**：无法终止其它任务/等待位残留 → `task_terminate` + 等待位清理 + 锁代释放（QEMU + F407 实机）。
+- **KI-031**：debug 实机自测停滞 → 🟨 MITIGATED（F407 已验证；H743 待复测）。
+- **KI-029**、**KI-027** 等自测判据竞态/过严判据修正（见 `docs/known-issues.md` §3）。
+- F407 自测固件 `.bss` 溢出 5392 B → `UAPP_STACK` 移入 CCM（`.ccmram` 16 KiB）。
+- `fault.rs` 仅在 `CFSR.MMARVALID/BFARVALID` 置位时打印 MMFAR/BFAR（未置位时实机读回未定义值）。
+
+### Known / Archived
+
+- **KI-035（归档，不修）**：QEMU ARM release 自测偶发失败（压测 40 次中 2 次；tickless `prepare()/resume()` 非原子、`api.task_cpu_time` 判据竞态、`m7.per_task_stack_guard` 根因未定）——仅虚拟机偶发，不影响硬件，按约定非修复第一要务。
+- 开放缺陷见 `docs/known-issues.md` §1。

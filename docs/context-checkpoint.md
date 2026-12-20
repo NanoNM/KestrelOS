@@ -11,6 +11,17 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第三十轮（最新，2026-12-20）—— 建立 SSOT 统一权威状态入口（第一步：文档/目录治理；**无内核代码改动，未跑测试**）
+
+- 用户要求：建立单一事实来源（SSOT）——`STATUS.md` 唯一权威状态入口；`README.md` 只做介绍+入口；`CHANGELOG.md` 正式版本变更；`docs/development-roadmap.md` 未来计划；`docs/known-issues.md` 缺陷；`docs/testing.md` 测试规范；`docs/hardware-validation.md` 实机证据；`scripts/hw.sh`。分两步：第一步建权威入口（本步），第二步自动同步机制（计划）。
+- **STATUS.md 重写为固定 12 节**：1 版本/分支/Commit、2 开发阶段、3 ARM QEMU、4 RISC-V QEMU、5 F407 实机、6 H743 实机、7 Debug/Release、8 已完成模块、9 正在开发、10 已知阻塞、11 下一阶段目标、12 最近更新；顶部有 7 条特别规定（NOT VERIFIED、历史≠当前、QEMU≠实机、数量绑定 commit、不重复维护统计、硬件优先约定、AUTOGEN 区）；每行带 `commit` 列（F407 实机证据=3ceb818；QEMU=3ceb818/仅文档后续）与证据路径；附文档职责表与更新流程。
+- **新增** `CHANGELOG.md`（`[Unreleased]` 累积；无 tag 未发布）、`docs/testing.md`（测试层次/命令/一次一测纪律/证据命名/验收标准/更新 STATUS 流程/§6 第二步自动化计划）、`docs/hardware-validation.md`（F407/H743 硬件事实与证据索引、实机边界、待补证据）。
+- **更名** `docs/flight-controller-roadmap.md` → `docs/development-roadmap.md`（只留未来计划；§1 当前基线改指针；原 P0–P5 大纲与 HAL 方案迁入 §9；旧路径留指针 stub）。
+- **移动** 实机脚本：`hw.sh`（真实逻辑）→ `scripts/hw.sh`（`cd "$(dirname "$0")/.."`）；根目录 `hw.sh` 保留为兼容垫片 `exec scripts/hw.sh "$@"`；`bash -n` 两文件通过、`./hw.sh --help` 正常。新的当前文档统一用 `./scripts/hw.sh`；历史日志里的 `./hw.sh` 不改写。
+- **去重**：README 删除验证范围/状态矩阵里的测试数字（改为平台能力表 + 指向 STATUS）；known-issues §1 顶部基线段替换为指针（§3 历史保留）；roadmap §1 移出。
+- 第二步（未做，计划在 `docs/testing.md` §6）：`scripts/status.sh --check/--write` 校验/生成 STATUS AUTOGEN 区与陈旧数字；`hw.sh`/`run.sh` 结果回填；CI 跑 QEMU ARM+RISC-V 各一次 + status 检查。
+- 未改内核代码、未构建/未跑测试。goal 保持 paused。
+
 ### 第二十九轮（最新，2026-12-20）—— 范围定案：**HAL 选型 A；SPI/I2C/UART 都要实现；飞控相关先不实现**（只写入文档，未执行）
 
 - 用户指示（2026-12-20）：① 晶振 32.768 → 已确认为 **32.768 kHz LSE（RTC 低速晶振）**，F407 系统时钟只用 **8 MHz HSE**（LSE 不用于系统时钟，M9 不启用；M13 若需 RTC 再立项）。② **HAL 采用 A 方案**：`embedded-hal` 1.0 trait 作为接口词汇 + 自研平台寄存器实现 + QEMU mock；**不采用厂商 HAL crate**（至多可选 `*-pac`）。③ **SPI、I2C、UART 三个外设都要实现**（进 HAL 门面 + F407 实机 + QEMU mock）。④ **飞控相关先不实现**：PWM/DShot/RC/IMU 业务/姿态解算/PID → M11、M14 **暂缓**，P3/P5 降后。
@@ -42,7 +53,7 @@
 ### 第二十五轮（最新，2026-12-20）—— 按外部技术分析报告调整后续任务大纲（**只改文档，未执行任何任务**）
 
 - 输入：ChatGPT 静态分析报告《KestrelOS 项目技术分析报告》（基线 `d60ef01`，未构建/未连硬件）。结论：内核基础已具备向飞控底座演进条件，但**不再横向加架构/内核特性**，应以 STM32F407/H743 实机为主线补齐 时钟 → SPI/DMA/IMU → PWM/RC → 安全与实时性证据 → 应用层；RISC-V 只做共享内核回归。
-- 调整后的优先级（写入 `docs/flight-controller-roadmap.md` 顶部与 `STATUS.md` §3）：**P0** 保住硬件基线（F407 40/40 证据已在库；H743 换板后 release/debug/`--neg usage-fault` 复测；SWD 恢复手册）→ **P1 M9 时钟**（F407 HSE/PLL/Flash WS，实测频率而非外推；需先确认板载 HSE）→ **P2 M10 SPI→DMA→IMU**（IMU 型号/接线需用户确认）→ **P3 M11 PWM→RC**（DShot 后续）→ **P4 M12 实时性证据（中断延迟/最长关中断/临界区/WCET/H743）+ M13 Watchdog/failsafe/参数存储** → **P5 M14 飞控应用层**（先仿真/台架→无桨→受控系留）。内核遗留项（KI-001 余项、KI-002/KI-004/KI-013、K15 再优化）**降为按需**；KI-035（QEMU 偶发）归档不修。
+- 调整后的优先级（写入 `docs/development-roadmap.md` 顶部与 `STATUS.md` §3）：**P0** 保住硬件基线（F407 40/40 证据已在库；H743 换板后 release/debug/`--neg usage-fault` 复测；SWD 恢复手册）→ **P1 M9 时钟**（F407 HSE/PLL/Flash WS，实测频率而非外推；需先确认板载 HSE）→ **P2 M10 SPI→DMA→IMU**（IMU 型号/接线需用户确认）→ **P3 M11 PWM→RC**（DShot 后续）→ **P4 M12 实时性证据（中断延迟/最长关中断/临界区/WCET/H743）+ M13 Watchdog/failsafe/参数存储** → **P5 M14 飞控应用层**（先仿真/台架→无桨→受控系留）。内核遗留项（KI-001 余项、KI-002/KI-004/KI-013、K15 再优化）**降为按需**；KI-035（QEMU 偶发）归档不修。
 - 新增根目录 **`STATUS.md`** 作为唯一当前状态入口（测试基线证据表 + 后续任务大纲 P0–P5 + 开放缺陷/归档项 + 一次验证命令）；README、roadmap、known-issues §1 顶部、handover 顶部均指向它。规则：测试结果绑定日期/构建/平台/命令/日志；历史数字是历史值；未验证写 `NOT VERIFIED`。
 - 修正文档漂移：README 状态矩阵 F407 release/debug 38/38 → **40/40**，H743 标注"37/37 为当时断言数，T38–T40 实机 `NOT VERIFIED`"；README 验证范围与 `hw.sh` 用法注释旧数字同步；roadmap §1 基线 F407 行与 debug 行（F407 debug 40/40 已通过、H743 待复测）；`docs/architecture.md` 标题注明以 STATUS 为准；roadmap §3 回归纪律改为「**每个自测项目跑一次即可**」（用户约定）。
 - **未执行**：没有构建、烧录、跑测试或改代码（`hw.sh` 仅注释改动）；goal 保持 paused。
@@ -317,7 +328,7 @@
 
 ### 第八轮（2026-12-19，仅文档）—— 飞控方向后续路线入册
 
-- 新建 **`docs/flight-controller-roadmap.md`**：无人机飞控方向长期路线（实验/学习级定位）。阶段：
+- 新建 **`docs/development-roadmap.md`**：无人机飞控方向长期路线（实验/学习级定位）。阶段：
   M8 FPU 上下文（KI-007，目标切 `eabihf` + `CPACR` + PendSV 保存/恢复 FPU）→ M9 HSE+PLL 168 MHz（F407，需先确认晶振，
   Flash 5 WS，重测 realtime）→ M10 SPI+DMA IMU（DMA 缓冲必须在 SRAM，CCM 不可 DMA）→ M11 TIM PWM/DShot + RC 输入 →
   M12 实时性证据补全（外部中断延迟/最长关中断/拥挤负载/H743）→ M13 安全（IWDG、failsafe、参数存储、按任务 MPU、收尾 KI-031）→

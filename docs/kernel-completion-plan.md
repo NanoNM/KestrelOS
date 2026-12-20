@@ -5,7 +5,7 @@
 > （QEMU ARM/RISC-V 自测断言或负向测试；真实芯片可复测时再补实机）。
 >
 > 范围边界：**不包含** HAL/外设驱动（SPI/I2C/定时器…）、中间件（文件系统/网络/CLI）、C ABI —— 那些在
-> `docs/flight-controller-roadmap.md` 的 M10–M14 与长期生态项里。本清单只解决"内核机制缺什么"。
+> `docs/development-roadmap.md` 的 M10–M14 与长期生态项里。本清单只解决"内核机制缺什么"。
 >
 > 规则照旧：每次只加一类能力；每项完成 = 代码 + 自测/负向断言 + QEMU 双 ISA 回归 + 文档（本文件勾选 +
 > 下表进度 + `docs/known-issues.md` §3 追加 + README 数字同步）。未验证的不写成已完成。
@@ -314,7 +314,7 @@
 
 ## 2. 不在本清单（另见 roadmap）
 
-- HAL/驱动（SPI/DMA/UART/PWM/IWDG…）→ `docs/flight-controller-roadmap.md` M10/M11/M13
+- HAL/驱动（SPI/DMA/UART/PWM/IWDG…）→ `docs/development-roadmap.md` M10/M11/M13
 - C ABI、POSIX 层、shell、文件系统、网络栈、OTA → 长期生态项（README「对照成熟 RTOS」讨论）
 - 优先级天花板/死锁检测、多核 SMP、动态内存：**明确不做**（见 roadmap §5）
 

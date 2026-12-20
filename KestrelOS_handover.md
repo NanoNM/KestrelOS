@@ -10,6 +10,8 @@
 >
 > **HAL 抽象层（2026-12-20 用户定案选型 A，未实现）**：方案见 `STATUS.md` §6 —— `embedded-hal` 1.0 trait 门面（`src/hal/`）+ 平台寄存器实现 + QEMU mock，驱动放 `src/drivers/`；内核/arch 不依赖 HAL。**范围：SPI、I2C、UART 都要实现；飞控相关（PWM/DShot/RC/IMU 业务/姿态解算）本轮先不实现（M11/M14 暂缓）**。
 >
+> **SSOT 文档体系（2026-12-20 第三十轮）**：`STATUS.md` 唯一权威状态（固定 12 节，每行绑定 commit/日期/证据；规则 NOT VERIFIED／历史≠当前／QEMU≠实机／不重复维护统计）；`README.md` 只做介绍+入口；`CHANGELOG.md` 正式版本变更；`docs/development-roadmap.md`（原 flight-controller-roadmap，旧路径留指针）未来计划；`docs/testing.md` 测试规范；`docs/hardware-validation.md` 实机证据；`docs/known-issues.md` 缺陷；实机脚本在 `scripts/hw.sh`（根 `hw.sh` 为兼容垫片，`./hw.sh ...` 仍可用）。下一步（第二步自动化）：`scripts/status.sh` 校验/生成 STATUS AUTOGEN 区 + `hw.sh` 结果回填 + CI。
+>
 > **当前状态唯一入口：根目录 `STATUS.md`**（测试基线证据表 + P0–P5 后续任务大纲 + 归档项；2026-12-20 按外部技术分析报告调整：暂停内核横向加特性，实机主线 时钟→SPI/DMA/IMU→PWM/RC→安全与实时性证据→飞控应用）。
 >
 > **工作约定（2026-12-20 用户指示，优先级高于下文其它约定）**：
@@ -1901,7 +1903,7 @@ x86-64/LoongArch/MIPS 端口顺延（见 §16.4）。
 
 ## 18. 2026-12-19 后续路线：无人机飞控方向（roadmap，待慢慢实现）
 
-> 完整清单、验收标准、进度日志见 **`docs/flight-controller-roadmap.md`**（本文只摘要）。
+> 完整清单、验收标准、进度日志见 **`docs/development-roadmap.md`**（本文只摘要）。
 > 状态：**路线图，不是已实现能力**；未完成项不得在对外口径里写成"已支持"。
 
 ### 18.1 当前基线（2026-12-18/19 已完成，详见各日志）
@@ -1939,7 +1941,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 ```
 
 每阶段结束必须：ARM/RISC-V QEMU 自测回归、F407 release 实机自测 25/25、`realtime` 探针复跑并记录数字、
-更新 `docs/known-issues.md` §3 与 `docs/flight-controller-roadmap.md` §8 进度日志。
+更新 `docs/known-issues.md` §3 与 `docs/development-roadmap.md` §8 进度日志。
 
 ### 18.4 口径与边界
 
