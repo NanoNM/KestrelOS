@@ -16,9 +16,9 @@
 7. 本文件顶部的 `STATUS:AUTOGEN` 区块由 `scripts/status.sh --write` 生成（第二步自动化）；其余字段人工维护，改动时改 §12 时间。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-20 19:02 (Asia/Shanghai)
+- 状态生成时间：2026-12-20 19:03 (Asia/Shanghai)
 - 分支：`main`
-- Commit（区块生成时的 HEAD 快照）：`a499db9`（`a499db9771c7d695e1e42485911e2c478f106a02`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`6b32cbb`（`6b32cbb03603b302da3f092a3a765db2c0b9c2f1`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
