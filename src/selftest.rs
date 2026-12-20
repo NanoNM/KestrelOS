@@ -2053,6 +2053,65 @@ fn check_tick_load(tally: &mut Tally) {
 /// 禁用态下软件挂起 → `is_pending=true` → 清零 → `false`；`enable` → `is_enabled=true` →
 /// `disable` → `false`；`set_priority(0x80)` → 读回 0x80（高 4 位有效），最后恢复 0。
 /// 全程该 IRQ 未被使能地挂着 → 不会进入 handler，不影响调度。
+/// H8（STM32F4 实机）：I2C1 主机配置读回 + 总线空闲 + **无器件的地址探测路径**。
+///
+/// 总线上没有从设备（用户 2026-12-20 告知），所以只验证真实可达的路径：
+/// 1. `timing(42 MHz, 100 kHz)` → `CCR=210, TRISE=43`（快速 400 kHz → `CCR=35, TRISE=13`）；
+/// 2. `init` 后读回：`CR2.FREQ==42`、`CCR==210`、`TRISE==43`、`CR1` 含 `PE|ACK`；
+/// 3. 空闲电平：PB6(SCL)/PB7(SDA) 经上拉读回为高（`gpio::read == Some(true)`）；
+/// 4. `probe(0x3C)` → **`Probe::NoAck`**（START 发出 → 地址字节送出 → 无器件拉低 SDA → AF 置位
+///    → 清 AF 并 STOP），随后 `SR2.BUSY==0`、`SR2.MSL==0`、`SR1` 无残留 AF/BERR/ARLO/OVR。
+#[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
+fn check_i2c(tally: &mut Tally) {
+    use crate::platform::stm32f4::i2c;
+    use crate::platform::{Pin, Port, gpio};
+
+    let pclk1 = crate::platform::stm32f4::clock::info().pclk1_hz;
+    let std_timing = i2c::timing(pclk1, 100_000);
+    let fast_timing = i2c::timing(pclk1, 400_000);
+    let timing_ok = std_timing == Some((210, 43)) && fast_timing == Some((35, 13));
+
+    let scl = Pin::new(Port::B, 6);
+    let sda = Pin::new(Port::B, 7);
+    let Ok(bus) = i2c::init(i2c::Instance::I2c1, scl, sda, 100_000) else {
+        crate::kprintln!("  [diag] i2c init failed");
+        tally.check("m7.i2c_bus_probe", false);
+        return;
+    };
+    let cr1 = bus.cr1();
+    let cr2 = bus.cr2();
+    let ccr = bus.ccr();
+    let trise = bus.trise();
+    let cfg_ok = cr1 & ((1 << 0) | (1 << 10)) == ((1 << 0) | (1 << 10))
+        && cr2 & 0x3F == (pclk1 / 1_000_000)
+        && ccr == 210
+        && trise == 43;
+    // 空闲：上拉后两条线都应为高。
+    let scl_high = gpio::read(scl) == Some(true);
+    let sda_high = gpio::read(sda) == Some(true);
+    let probe = bus.probe(0x3C);
+    let sr1 = bus.sr1();
+    let sr2 = bus.sr2();
+    let no_ack = probe == i2c::Probe::NoAck;
+    let clean = sr2 & 0b11 == 0 && sr1 & ((1 << 8) | (1 << 9) | (1 << 10) | (1 << 11)) == 0;
+    let ok = timing_ok && cfg_ok && scl_high && sda_high && no_ack && clean;
+    crate::kprintln!(
+        "  [diag] i2c timing_ok={} cr1={:#06x} cr2={:#06x} ccr={} trise={} scl_high={} sda_high={} probe_3c={:?} sr1={:#06x} sr2={:#06x} ok={}",
+        timing_ok,
+        cr1,
+        cr2,
+        ccr,
+        trise,
+        scl_high,
+        sda_high,
+        probe,
+        sr1,
+        sr2,
+        ok
+    );
+    tally.check("m7.i2c_bus_probe", ok);
+}
+
 /// H7（STM32F4 实机）：SPI1 主机配置读回 + 全双工发送通路；外部短接 PA7(MOSI)–PA6(MISO) 时
 /// 追加自收验证（编译期 feature `spi-loopback-wired`，由 `hw.sh --spi-loopback` 打开）。
 ///
@@ -3363,6 +3422,9 @@ extern "C" fn orch_entry() -> ! {
     // H7（STM32F4）：SPI1 主机配置 + 发送通路（外部短接 PA7–PA6 时追加自收）。
     #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
     check_spi(&mut tally);
+    // H8（STM32F4）：I2C1 配置 + 总线探测（无器件 → NoAck 路径）。
+    #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
+    check_i2c(&mut tally);
 
     // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
     #[cfg(feature = "arch-armv7m")]

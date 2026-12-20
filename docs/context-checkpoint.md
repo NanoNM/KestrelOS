@@ -11,6 +11,15 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第四十轮（最新，2026-12-20）—— 阶段 1 **H8 I2C 完成**：`src/platform/stm32f4/i2c.rs` + 无器件探测路径实机 **45/45**
+
+- 用户指示：**QEMU 不用频繁测试**（本轮只做编译检查，不跑 QEMU 自测）；**I2C 上无设备**（只验真实可达路径）。
+- 新 `src/platform/stm32f4/i2c.rs`：`Instance::{I2c1,I2c2,I2c3}`（全在 APB1 42 MHz）；`timing(pclk1,speed)`：100 kHz → `CCR=pclk1/200000=210`、`TRISE=pclk1_MHz+1=43`；400 kHz → `CCR=350..`（42 MHz → 35）、`TRISE=MHz*300/1000+1=13`；`init(inst,scl,sda,speed)`：AF4 开漏 + 内部上拉 → 开 RCC(APB1ENR bit21/22/23) → SWRST → `CR2.FREQ=42` → `CCR` → `TRISE` → `CR1=PE|ACK`；`probe(addr7) -> Probe::{Ack,NoAck,Timeout,BusError}`（等 BUSY=0 → START → SB → 写 `addr<<1` → ADDR(Ack) / AF(NoAck) → 清 AF + STOP → BUSY 清零 → 清 STOPF）；`write(addr7,&[u8])`、`read(addr7,&mut[u8])`（标准流程；未接器件，未实测）；读回 `cr1/cr2/ccr/trise/sr1/sr2`。
+- 新断言 `m7.i2c_bus_probe`（F4 平台）：`timing_ok=true`；`cr1=0x0401(PE|ACK) cr2=0x002A(FREQ=42) ccr=210 trise=43`；`scl_high=true sda_high=true`（PB6/PB7 空闲高，上拉与总线有效）；`probe_3c=NoAck`（START→地址→无器件→AF→清 AF+STOP）；`sr1=0x0000 sr2=0x0000`（BUSY/MSL 清零、无残留 AF/BERR/ARLO/OVR）。
+- **F405 实机（一次）**：`./scripts/hw.sh --chip f405 --selftest --speed 1000 --timeout 30` → **45/45**（`docs/evidence/f405-release-selftest-45-i2c-2026-12-20.log`）。QEMU：仅 `cargo build --features selftest` 编译检查通过（用户要求不频繁跑 QEMU）。
+- 边界：`write/read` 数据收发 **NOT VERIFIED**（无器件）；H7 自收 `m7.spi_loopback` 仍需 PA7–PA6 短接（未验）。
+- 文档：STATUS §5.1 H8 行 + 45/45 + §11 改 H9 DMA；roadmap §8.5 勾 H8 + §8 行；hardware-validation §3.5；results.jsonl（旧 F405 selftest 标 superseded）；handover、CHANGELOG。**下一步 H9 DMA（DMA1/DMA2 流与通道、SRAM 缓冲）→ H10 IWDG → H11 复位原因。**
+
 ### 第三十九轮（最新，2026-12-20）—— J-Link 恢复后补跑 **H7 SPI 实机**：F405 **44/44**（发送通路已验证，自收需 PA7–PA6 短接）
 
 - 用户 22:18 重插 J-Link → `probe-rs list` 正常（`1366:0101:000000123456`）。首次带 `m7.spi_loopback` 强判的运行 **43/44**：`[diag] spi cr1=0xc35c br=3 clock_hz=5250000 sent=0 got=0x00… sr=0x0002` → **BIDIMODE/BIDIOE（单线双向输出）下 STM32F4 不装载 RDR**，不能当内部自环用（`cr1=0xC35C` 说明 BIDIMODE|BIDIOE 已置位但不产生接收）。

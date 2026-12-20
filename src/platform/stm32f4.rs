@@ -34,6 +34,7 @@
 //! | 宿主参考时钟 | `SYS_ELAPSED` 半主机 | 无 → M2 跳过数值对比 | 无 → M2 跳过数值对比 |
 
 pub mod clock;
+pub mod i2c;
 pub mod spi;
 pub mod uart;
 

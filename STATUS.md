@@ -16,9 +16,9 @@
 7. 本文件顶部的 `STATUS:AUTOGEN` 区块由 `scripts/status.sh --write` 生成（第二步自动化）；其余字段人工维护，改动时改 §12 时间。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-20 22:24 (Asia/Shanghai)
+- 状态生成时间：2026-12-20 22:33 (Asia/Shanghai)
 - 分支：`main`
-- Commit（区块生成时的 HEAD 快照）：`0b84370`（`0b84370b60e478172b23197e887028e935753d39`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`87d9393`（`87d939374d5d550a6adc242bd066eceddd0cab74`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
@@ -31,7 +31,7 @@
     - h743 / debug / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-debug-selftest-40-2026-12-20.log`）
     - h743 / release / neg：FAIL-FAST ok (usage-fault)（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-neg-usage-fault-2026-12-20.log`）
     - h743 / release / realtime：completed（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-realtime-2026-12-20.log`）
-    - f405 / release / selftest：44/44（commit d41508f，2026-12-20，日志 `docs/evidence/f405-release-selftest-44-spi-2026-12-20.log`）
+    - f405 / release / selftest：45/45（commit 87d9393，2026-12-20，日志 `docs/evidence/f405-release-selftest-45-i2c-2026-12-20.log`）
     - f405 / release / realtime：completed（commit d5ef104，2026-12-20，日志 `docs/evidence/f405-realtime-168mhz-after-tickless-fix-2026-12-20.log`）
     - qemu-riscv / debug / selftest：32/32（commit d41508f，2026-12-20，日志 `-`）
 <!-- STATUS:AUTOGEN:END -->
@@ -93,10 +93,11 @@
 
 | 项 | 结果 | commit | 日期 | 证据 |
 | --- | --- | --- | --- | --- |
-| release 自测（HSE 8 MHz → PLL **168 MHz**，含 H1–H7 断言） | ✅ **44/44** 通过（`m7.clock_tree_hse_pll`、`m7.gpio_alt_and_nvic`、`m7.uart_loopback` 均 ok）；`[diag] uart … sent=4 recv=4 got=0x55,0xaa,0x5a,0xa5 ok=true`、`[diag] spi … sent=4 ok=true`新断言 `m7.clock_tree_hse_pll`：`src=HsePll sysclk=168000000 h=168000000 p1=42000000 p2=84000000 hserdy=true pllrdy=true sws_pll=true latency=5 cr=0x03037f83 pllcfgr=0x07405408 cfgr=0x0000940a acr=0x00000705 fallback_ok=true restored=true calib_total=672006 calib_avg=168001 nominal=168000 dev_permille=0 ok=true`；`tick_load max=4460 < budget=168000 overruns=0` | a499db9（+ 时钟源码提交） | 2026-12-20 19:00 | `docs/evidence/f405-release-selftest-41-clock-2026-12-20.log` |
+| release 自测（HSE 8 MHz → PLL **168 MHz**，含 H1–H8 断言） | ✅ **45/45** 通过（`m7.clock_tree_hse_pll`、`m7.gpio_alt_and_nvic`、`m7.uart_loopback` 均 ok）；`[diag] uart … sent=4 recv=4 got=0x55,0xaa,0x5a,0xa5 ok=true`、`[diag] spi … sent=4 ok=true`、`[diag] i2c timing_ok=true cr1=0x0401 cr2=0x002a ccr=210 trise=43 scl_high=true sda_high=true probe_3c=NoAck sr1=0x0000 sr2=0x0000 ok=true`新断言 `m7.clock_tree_hse_pll`：`src=HsePll sysclk=168000000 h=168000000 p1=42000000 p2=84000000 hserdy=true pllrdy=true sws_pll=true latency=5 cr=0x03037f83 pllcfgr=0x07405408 cfgr=0x0000940a acr=0x00000705 fallback_ok=true restored=true calib_total=672006 calib_avg=168001 nominal=168000 dev_permille=0 ok=true`；`tick_load max=4460 < budget=168000 overruns=0` | a499db9（+ 时钟源码提交） | 2026-12-20 19:00 | `docs/evidence/f405-release-selftest-41-clock-2026-12-20.log` |
 | 实时性（DWT，168 MHz，空载，单次） | 节拍间隔 n=200：min 167938 / avg 167973 / max 167975 周期，spread **37 cy（220 ns）**；drift 1000 拍 **+1015 / +2945 / +1015 ppm**（HSE 8 MHz 晶振容差，相对 CPU 时钟）；`ipc_wake` avg 2270 cy（13.5 µs）；`yield_round_trip` avg 1888 cy（11.2 µs）；单次切换估计 avg 944 cy（5.6 µs） | a499db9 | 2026-12-20 19:01 | `docs/evidence/f405-realtime-168mhz-2026-12-20.log` |
 | release 自测（HSI 16 MHz 基线，时钟改动前） | ✅ 40/40（历史） | adb1cda | 2026-12-20 18:47 | `docs/evidence/f405-release-selftest-40-2026-12-20.log` |
 | 平台支持 | ✅ `platform-stm32f405`（`scripts/hw.sh --chip f405`，probe-rs 芯片名 `STM32F405RG`；Flash 1024 KiB / RAM 128 KiB / CCM 64 KiB） | — | 2026-12-20 | `src/platform/stm32f4.rs`、`src/platform/stm32f405.rs`、`link/stm32f405/memory.x` |
+| **H8** I2C 主机驱动（I2C1/2/3，100 kHz 标准 / 400 kHz 快速，轮询） | ✅ 已实机验证（**总线上无器件**，只验真实可达路径）：新 `src/platform/stm32f4/i2c.rs`（`Instance::{I2c1,I2c2,I2c3}`、`timing(pclk1,speed)`、`init`、`probe → Probe::{Ack,NoAck,Timeout,BusError}`、`write/read`、寄存器读回 `cr1/cr2/ccr/trise/sr1/sr2`）；断言 `m7.i2c_bus_probe`：`timing(42 MHz,100k)=(210,43)`、`timing(400k)=(35,13)`；读回 `CR1=0x0401(PE\|ACK) CR2=0x002A(FREQ=42) CCR=210 TRISE=43`；空闲电平 PB6/PB7 读回高（上拉生效）；`probe(0x3C)` → **`NoAck`**（START→地址→AF→清 AF+STOP）；结束后 `SR1=0 SR2=0`（BUSY/MSL 清零、无残留 AF/BERR/ARLO/OVR）。`write/read` 数据收发**未接器件 → NOT VERIFIED**（仅编译） | d41508f（+ H8 源码提交） | 2026-12-20 22:33 | `docs/evidence/f405-release-selftest-45-i2c-2026-12-20.log` |
 | **H7** SPI 主机驱动（SPI1/2/3，8 位，轮询） | ✅ 已实机验证（发送通路/寄存器）：`[diag] spi cr1=0x035c br=3 clock_hz=5250000 (pclk2/16=5250000) sent=4 idle_ok=true no_errors=true sr=0x0002 wired=false ok=true`——CR1 读回 `MSTR\|SPE\|SSM\|SSI` 与 BR=3(/16)、SCK 5.25 MHz 与 pclk2/16 一致、4 字节发送均完成、BSY 归零、无 OVR/MODF/FRE。**自收（MOSI→MISO）未验证**：PA7/PA6 未短接（MISO 悬空读 0）；短接后 `hw.sh --spi-loopback` 会打开 feature `spi-loopback-wired` 追加 `m7.spi_loopback`（收到==发出）。注：STM32F4 的 BIDIMODE/BIDIOE 内部自环模式下接收端不装载 RDR（实测 sent=0），不可作为自环手段 | d41508f（+ H7 源码提交） | 2026-12-20 22:22 | `docs/evidence/f405-release-selftest-44-spi-2026-12-20.log` |
 | **H6** UART 轮询驱动（USART1/2/3，8N1，BRR 由 PCLK 计算） | ✅ 已实机验证（**PA9/PA10 短接环回**）：新 `src/platform/stm32f4/uart.rs`（`Instance::{Usart1,Usart2,Usart3}`、`compute_brr`、`init`、`write_byte/flush/try_read_byte/read_byte_timeout/write`、`enable_rx_irq/disable_rx_irq` 经 NVIC）；断言 `m7.uart_loopback`：USART1 @115200 → BRR 729（读回==期望）、实际 115226 bps（误差 0‰）、CR1=0x200C（UE\|TE\|RE）、发 4 字节收 4 字节 `0x55 0xAA 0x5A 0xA5`、TC 置位、无 ORE/FE/NE/PE | 2f7f67a（+ H6 源码提交） | 2026-12-20 19:32 | `docs/evidence/f405-release-selftest-43-uart-2026-12-20.log` |
 | **H4** GPIO 复用功能（AF0–AF15） | ✅ 已实机验证：`gpio::init_alt(pin, af, AltDrive, Pull)` + 诊断 `alt_config()/pull_config()`；断言读回 SPI1(PA5/6/7=AF5 推挽)、I2C1(PB6/7=AF4 开漏+上拉)、USART1(PA9/10=AF7 推挽) 配置正确，非法 AF(16) 被拒绝 | d5ef104（+ H4/H5 源码提交） | 2026-12-20 19:09 | `docs/evidence/f405-release-selftest-42-gpio-nvic-2026-12-20.log` |
@@ -156,7 +157,7 @@
 
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
-| **阶段 1 · H8 I2C** | 下一步（H1–H7 已完成实机验证；H7 自收需 PA7–PA6 短接） | 随后 H9 DMA、H10 IWDG、H11 复位原因 |
+| **阶段 1 · H9 DMA** | 下一步（H1–H8 已完成实机验证；H7 自收需 PA7–PA6 短接；H8 无器件只验 NoAck 路径） | 随后 H10 IWDG、H11 复位原因 |
 | P1 / M9 时钟系统（F407 HSE 8 MHz → PLL → 168 MHz） | **设计已定，未开始实现** | 参数：PLLM=8、PLLN=336、PLLP=2、PLLQ=7；FLASH 5 WS；AHB 168 / APB1 42 / APB2 84 MHz；`realtime` DWT 实测验收 |
 | P2 / M10 HAL 抽象层 + SPI / I2C / UART | **方案已定（选型 A），未开始实现** | `embedded-hal` 1.0 trait + F407 寄存器实现 + QEMU mock；不采用厂商 HAL crate；计划见路线图 M10 |
 
@@ -173,14 +174,15 @@
 
 ## 11. 下一阶段目标（按路线图 §8.5 硬件基础设施阶段 1）
 
-1. ~~H1 时钟树~~、~~H2 超时回退~~、~~H3 SysTick/DWT 校准~~、~~H4 GPIO 复用~~、~~H5 NVIC~~、~~H6 UART~~、~~H7 SPI（发送通路）~~ → ✅ **已完成并 F405 实机验证**（F405 release **44/44**，2026-12-20 22:22）。
-2. **H8 I2C**（I2C1 PB6/7 AF4 开漏+上拉；CCR/TRISE 按 PCLK1 42 MHz 算；START/ADDR/DATA/STOP + 错误/超时）→ **H9 DMA** → **H10 IWDG** → **H11 复位原因**。每项：F405 实机一次（日志入 `docs/evidence/`），数字只写本文件。
-3. 可选补测：把 **PA7–PA6 短接**后跑 `./scripts/hw.sh --chip f405 --selftest --spi-loopback`，把 `m7.spi_loopback`（收到==发出）从 `NOT VERIFIED` 补成实测（F405 → 45/45）。
+1. ~~H1 时钟树~~、~~H2 超时回退~~、~~H3 SysTick/DWT 校准~~、~~H4 GPIO 复用~~、~~H5 NVIC~~、~~H6 UART~~、~~H7 SPI（发送通路）~~、~~H8 I2C（配置 + 无器件 NoAck 路径）~~ → ✅ **已完成并 F405 实机验证**（F405 release **45/45**，2026-12-20 22:33）。
+2. **H9 DMA**（DMA1/DMA2 流与通道，传输完成/半传输/错误标志，SRAM 缓冲，CCM 不可 DMA）→ **H10 IWDG**（LSI + KR 0xCCCC/0xAAAA + 超时复位）→ **H11 复位原因**（`RCC_CSR`）。每项：F405 实机一次（日志入 `docs/evidence/`），数字只写本文件；**QEMU 只在共享代码改动时跑一次，不每次频繁跑**（用户 2026-12-20 指示）。
+3. 可选补测（需外部器件/接线）：PA7–PA6 短接 → `hw.sh --spi-loopback` 判 `m7.spi_loopback`；I2C 接从设备后补 `write/read`（当前 `NOT VERIFIED`）。
 4. 待接回条件：F407（M9 实机验收）与 H743（`--app`、25 MHz HSE/PLL）暂缓。
 
 ## 12. 最近一次状态更新时间
 
-- **2026-12-20 22:22 (Asia/Shanghai)**（第三十九轮：J-Link 恢复后补跑 **H7 SPI 实机**：F405 release **44/44**（`[diag] spi cr1=0x035c br=3 clock_hz=5250000 (pclk2/16) sent=4 idle_ok=true no_errors=true ok=true`；发送通路/寄存器已验证，**自收需 PA7–PA6 短接**）；并修正断言拆分（`m7.spi_config` 无接线可判、`m7.spi_loopback` 需 feature `spi-loopback-wired`）。）。
+- **2026-12-20 22:33 (Asia/Shanghai)**（第四十轮：阶段 1 **H8 I2C** 完成——`src/platform/stm32f4/i2c.rs`（I2C1/2/3，100 kHz/400 kHz，`probe/write/read`）；F405 release **45/45**（`m7.i2c_bus_probe`：CCR=210/TRISE=43 读回一致、PB6/PB7 空闲高、`probe(0x3C)`→`NoAck`、结束后 SR1=0 SR2=0；`write/read` 数据收发无器件 → `NOT VERIFIED`）。用户指示：QEMU 不用频繁测、I2C 无设备。）。
+- 上一条：2026-12-20 22:22 第三十九轮：J-Link 恢复后补跑 **H7 SPI 实机**：F405 release **44/44**（`[diag] spi cr1=0x035c br=3 clock_hz=5250000 (pclk2/16) sent=4 idle_ok=true no_errors=true ok=true`；发送通路/寄存器已验证，**自收需 PA7–PA6 短接**）；并修正断言拆分（`m7.spi_config` 无接线可判、`m7.spi_loopback` 需 feature `spi-loopback-wired`）。）。
 - 上一条：2026-12-20 21:55 第三十八轮：**H7 SPI 代码完成**（`src/platform/stm32f4/spi.rs` + 断言 `m7.spi_loopback`，F405 release 构建通过、QEMU ARM 40/40、RISC-V 32/32）；**实机未验证**——用户 21:5x 告知断电后，`probe-rs list` 报 `No debug probes were found`（J-Link 未枚举），待 USB 重新接入后补跑。另修脚本健壮性：`run.sh`/`scripts/hw.sh`/`scripts/status.sh` 里 `$VAR` 紧跟中文全角字符时在 `LC_ALL=C` 环境下会被当成变量名的一部分（bash 3.2 → `unbound variable`），全部改为 `${VAR}`。）。
 - 上一条：2026-12-20 19:32 第三十七轮：阶段 1 **H6 UART** 完成——`src/platform/stm32f4/uart.rs`（USART1/2/3 轮询 + RXNE 中断使能）；F405 release **43/43**（新断言 `m7.uart_loopback`：PA9/PA10 短接环回 115200 8N1 发 4 收 4 逐字节一致、BRR=729 读回一致、CR1=0x200C、TC 置位、无错误）。）。
 - 上一条：2026-12-20 19:10 第三十六轮：阶段 1 H4 GPIO 复用 + H5 NVIC 完成，F405 release **42/42** 实机通过；并修 **KI-036**：tickless 批量到期后立即重装 SysTick，修复"唤醒后高优先级任务忙跑时节拍被拉长到 500 Hz"的时间变慢问题；`--realtime` 复测单次切换估计 5.51 µs）。
