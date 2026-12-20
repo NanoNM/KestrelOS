@@ -75,7 +75,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 
 ### M9 — HSE + PLL 168 MHz（F407）
 
-- [x] 确认板载 HSE 晶振：**用户 2026-12-20 告知板上有 8 MHz 与 32 MHz 两颗晶振**（待确认 32 MHz 是 32.768 kHz RTC 晶振还是另一颗高频晶振 / 是否属 H743 板）。F407 取 **8 MHz HSE**；F407 的 HSE 上限 26 MHz，32 MHz 若确为高频晶振也不能作 F407 HSE，只可能给 H743（HSE 4–48 MHz）或作 LSE/RTC。
+- [x] 确认板载晶振：**用户 2026-12-20 确认：8 MHz = HSE（主晶振），32.768 kHz = LSE（RTC 低速晶振）**。F407 取 **8 MHz HSE**；F407 的 HSE 上限 26 MHz。**LSE/RTC 不用于系统时钟、M9 首切片不启用**；若 M13 参数存储/时间戳需要 RTC 再单独立项（LSE 32.768 kHz、`RCC_BDCR` 的 `LSEON/LSERDY/RTCSEL`）。H743 板载 HSE 频率另行确认（当前 H743 仍是 HSI 64 MHz）。
 - [ ] 平台时钟树（F407，HSE = 8 MHz）：`RCC_CR.HSEON` 等 `HSERDY` → 配 `FLASH_ACR`（168 MHz 需 **5 WS** + 预取/指令数据缓存使能）→ `PLLCFGR`：**PLLM=8（8/8=1 MHz）、PLLN=336、PLLP=2（→168 MHz）、PLLQ=7（→48 MHz）**，`PLLSRC=HSE` → 开 PLL 等 `PLLRDY` → `CFGR`：`SW=PLL`，AHB `/1 =168 MHz`、APB1 `/4 =42 MHz`、APB2 `/2 =84 MHz`（APB1 定时器时钟 ×2 注意）→ 等 `SWS=PLL`；`CORE_CLOCK_HZ` 改为 168_000_000、`TARGET_TICK_HZ` 保持 1000（reload 167999）；SysTick 仍用核心时钟。
 - [ ] **实测依据**（不是只写配置值）：`realtime` 探针 DWT 读回 168 MHz 下每拍周期数 ≈167999 / 1000 拍 drift；记录 `RCC_CFGR` 读回值；与 16 MHz HSI 基线对比。
 - [ ] 更新 `docs/stm32f407-port-log.md` 的时钟事实与 `docs/realtime-measurements-f407.md`（或新文档）的数字。
@@ -164,3 +164,4 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 | 2026-12-20 | **任务大纲调整（按外部技术分析报告；只改文档，未执行）** | 新增根目录 `STATUS.md` 作为唯一当前状态入口（基线证据表 + P0–P5 任务大纲 + 归档项）；路线图顶部优先级改为 P0 硬件基线 → P1 M9 时钟 → P2 M10 SPI/DMA/IMU → P3 M11 PWM/RC → P4 M12 实时性证据 + M13 安全 → P5 M14 飞控应用；RISC-V 只做回归、内核遗留项降为按需、KI-035 归档不修；**修正文档漂移**：F407 实机 38/38→40/40（release/debug）、roadmap 基线与 debug 行、README 状态矩阵/`hw.sh` 用法注释的旧数字；回归纪律改为"每项跑一次"。 |
 | 2026-12-20 | **任务大纲调整（HAL 抽象层；只改文档，未执行）** | 用户提出「接入 HAL 抽象层」：写入 `STATUS.md` §6 方案（分层 `user → drivers → hal(trait) → platform 实现 / QEMU mock`，内核/arch 不变且纯度检查扩到 `src/hal/`；推荐 `embedded-hal` 1.0 trait + 自研实现、厂商 HAL crate 不整体接管、DMA 自定义 trait；落地顺序 GPIO→Delay→SPI→mock→DMA→IMU→H743 复用）；M10 增 HAL 清单并置于 SPI 驱动之前；选型待用户确认。 |
 | 2026-12-20 | **M9 前置事实确认（用户告知晶振；只改文档，未执行）** | 板上有一颗 **8 MHz** 和一颗 **32 MHz** 晶振：F407 取 8 MHz HSE（F407 HSE 上限 26 MHz，32 MHz 不能作其 HSE，待确认是否为 32.768 kHz RTC 晶振或属 H743）；M9 清单写入具体 PLL 参数（PLLM=8/N=336/P=2/Q=7 → 168/48 MHz；AHB 168、APB1 42、APB2 84；FLASH 5 WS）与实测验收。 |
+| 2026-12-20 | **M9 前置事实闭环（用户确认 32.768 kHz = LSE）** | 用户确认板载晶振为 **8 MHz HSE + 32.768 kHz LSE（RTC）**：M9 用 8 MHz HSE → PLL → 168 MHz；LSE/RTC 不用于系统时钟、M9 首切片不启用（M13 若需 RTC 再立项）；H743 HSE 频率另行确认。只改文档，未执行。 |

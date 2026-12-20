@@ -36,7 +36,7 @@ RISC-V 只做共享内核回归（32/32），不加新功能。内核遗留项�
 | 优先级 | 任务 | 内容与验收（实机证据为准） | 状态 |
 | --- | --- | --- | --- |
 | P0 | 保住硬件基线可信 | F407 40/40 release/debug + `--neg usage-fault` 证据已在库；H743 接回后 `./hw.sh --chip h743 --selftest`（期望 40/40）→ `--debug --selftest` → `--neg usage-fault`，结果写进端口日志（KI-031 可转 🟩）；SWD 异常按 `docs/stm32f407-port-log.md` §8 恢复，不误判为内核错误 | 进行中（H743 待换板） |
-| P1 | M9 时钟系统（F407 HSE/PLL/Flash 等待周期） | 板载晶振（2026-12-20 用户告知）：有一颗 **8 MHz** 和一颗 **32 MHz**（待确认是否实为 32.768 kHz RTC 晶振或属 H743 板）；F407 用 **8 MHz HSE → PLL → 168 MHz**（PLLM=8、PLLN=336、PLLP=2、PLLQ=7；AHB/1=168、APB1/4=42、APB2/2=84 MHz）+ `FLASH_ACR` 5 WS + 预取；配 168 MHz + `FLASH_ACR` 5 WS + 预取；`CORE_CLOCK_HZ=168_000_000`、1 kHz SysTick；用 DWT/SysTick 实测频率与抖动（不是外推），更新 `docs/realtime-measurements-f407.md`；H743 时钟校准同理后续补 | 未开始（下一步） |
+| P1 | M9 时钟系统（F407 HSE/PLL/Flash 等待周期） | 板载晶振（2026-12-20 用户确认）：**8 MHz = HSE（主时钟源）**，**32.768 kHz = LSE（RTC 低速晶振，不用于系统时钟）**；F407 用 **8 MHz HSE → PLL → 168 MHz**（PLLM=8、PLLN=336、PLLP=2、PLLQ=7；AHB/1=168、APB1/4=42、APB2/2=84 MHz）+ `FLASH_ACR` 5 WS + 预取；配 168 MHz + `FLASH_ACR` 5 WS + 预取；`CORE_CLOCK_HZ=168_000_000`、1 kHz SysTick；用 DWT/SysTick 实测频率与抖动（不是外推），更新 `docs/realtime-measurements-f407.md`；H743 时钟校准同理后续补（H743 的 HSE 晶振频率待单独确认）。LSE/RTC：M9 首切片不启用，若 M13 参数存储/时间戳需要 RTC 再单独立项（LSE 32.768 kHz、`RCC_BDCR`） | 未开始（下一步） |
 | P2 | M10 最小外设驱动框架：**先接 HAL 抽象层**（§6）→ SPI → DMA → IMU | 先落 HAL 门面（`embedded-hal` 1.0 风格 trait + 平台实现 + QEMU mock），再 SPI 基础收发、DMA 完成通知/错误/超时；接入一款明确型号 IMU（需用户确认型号/接线）；驱动错误与 DMA 超时纳入测试 | 未开始（HAL 方案见 §6，**待用户确认选型**） |
 | P3 | M11 输入/输出链路：PWM → RC 输入 →（后续）DShot | PWM 定时器输出；RC 输入捕获或串行接收；DShot 等基础定时器+DMA 稳定后再做 | 未开始 |
 | P4 | M12 实时性证据 + M13 安全 | 外部中断延迟、最长关中断、最长临界区、高负载最坏切换/唤醒延迟、栈水位、H743 实测；Watchdog、failsafe、参数存储、故障记录 | 未开始 |
