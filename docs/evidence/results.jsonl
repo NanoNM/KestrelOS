@@ -35,7 +35,7 @@
 {"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was 44/44)", "commit": "d41508f", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-44-spi-2026-12-20.log", "note": "hw.sh；旧记录"}
 {"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "superseded (was FAIL(39/40))", "commit": "d41508f", "date": "2026-12-20", "log": "-", "note": "run.sh；旧记录"}
 {"platform": "qemu-riscv", "build": "debug", "mode": "selftest", "result": "32/32", "commit": "d41508f", "date": "2026-12-20", "log": "-", "note": "run.sh"}
-{"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "0b84370", "date": "2026-12-20", "log": "-", "note": "run.sh"}
+{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"superseded (was 40/40)","commit":"0b84370","date":"2026-12-20","log":"-","note":"run.sh；旧记录（HAL 接入前的 QEMU ARM 基线），已被 41/41（含 hal.mock_traits）取代"}
 {"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was 45/45)", "commit": "87d9393", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-45-i2c-2026-12-20.log", "note": "hw.sh；旧记录"}
 {"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was FAIL)", "commit": "9c23243", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-46-dma-2026-12-20.log", "note": "hw.sh；旧记录"}
 {"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was FAIL)", "commit": "9c23243", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-46-dma-2026-12-20.log", "note": "hw.sh；旧记录"}
@@ -45,3 +45,7 @@
 {"platform":"f405","build":"release","mode":"selftest","result":"superseded (was FAIL)","commit":"94d0404","date":"2026-12-20","log":"/tmp/f405-iwdg2.log","note":"hw.sh；旧记录（H10/H11 调试期/上一基线，已被 47/47 取代）"}
 {"platform":"f405","build":"release","mode":"selftest","result":"superseded (was FAIL)","commit":"94d0404","date":"2026-12-20","log":"/tmp/f405-iwdg3.log","note":"hw.sh；旧记录（H10/H11 调试期/上一基线，已被 47/47 取代）"}
 {"platform":"f405","build":"release","mode":"selftest","result":"47/47","commit":"94d0404","date":"2026-12-20","log":"docs/evidence/f405-release-selftest-47-iwdg-2026-12-20.log","note":"hw.sh"}
+{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"superseded (was FAIL(40/41))","commit":"cea9f00","date":"2026-12-21","log":"-","note":"run.sh；旧记录（hal.mock_traits 首次运行时 mock I2C 写计数断言写错，修正后 41/41）"}
+{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"superseded (was FAIL(40/41))","commit":"cea9f00","date":"2026-12-21","log":"-","note":"run.sh；旧记录（hal.mock_traits 首次运行时 mock I2C 写计数断言写错，修正后 41/41）"}
+{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"41/41","commit":"cea9f00","date":"2026-12-21","log":"-","note":"run.sh"}
+{"platform":"qemu-riscv","build":"debug","mode":"selftest","result":"32/32","commit":"cea9f00","date":"2026-12-21","log":"-","note":"run.sh"}

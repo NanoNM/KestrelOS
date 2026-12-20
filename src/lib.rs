@@ -40,6 +40,8 @@
 //! "启动进了另一个端口的复位向量"，属于最难定位的一类错误。
 
 pub mod arch;
+#[cfg(feature = "hal")]
+pub mod hal;
 pub mod kernel;
 pub mod platform;
 pub mod text;

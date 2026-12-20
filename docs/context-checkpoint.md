@@ -11,7 +11,17 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
-### 第四十二轮（最新，2026-12-20）—— 阶段 1 **H10 IWDG + H11 复位原因完成**（F405 release 实机全部断言通过）；**阶段 1 H1–H11 全部完成**；实测纠正 `RCC_CSR.RMVF = bit24`
+### 第四十三轮（最新，2026-12-21）—— 阶段 2 **HAL 门面接入**（`src/hal/`；QEMU ARM 41/41；实机待探针）
+
+- 用户指示：**先接入 HAL**（阶段 2 选型 A）。本轮做到"接入 + 门面/绑定/mock + 断言 + 纯度检查"，未做 `SpiDevice`/中断/DMA 方向/`src/drivers/`。
+- 依赖：`embedded-hal = { version = "1.0.0", optional = true }`，feature `hal = ["dep:embedded-hal"]`，并加入默认 feature；`scripts/hw.sh` 实机构建统一带 `hal`。
+- `src/hal/`：`mod.rs`（重导出 + 统一错误 `HalError`（`Busy/Timeout/NoAck/Bus/Config/Unsupported`，同时实现 `digital::Error`/`spi::Error`/`i2c::Error`/`serial::Error`）+ 泛型辅助 `spi_transfer_and_flush<B: SpiBus<u8>>`）；`serial.rs`（**自研** `Read/Write` 等：`embedded-hal` 1.0 已移除 serial 模块，环境无 `embedded-io`）；`dma.rs`（`MemCopy::copy_words`）；`irq.rs`（`Controller`：enable/disable/is_enabled/set_pending/clear_pending/is_pending）；`mock.rs`（`MockPin`/`MockSpiBus` 回环+`fail_next` 故障注入/`MockI2c` 地址 0x50 假从设备/`MockUart` 环回/`MockDelay`/`MockDma`/`MockIrq`）；`stm32f4.rs`（仅 ARM+F405/F407：`GpioPin`、`Spi`（`SpiBus<u8>`）、`I2c`（`transaction` 逐条执行写/读，**无 repeated START**，注释写明）、`Serial`、`DwtDelay`、`DmaMem2Mem`（CCM 缓冲 → `Config` 错误）、`Nvic`）。
+- 新断言：**`hal.mock_traits`**（`#[cfg(feature="hal")]`：SPI 回环/故障注入、I2C 写读 + NoAck 映射、串口环回、GPIO 翻转/输入、`DelayNs` 路由（`delay_us(250)+delay_ms(2)` → `total_ns=2_250_000`）、DMA/IRQ 读回）；**`m7.hal_stm32f4`**（`hal`+ARM+F405/F407：PB0 输出读回、PB1 上拉输入、USART1 写 4 字节+flush+BRR=729+未短接读超时、SPI1 4 字节+`clock_hz==5_250_000`、I2C1 `ccr==210`+trait `write(0x3C)`→`NoAck`、`DwtDelay` 1 ms≈168000 周期（±10%）、DMA2 4 字拷贝、NVIC IRQ37 读回）。
+- **实测**：QEMU ARM `./run.sh --check --selftest` → **41/41**（`[diag] hal_mock spi=true i2c=true uart=true gpio=true delay=true dma_irq=true delay_ns=2250000 ok=true`；首次 40/41 是 mock I2C 写计数断言写错——`write_read` 也计一次写，期望应为 2，已修并把失败行标 superseded）；RISC-V `./run.sh --arch riscv --selftest` → **32/32**（`hal` 不参与 RISC-V 构建）；`./run.sh --check` → `OK: kernel 无架构/平台依赖` + `OK: arch/kernel 不依赖 HAL；HAL 门面与 mock 无寄存器/架构依赖`。F405 release（`platform-stm32f405,selftest,hal`）编译链接通过。
+- **实机未跑**：`probe-rs list` → `No debug probes were found`（J-Link 未枚举/板子未接），`hw.sh --chip f405 --selftest` 烧录失败。接通后跑一次即可拿 `m7.hal_stm32f4`（预期断言总数 49）。
+- 下一步：HAL 补全（`SpiDevice` 片选、USART RXNE 中断/DMA 方向、`src/drivers/`、`user/` 外设自检示例）。
+
+### 第四十二轮（2026-12-20）—— 阶段 1 **H10 IWDG + H11 复位原因完成**（F405 release 实机全部断言通过）；**阶段 1 H1–H11 全部完成**；实测纠正 `RCC_CSR.RMVF = bit24`
 
 - 新 `src/platform/stm32f4/iwdg.rs`：IWDG 基址 `0x40003000`（KR/PR/RLR/SR）；`Prescaler::{Div4..Div256}`（code 0..6）、`LSI_HZ=32_000`、`timeout_ms(pr,reload)`；`start(pr,reload) -> Result<(), IwdgError>`（`KR=0xCCCC` 启动 → `KR=0x5555` 解锁 → 写 PR/RLR → 等 `SR.PVU/RVU=0` → `KR=0xAAAA` 重载）；`reload()`（0xAAAA）、`status()/reload_value()/prescaler_code()`。
 - H11：`RCC_CSR=0x40023874`；`ResetCause::{IndependentWatchdog,WindowWatchdog,Software,LowPower,BrownOut,Pin,PowerOn,Unknown}`；`reset_flags()`（`& 0xFE00_0000`）、`reset_cause()`（优先级 IWDG>WWDG>SFT>LPWR>BOR>PIN>POR）、`clear_reset_flags() -> bool`（写 `CSR_RMVF` 后短自旋再读 `reset_flags()==0`）、`raw_csr()`、`software_reset() -> !`（`SCB_AIRCR=0x05FA_0004`，**未烧录验证 → NOT VERIFIED**）。

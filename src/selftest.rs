@@ -2140,6 +2140,280 @@ fn check_iwdg(tally: &mut Tally) {
     }
 }
 
+/// HAL 门面（阶段 2）：**mock 上的驱动无关代码**（双 ISA 都跑；mock 不碰任何寄存器）。
+///
+/// 判据（每条都通过 `embedded-hal` 1.0 / 自研门面的 **trait 方法**调用，而不是直接碰 mock 字段）：
+/// 1. `SpiBus<u8>`：泛型辅助 `hal::spi_transfer_and_flush` 回环后缓冲不变；`write` 记录字节；
+///    `transfer` 读缓冲 == 写缓冲；`flush` 计数；故障注入 → `Err(HalError::Bus)` 且只影响一次；
+/// 2. `I2c<SevenBitAddress>`：对假从设备 0x50 写寄存器指针+数据，`write_read` 读回一致；
+///    不存在的地址 0x3C → `Err(HalError::NoAck)`（映射到 `i2c::ErrorKind::NoAcknowledge`）；
+/// 3. `serial::{Write, Read}`：环回 mock 写 4 字节读回 4 字节逐字节一致；`flush` 计数；
+/// 4. `digital::{OutputPin, StatefulOutputPin, InputPin}`：`set_high/low/toggle/is_set_*`、
+///    输入 `drive_input` 后 `is_high/is_low` 翻转；
+/// 5. `DelayNs`：默认方法 `delay_us/delay_ms` 路由到 `delay_ns`，累计纳秒数正确；
+/// 6. 自研 `dma::MemCopy`（拷贝一致、长度不符 → `Err(Config)`）与 `irq::Controller`
+///    （enable/disable/挂起/清挂起读回、越界 IRQ → `Err(Config)`）。
+#[cfg(feature = "hal")]
+fn check_hal_mock(tally: &mut Tally) {
+    use crate::hal::dma::MemCopy;
+    use crate::hal::irq::Controller;
+    use crate::hal::mock::{MockDma, MockIrq, MockSpiBus};
+    use crate::hal::serial::{Read as _, Write as _};
+    use crate::hal::{self, DelayNs, I2c as _, InputPin, OutputPin, SpiBus as _, StatefulOutputPin};
+
+    // 1) SPI 回环总线。
+    let mut spi = MockSpiBus::new();
+    let mut buf = [0x55u8, 0xAA, 0x5A, 0xA5];
+    let spi_loop_ok = hal::spi_transfer_and_flush(&mut spi, &mut buf).is_ok()
+        && buf == [0x55, 0xAA, 0x5A, 0xA5]
+        && spi.flushes == 1;
+    let spi_write_ok = spi.write(&[0xDE, 0xAD, 0xBE, 0xEF]).is_ok()
+        && spi.last_write_len == 4
+        && spi.last_write[..4] == [0xDE, 0xAD, 0xBE, 0xEF];
+    let mut rd3 = [0u8; 3];
+    let spi_transfer_ok = spi.transfer(&mut rd3, &[1, 2, 3]).is_ok() && rd3 == [1, 2, 3];
+    spi.fail_next = true;
+    let spi_fault_ok = matches!(spi.write(&[0]), Err(hal::HalError::Bus)) && spi.write(&[0]).is_ok();
+    let spi_ok = spi_loop_ok && spi_write_ok && spi_transfer_ok && spi_fault_ok;
+
+    // 2) I2C 假从设备（0x50）。
+    let mut i2c = crate::hal::mock::MockI2c::new(0x50);
+    let mut rd = [0u8; 2];
+    let i2c_ok = i2c.write(0x50, &[0x02, 0xCA, 0xFE]).is_ok()
+        && i2c.write_read(0x50, &[0x02], &mut rd).is_ok()
+        && rd == [0xCA, 0xFE]
+        && i2c.writes == 2 // 第一次 write + write_read 里的写指针
+        && i2c.reads == 1;
+    let i2c_nack = i2c.write(0x3C, &[0x00]);
+    let i2c_nack_ok = matches!(i2c_nack, Err(hal::HalError::NoAck))
+        && matches!(
+            <hal::HalError as hal::I2cErrorTrait>::kind(&hal::HalError::NoAck),
+            hal::I2cErrorKind::NoAcknowledge(_)
+        );
+    let i2c_all = i2c_ok && i2c_nack_ok;
+
+    // 3) UART 环回 mock。
+    let mut uart = crate::hal::mock::MockUart::new(true);
+    let mut rbuf = [0u8; 4];
+    let uart_ok = uart.write(&[0x11, 0x22, 0x33, 0x44]) == Ok(4)
+        && uart.available() == 4
+        && uart.read(&mut rbuf) == Ok(4)
+        && rbuf == [0x11, 0x22, 0x33, 0x44]
+        && uart.read(&mut rbuf) == Ok(0)
+        && uart.flush().is_ok()
+        && uart.flushes == 1;
+
+    // 4) GPIO 输出/翻转/输入。
+    let mut out = crate::hal::mock::MockPin::output(false);
+    let gpio_out_ok = out.set_high().is_ok()
+        && out.is_set_high().unwrap_or(false)
+        && out.toggle().is_ok()
+        && out.is_set_low().unwrap_or(false)
+        && out.set_low().is_ok()
+        && out.is_set_low().unwrap_or(false);
+    let mut inp = crate::hal::mock::MockPin::input(false);
+    let gpio_in_ok = inp.is_low().unwrap_or(false)
+        && {
+            inp.drive_input(true);
+            inp.is_high().unwrap_or(false)
+        }
+        && !inp.is_low().unwrap_or(true);
+    let gpio_ok = gpio_out_ok && gpio_in_ok;
+
+    // 5) DelayNs 默认方法 → delay_ns。
+    let mut delay = crate::hal::mock::MockDelay::default();
+    delay.delay_us(250);
+    delay.delay_ms(2);
+    let delay_ok = delay.total_ns == 2_250_000 && delay.calls == 2;
+
+    // 6) DMA MemCopy + IRQ Controller。
+    let mut dma = MockDma::default();
+    let src = [1u32, 2, 3, 4];
+    let mut dst = [0u32; 4];
+    let dma_ok = dma.copy_words(&src, &mut dst).is_ok()
+        && dst == src
+        && dma.transfers == 1
+        && dma.last_words == 4
+        && matches!(dma.copy_words(&src, &mut dst[..2]), Err(hal::HalError::Config));
+    let mut irq = MockIrq::new();
+    let irq_ok = irq.enable(37).is_ok()
+        && irq.is_enabled(37) == Ok(true)
+        && irq.set_pending(37).is_ok()
+        && irq.is_pending(37) == Ok(true)
+        && irq.clear_pending(37).is_ok()
+        && irq.is_pending(37) == Ok(false)
+        && irq.disable(37).is_ok()
+        && irq.is_enabled(37) == Ok(false)
+        && matches!(irq.enable(200), Err(hal::HalError::Config));
+    let ipc_ok = dma_ok && irq_ok;
+
+    let ok = spi_ok && i2c_all && uart_ok && gpio_ok && delay_ok && ipc_ok;
+    crate::kprintln!(
+        "  [diag] hal_mock spi={} i2c={} uart={} gpio={} delay={} dma_irq={} delay_ns={} ok={}",
+        spi_ok,
+        i2c_all,
+        uart_ok,
+        gpio_ok,
+        delay_ok,
+        ipc_ok,
+        delay.total_ns,
+        ok
+    );
+    tally.check("hal.mock_traits", ok);
+}
+
+/// HAL 门面（阶段 2）：**STM32F4 平台对 `embedded-hal` 1.0 / 自研 trait 的真实实现**（实机）。
+///
+/// 派生的临时对象只在本次断言内使用，结束后引脚/外设保持已由 H6–H9 验证过的状态（不额外改写）。
+/// 判据：
+/// 1. `GpioPin`（PB0 推挽输出）：`set_high`/`set_low` 后 `StatefulOutputPin::is_set_high/is_set_low`
+///    经 `ODR` 读回一致；`GpioPin::input(PB1, 上拉)` 的 `is_high/is_low` 返回 `Ok`（不判外部电平）；
+/// 2. `Serial`（USART1 PA9/PA10 @115200）：`Write::write` 4 字节 → `Ok(4)`、`flush` → `Ok`、
+///    `brr()==729`；PA9–PA10 未短接时 `Read::read`（自旋上限 2000）→ `Err(HalError::Timeout)`；
+/// 3. `Spi`（SPI1 PA5/PA6/PA7，/16）：泛型辅助 `hal::spi_transfer_and_flush` 4 字节 → `Ok`、
+///    `clock_hz()==5_250_000`、`cr1` 含 `MSTR|SPE`；
+/// 4. `I2c`（I2C1 PB6/PB7，100 kHz）：`ccr()==210`；无器件时 trait `write(0x3C, …)` →
+///    `Err(HalError::NoAck)`；`probe(0x3C)==Probe::NoAck`；
+/// 5. `DwtDelay`：`delay_ms(1)` 用 DWT 实测 ≈168000 周期（±10%）；
+/// 6. `DmaMem2Mem`（DMA2 stream0）：`dma::MemCopy::copy_words` 4 字拷贝到 SRAM 缓冲逐字相等；
+/// 7. `Nvic`：IRQ 37（USART1）`enable → is_enabled → set_pending → is_pending → clear_pending → disable` 读回。
+#[cfg(all(
+    feature = "hal",
+    feature = "arch-armv7m",
+    any(feature = "platform-stm32f405", feature = "platform-stm32f407")
+))]
+fn check_hal_stm32f4(tally: &mut Tally) {
+    use crate::hal::dma::MemCopy as _;
+    use crate::hal::irq::Controller as _;
+    use crate::hal::serial::{Read as _, Write as _};
+    use crate::hal::stm32f4::{DmaMem2Mem, DwtDelay, GpioPin, I2c, Nvic, Serial, Spi};
+    use crate::hal::{self, DelayNs, HalError, I2c as _, InputPin as _, OutputPin as _, SpiBus as _, StatefulOutputPin as _};
+    use crate::platform::stm32f4::{i2c as i2cdrv, spi as spidrv, uart as uartdrv};
+    use crate::platform::{Pin, Port, gpio};
+
+    // 1) GPIO：PB0 推挽输出读回；PB1 上拉输入只判返回 Ok。
+    let mut gpio_out_ok = false;
+    if let Some(mut p) = GpioPin::output(Pin::new(Port::B, 0), false) {
+        gpio_out_ok = p.is_set_low() == Ok(true)
+            && p.set_high().is_ok()
+            && p.is_set_high() == Ok(true)
+            && p.toggle().is_ok()
+            && p.is_set_low() == Ok(true)
+            && p.set_low().is_ok()
+            && p.is_set_low() == Ok(true);
+        let _ = p.pin();
+    }
+    let gpio_in_ok = match GpioPin::input(Pin::new(Port::B, 1), gpio::Pull::Up) {
+        Some(mut p) => p.is_high().is_ok() && p.is_low().is_ok(),
+        None => false,
+    };
+    let gpio_ok = gpio_out_ok && gpio_in_ok;
+
+    // 2) 串口：写 4 字节 + flush + BRR；未短接时读超时映射为 Err(Timeout)。
+    let serial_res = Serial::init(uartdrv::Instance::Usart1, Pin::new(Port::A, 9), Pin::new(Port::A, 10), 115_200);
+    let serial_ok = match serial_res {
+        Ok(s) => {
+            let mut s = s.with_spin_limit(2000);
+            let wrote = s.write(&[0x55, 0xAA, 0x5A, 0xA5]) == Ok(4);
+            let flushed = s.flush().is_ok();
+            let mut one = [0u8; 1];
+            let timed_out = s.read(&mut one) == Err(HalError::Timeout);
+            wrote && flushed && s.brr() == 729 && timed_out
+        }
+        Err(_) => false,
+    };
+
+    // 3) SPI：泛型回环辅助 4 字节 + 频率/寄存器读回。
+    let spi_res = Spi::init(
+        spidrv::Instance::Spi1,
+        Pin::new(Port::A, 5),
+        Pin::new(Port::A, 6),
+        Pin::new(Port::A, 7),
+        spidrv::Config::mode0(3),
+    );
+    let spi_ok = match spi_res {
+        Ok(mut s) => {
+            let mut buf = [0x11u8, 0x22, 0x33, 0x44];
+            let xfer = hal::spi_transfer_and_flush(&mut s, &mut buf).is_ok();
+            let wrote = s.write(&[0x01, 0x02, 0x03, 0x04]).is_ok();
+            xfer && wrote && s.clock_hz() == 5_250_000 && s.cr1() & ((1 << 2) | (1 << 6)) == ((1 << 2) | (1 << 6))
+        }
+        Err(_) => false,
+    };
+
+    // 4) I2C：无器件 → trait write 得到 Err(NoAck)，probe 仍为 NoAck。
+    let i2c_res = I2c::init(i2cdrv::Instance::I2c1, Pin::new(Port::B, 6), Pin::new(Port::B, 7), 100_000);
+    let i2c_ok = match i2c_res {
+        Ok(mut b) => {
+            let ccr_ok = b.ccr() == 210;
+            let nack = b.write(0x3C, &[0x00]) == Err(HalError::NoAck);
+            let probe_nack = b.probe(0x3C) == i2cdrv::Probe::NoAck;
+            ccr_ok && nack && probe_nack
+        }
+        Err(_) => false,
+    };
+
+    // 5) DwtDelay：delay_ms(1) ≈ 168000 周期（±10%）。
+    let mut delay = DwtDelay;
+    let c0 = crate::platform::cycles();
+    delay.delay_ms(1);
+    let c1 = crate::platform::cycles();
+    let dt = match (c0, c1) {
+        (Some(a), Some(b)) => b.wrapping_sub(a),
+        _ => 0,
+    };
+    let delay_ok = dt >= 151_200 && dt <= 184_800;
+
+    // 6) DMA：经 `hal::dma::MemCopy` 做 4 字内存到内存拷贝（静态缓冲在 SRAM）。
+    static mut HAL_DMA_SRC: [u32; 4] = [0; 4];
+    static mut HAL_DMA_DST: [u32; 4] = [0; 4];
+    let mut dma_ok = false;
+    // SAFETY: 自测单线程，此处独占访问两块静态缓冲。
+    unsafe {
+        for i in 0..4 {
+            HAL_DMA_SRC[i] = 0x1357_0000u32.wrapping_add(i as u32);
+            HAL_DMA_DST[i] = 0;
+        }
+    }
+    // SAFETY: 同上；`&raw mut` 不产生引用别名。
+    let src_slice: &[u32] = unsafe { &*((&raw const HAL_DMA_SRC) as *const [u32; 4]) };
+    let dst_slice: &mut [u32] = unsafe { &mut *((&raw mut HAL_DMA_DST) as *mut [u32; 4]) };
+    if let Some(mut d) = DmaMem2Mem::new(0) {
+        if d.copy_words(src_slice, dst_slice).is_ok() {
+            dma_ok = dst_slice[0] == 0x1357_0000
+                && dst_slice[3] == 0x1357_0003
+                && dst_slice[1] == src_slice[1]
+                && dst_slice[2] == src_slice[2];
+        }
+    }
+
+    // 7) NVIC：IRQ 37（USART1）使能/挂起/清除/禁用读回。
+    let mut nv = Nvic;
+    let nvic_ok = nv.enable(37).is_ok()
+        && nv.is_enabled(37) == Ok(true)
+        && nv.set_pending(37).is_ok()
+        && nv.is_pending(37) == Ok(true)
+        && nv.clear_pending(37).is_ok()
+        && nv.is_pending(37) == Ok(false)
+        && nv.disable(37).is_ok()
+        && nv.is_enabled(37) == Ok(false);
+
+    let ok = gpio_ok && serial_ok && spi_ok && i2c_ok && delay_ok && dma_ok && nvic_ok;
+    crate::kprintln!(
+        "  [diag] hal_stm32f4 gpio={} serial={} spi={} i2c={} delay={}(dt={}) dma={} nvic={} ok={}",
+        gpio_ok,
+        serial_ok,
+        spi_ok,
+        i2c_ok,
+        delay_ok,
+        dt,
+        dma_ok,
+        nvic_ok,
+        ok
+    );
+    tally.check("m7.hal_stm32f4", ok);
+}
+
 /// H9（STM32F4 实机）：DMA2 内存到内存拷贝（不依赖任何外设）。
 ///
 /// 判据：
@@ -3547,6 +3821,9 @@ extern "C" fn orch_entry() -> ! {
     // ---------------- T38（仅 ARM）：节拍负载计量（K13）----------------
     #[cfg(feature = "arch-armv7m")]
     check_tick_load(&mut tally);
+    // HAL 门面（阶段 2）：mock 上的驱动无关代码（双 ISA；`embedded-hal` 1.0 trait + 自研串口/DMA/IRQ trait）。
+    #[cfg(feature = "hal")]
+    check_hal_mock(&mut tally);
     // H1/H2/H3（仅 STM32F4 实机平台）：时钟树 / 回退 / DWT 校准。
     #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
     check_clock_tree(&mut tally);
@@ -3565,6 +3842,9 @@ extern "C" fn orch_entry() -> ! {
     // H9（STM32F4）：DMA2 内存到内存拷贝。
     #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
     check_dma_mem2mem(&mut tally);
+    // HAL 门面（阶段 2）：STM32F4 平台对 embedded-hal / 自研 trait 的真实实现（实机）。
+    #[cfg(all(feature = "hal", feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
+    check_hal_stm32f4(&mut tally);
     // H10/H11（仅 F405）：IWDG 启动→喂狗→超时复位→复位原因校验（一次自测 = 两次启动）。
     #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
     check_iwdg(&mut tally);

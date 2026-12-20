@@ -102,7 +102,7 @@ else
     PLATFORM_FEATURE="platform-stm32h743"
 fi
 
-FEATURES="$PLATFORM_FEATURE"
+FEATURES="$PLATFORM_FEATURE,hal"
 if [[ "$SPI_LOOPBACK" -eq 1 ]]; then FEATURES="$FEATURES,spi-loopback-wired"; fi
 if [[ "$UART_LOOPBACK" -eq 1 ]]; then FEATURES="$FEATURES,uart-loopback-wired"; fi
 case "$MODE" in

@@ -24,7 +24,7 @@ required-features = ["arch-riscv32"]
 
 [features]
 # 默认：Cortex-M4 / QEMU mps2-an386。没有 feature 即中文。
-default = ["arch-armv7m", "platform-qemu-mps2-an386"]
+default = ["arch-armv7m", "platform-qemu-mps2-an386", "hal"]
 
 # ---- 架构端口（单选）----
 arch-armv7m = ["dep:cortex-m", "dep:cortex-m-rt"]
@@ -50,6 +50,11 @@ spi-loopback-wired = []
 # H6 自测开关：外部把 USART1 的 PA9(TX) 与 PA10(RX) 短接后才打开 —— 断言 `m7.uart_loopback`
 # 判"收到 == 发出"。不短接时只判 `m7.uart_config`（寄存器/波特率/发送完成）。
 uart-loopback-wired = []
+
+# ---- HAL 门面（选型 A：embedded-hal 1.0 trait + 平台实现 + QEMU/主机 mock）----
+# 打开后编译 `src/hal/`（门面 + 平台实现 + mock）以及自测断言 `hal.*` / `m7.hal_stm32f4`。
+# `src/kernel/`、`src/arch/` 不依赖它（./run.sh --check 检查）。
+hal = ["dep:embedded-hal"]
 
 # ---- 面向人的文本语言（见 src/text/mod.rs）。二选一；不选即中文。----
 lang-zh = []
@@ -88,6 +93,7 @@ neg-usage-fault = ["negative"]
 [dependencies]
 cortex-m = { version = "0.7.7", optional = true }
 cortex-m-rt = { version = "0.7.5", optional = true }
+embedded-hal = { version = "1.0.0", optional = true }
 
 # 裸机固件没有 unwind 运行时；panic 一律直接停机（由 src/lib.rs 的 panic handler 打印后停机）。
 [profile.dev]

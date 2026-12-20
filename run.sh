@@ -136,6 +136,18 @@ if [[ "$DO_CHECK" -eq 1 ]]; then
         exit 1
     fi
     echo "OK: kernel 无架构/平台依赖"
+    echo "== HAL 分层纯度检查（应无输出）=="
+    # 内核与架构层不得依赖 HAL（HAL 是给驱动/应用用的门面，内核只认 platform/arch 自己的门面）。
+    if grep -rnE "hal::|embedded_hal" src/kernel/ src/arch/ | grep -v '://!'; then
+        echo "!! kernel/arch 中出现 HAL 依赖" >&2
+        exit 1
+    fi
+    # HAL 门面与 mock 必须与寄存器/架构无关（只有 stm32f4 平台实现才允许碰寄存器）。
+    if grep -rnE "0x400|0xE000|cortex_m|volatile|core::arch" src/hal/mod.rs src/hal/mock.rs src/hal/serial.rs src/hal/dma.rs src/hal/irq.rs | grep -v '://!'; then
+        echo "!! HAL 门面/mock 中出现寄存器或架构相关符号" >&2
+        exit 1
+    fi
+    echo "OK: arch/kernel 不依赖 HAL；HAL 门面与 mock 无寄存器/架构依赖"
     echo
 fi
 
