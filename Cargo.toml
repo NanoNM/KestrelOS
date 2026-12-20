@@ -44,6 +44,10 @@ platform-stm32f407 = ["arch-armv7m"]
 #   cargo +stable build --release --no-default-features --features platform-stm32f405
 platform-stm32f405 = ["arch-armv7m"]
 
+# H7 自测开关：外部把 SPI1 的 PA7(MOSI) 与 PA6(MISO) 短接后才打开 —— 断言 `m7.spi_loopback`
+# 会判"收到的字节 == 发出的字节"。不短接时该断言不编译（否则 MISO 悬空读 0，属环境而非硬件错）。
+spi-loopback-wired = []
+
 # ---- 面向人的文本语言（见 src/text/mod.rs）。二选一；不选即中文。----
 lang-zh = []
 lang-en = []

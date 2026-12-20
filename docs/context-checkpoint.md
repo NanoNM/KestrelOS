@@ -11,6 +11,15 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第三十九轮（最新，2026-12-20）—— J-Link 恢复后补跑 **H7 SPI 实机**：F405 **44/44**（发送通路已验证，自收需 PA7–PA6 短接）
+
+- 用户 22:18 重插 J-Link → `probe-rs list` 正常（`1366:0101:000000123456`）。首次带 `m7.spi_loopback` 强判的运行 **43/44**：`[diag] spi cr1=0xc35c br=3 clock_hz=5250000 sent=0 got=0x00… sr=0x0002` → **BIDIMODE/BIDIOE（单线双向输出）下 STM32F4 不装载 RDR**，不能当内部自环用（`cr1=0xC35C` 说明 BIDIMODE|BIDIOE 已置位但不产生接收）。
+- 改为全双工主机后：`sent=4`（发送通路 OK）、`got=0x00,0x00,0x00,0x00`（**MISO 悬空读 0** → PA7/PA6 未短接，不能判硬件错）。
+- 断言按"是否接线"拆分：`m7.spi_config`（无需接线：CR1 读回 `MSTR|SPE|SSM|SSI`+BR、`clock_hz == pclk2/16`、4 字节发送完成、BSY 归零、无 OVR/MODF/FRE）**始终编译**；`m7.spi_loopback`（收到==发出）只在 `Cargo.toml` feature **`spi-loopback-wired`** 下编译，由 `hw.sh --spi-loopback` 打开（需外部短接 PA7–PA6）。
+- **F405 实机（一次）**：`./scripts/hw.sh --chip f405 --selftest --speed 1000 --timeout 30` → **44/44**（`[diag] spi … wired=false ok=true`；日志 `docs/evidence/f405-release-selftest-44-spi-2026-12-20.log`）。
+- 推送：网络恢复，`865081e`（H7 源码）/`1bf5c5c`+`d41508f`（AUTOGEN/roadmap lint）已推上 `main`。
+- 文档：STATUS §5.1 H7 行（✅ 发送通路 / 自收 NOT VERIFIED）、release 44/44、§9/§11（下一阶段 H8 I2C；可选补测 PA7–PA6）；roadmap §8.5 勾 H7 + §8 行；hardware-validation §3.5；results.jsonl（旧 F405 记录标 superseded）；handover、CHANGELOG。**下一步 H8 I2C（I2C1 PB6/PB7 AF4 开漏+上拉，PCLK1 42 MHz 算 CCR/TRISE）→ H9 DMA → H10 IWDG → H11 复位原因。**
+
 ### 第三十八轮（最新，2026-12-20）—— **H7 SPI 代码完成**（实机待补：断电后 J-Link 未枚举）；脚本全角字符拼接修复
 
 - 用户「开始吧 刚才断电了」：先确认环境 —— `probe-rs list` → **`No debug probes were found`**（断电后 J-Link 不再枚举；`/dev/cu.usbmodem*` 也没有），因此**本轮无法烧录**，F405 实机证据留到 USB 恢复后补。

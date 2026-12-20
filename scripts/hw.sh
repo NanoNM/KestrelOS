@@ -16,6 +16,7 @@
 #   ./scripts/hw.sh --debug --app          # 用 debug 构建（默认 release；debug 自测在实机上会停住，见 KI-031）
 #   ./scripts/hw.sh --timeout 5 --app      # 抓 RTT 的秒数（selftest/realtime 默认等到结论/完成，最多 15 s）
 #   ./scripts/hw.sh --log f407-app.log     # 同时把 RTT 日志另存到文件
+#   ./scripts/hw.sh --spi-loopback         # 声明 SPI1 的 PA7-PA6 已外部短接 → 加 feature spi-loopback-wired（自收断言）
 #   ./scripts/hw.sh --verify               # 烧录后再跑一次 probe-rs verify
 #   ./scripts/hw.sh --build-only           # 只编译，不烧录
 #   ./scripts/hw.sh --no-build             # 跳过编译，直接烧录已有固件
@@ -45,6 +46,7 @@ TIMEOUT_SET=0
 LOG_FILE=""
 SPEED=""
 UNDER_RESET=0
+SPI_LOOPBACK=0
 
 usage() { awk 'NR>=2 { if ($0 !~ /^#/) exit; print }' "$0"; }
 
@@ -73,6 +75,7 @@ while [[ $# -gt 0 ]]; do
         --no-build) DO_BUILD=0 ;;
         --build-only) DO_BUILD=1; MODE_BUILD_ONLY=1 ;;
         --verify)   VERIFY=1 ;;
+        --spi-loopback) SPI_LOOPBACK=1 ;;
         --timeout)  TIMEOUT="${2:?--timeout 需要一个秒数}"; TIMEOUT_SET=1; shift ;;
         --log)      LOG_FILE="${2:?--log 需要一个文件路径}"; shift ;;
         --speed)    SPEED="${2:?--speed 需要 kHz}"; shift ;;
@@ -97,6 +100,7 @@ else
 fi
 
 FEATURES="$PLATFORM_FEATURE"
+if [[ "$SPI_LOOPBACK" -eq 1 ]]; then FEATURES="$FEATURES,spi-loopback-wired"; fi
 case "$MODE" in
     app)      FEATURES="$FEATURES,app" ;;
     selftest) FEATURES="$FEATURES,selftest" ;;
