@@ -1,6 +1,10 @@
-{"platform":"f407","build":"release","mode":"selftest","result":"40/40","commit":"3ceb818","date":"2026-12-20","log":"docs/evidence/f407-release-selftest-40-2026-12-20.log","note":"人工补录（自 evidence 日志）"}
-{"platform":"f407","build":"debug","mode":"selftest","result":"40/40","commit":"3ceb818","date":"2026-12-20","log":"docs/evidence/f407-debug-selftest-40-2026-12-20.log","note":"人工补录（自 evidence 日志）"}
-{"platform":"f407","build":"release","mode":"neg:usage-fault","result":"FAIL-FAST ok (usage-fault)","commit":"3ceb818","date":"2026-12-20","log":"docs/evidence/f407-neg-usage-fault-2026-12-20.log","note":"人工补录（自 evidence 日志）"}
-{"platform":"f407","build":"release","mode":"app","result":"ran","commit":"3ceb818","date":"2026-12-20","log":"docs/evidence/f407-app-2026-12-20.log","note":"人工补录（自 evidence 日志）"}
-{"platform":"h743","build":"release","mode":"selftest","result":"37/37","commit":"pending","date":"2026-12-20","log":"docs/evidence/h743-release-selftest-2026-12-20.log","note":"当时断言数；commit 待核（见硬件验证记录）"}
-{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"40/40","commit":"e0c2e3a","date":"2026-12-20","log":"-","note":"run.sh"}
+{"platform": "f407", "build": "release", "mode": "selftest", "result": "40/40", "commit": "3ceb818", "date": "2026-12-20", "log": "docs/evidence/f407-release-selftest-40-2026-12-20.log", "note": "人工补录（自 evidence 日志）"}
+{"platform": "f407", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "3ceb818", "date": "2026-12-20", "log": "docs/evidence/f407-debug-selftest-40-2026-12-20.log", "note": "人工补录（自 evidence 日志）"}
+{"platform": "f407", "build": "release", "mode": "neg:usage-fault", "result": "FAIL-FAST ok (usage-fault)", "commit": "3ceb818", "date": "2026-12-20", "log": "docs/evidence/f407-neg-usage-fault-2026-12-20.log", "note": "人工补录（自 evidence 日志）"}
+{"platform": "f407", "build": "release", "mode": "app", "result": "ran", "commit": "3ceb818", "date": "2026-12-20", "log": "docs/evidence/f407-app-2026-12-20.log", "note": "人工补录（自 evidence 日志）"}
+{"platform": "h743", "build": "release", "mode": "selftest", "result": "superseded (was 37/37)", "commit": "pending", "date": "2026-12-20", "log": "docs/evidence/h743-release-selftest-2026-12-20.log", "note": "历史记录（当时断言数 37/37），已被 2026-12-20 17:08 的 40/40 实测取代"}
+{"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "e0c2e3a", "date": "2026-12-20", "log": "-", "note": "run.sh"}
+{"platform": "h743", "build": "release", "mode": "selftest", "result": "40/40", "commit": "cc26aef", "date": "2026-12-20", "log": "docs/evidence/h743-release-selftest-40-2026-12-20.log", "note": "hw.sh"}
+{"platform": "h743", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "cc26aef", "date": "2026-12-20", "log": "docs/evidence/h743-debug-selftest-40-2026-12-20.log", "note": "hw.sh"}
+{"platform": "h743", "build": "release", "mode": "neg", "result": "FAIL-FAST ok (usage-fault)", "commit": "cc26aef", "date": "2026-12-20", "log": "docs/evidence/h743-neg-usage-fault-2026-12-20.log", "note": "hw.sh"}
+{"platform": "h743", "build": "release", "mode": "realtime", "result": "completed", "commit": "cc26aef", "date": "2026-12-20", "log": "docs/evidence/h743-realtime-2026-12-20.log", "note": "hw.sh"}

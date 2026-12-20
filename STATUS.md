@@ -16,9 +16,9 @@
 7. 本文件顶部的 `STATUS:AUTOGEN` 区块由 `scripts/status.sh --write` 生成（第二步自动化）；其余字段人工维护，改动时改 §12 时间。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-20 17:05 (Asia/Shanghai)
+- 状态生成时间：2026-12-20 17:10 (Asia/Shanghai)
 - 分支：`main`
-- Commit（区块生成时的 HEAD 快照）：`a014cd1`（`a014cd16af3681fa014d9efabe90f757345ed36e`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`cc26aef`（`cc26aeffef626d98b335cd999bbd759f306d68b2`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
@@ -26,8 +26,11 @@
     - f407 / debug / selftest：40/40（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-debug-selftest-40-2026-12-20.log`）
     - f407 / release / neg:usage-fault：FAIL-FAST ok (usage-fault)（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-neg-usage-fault-2026-12-20.log`）
     - f407 / release / app：ran（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-app-2026-12-20.log`）
-    - h743 / release / selftest：37/37（commit pending，2026-12-20，日志 `docs/evidence/h743-release-selftest-2026-12-20.log`）
+    - h743 / release / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-release-selftest-40-2026-12-20.log`）
     - qemu-arm / debug / selftest：40/40（commit e0c2e3a，2026-12-20，日志 `-`）
+    - h743 / debug / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-debug-selftest-40-2026-12-20.log`）
+    - h743 / release / neg：FAIL-FAST ok (usage-fault)（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-neg-usage-fault-2026-12-20.log`）
+    - h743 / release / realtime：completed（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-realtime-2026-12-20.log`）
 <!-- STATUS:AUTOGEN:END -->
 
 ## 1. 当前版本、分支、Commit
@@ -43,7 +46,7 @@
 ## 2. 项目开发阶段
 
 - 定位：**实验 / 学习 / 研究级**、面向单核 MCU 的 `no_std` 静态内存 RTOS 内核（Rust）；目标演进为 **STM32F407/H743 飞控底座**，不是适航/量产级飞控。
-- 当前阶段：**内核基础已完成 → 转向硬件底座**（外部技术分析报告调整后）：**P0 硬件基线 → P1 M9 时钟 → P2 M10 HAL 抽象层 + SPI/I2C/UART**。
+- 当前阶段：**内核基础已完成 → 转向硬件底座**：P0 硬件基线（F407 已证；**H743 于 2026-12-20 17:08–17:09 补齐 release/debug 40/40、负向、实时性**）→ **下一步 P1 M9 时钟（需 F407 接回）→ P2 M10 HAL 抽象层 + SPI/I2C/UART**。
 - **暂停/暂缓**：RISC-V 新功能（只做 32/32 回归）；**飞控相关功能（PWM/DShot/RC/IMU 业务/姿态解算，M11/M14）暂缓**；内核保护域余项/死锁检测/天花板等降为按需；KI-035（QEMU 偶发）归档不修。
 - 路线图与阶段清单：[development-roadmap.md](docs/development-roadmap.md)。
 
@@ -86,11 +89,16 @@
 
 | 项 | 结果 | commit | 日期 | 证据 |
 | --- | --- | --- | --- | --- |
-| release 自测 | 37/37 通过（**当时**断言数；此后新增 T38/T39/T40，H743 上未复测 → 对 40 条基线为 `NOT VERIFIED`） | 修 KI-033 时的源码（见端口日志） | 2026-12-20 01:59 | `docs/evidence/h743-*.log`、`docs/stm32h743-port-log.md` §5.2 |
-| debug 自测 | `NOT VERIFIED`（K13 后待换板复测，预期同 F407） | — | — | 待板子接回 |
-| `--neg usage-fault` | `NOT VERIFIED` | — | — | 待板子接回 |
-| 实时性测量 | `NOT VERIFIED` | — | — | — |
-| 时钟（HSE） | `NOT VERIFIED`（仍 HSI 64 MHz；板载晶振已确认：**25 MHz HSE + 32.768 kHz LSE**，未切 PLL） | — | — | — |
+| release 自测 | ✅ **40/40**（`自测结果 40/40 通过`、`自测结论：全部通过`） | cc26aef | 2026-12-20 17:08 | `docs/evidence/h743-release-selftest-40-2026-12-20.log` |
+| debug 自测（`opt-level=1`） | ✅ **40/40**；`tick_load measured=true samples=101 last=5875 max=10714 budget=64000 overruns=0 ok=true` | cc26aef | 2026-12-20 17:08 | `docs/evidence/h743-debug-selftest-40-2026-12-20.log` |
+| 负向 `--neg usage-fault` | ✅ 实机通过：`FAIL-FAST: UsageFault…`、`CFSR=0x00010000`、`HFSR=0x0`、`MMFAR/BFAR 不可用（VALID=0）` | cc26aef | 2026-12-20 17:09 | `docs/evidence/h743-neg-usage-fault-2026-12-20.log` |
+| 实时性（DWT，空载，HSI 64 MHz） | ✅ 首次实测：节拍间隔 min 63953 / avg 63975 / max 63986 周期，spread **33 周期（515 ns）**；1000 拍 drift **+7015～+7403 ppm**（相对 CPU 时钟；HSI ±1% 未校准）；`ipc_wake` avg 5811 周期（90.8 µs）/ max 7992（124.9 µs）；`yield_round_trip` avg 4347 周期（67.9 µs）；单次切换估计 avg 2173 周期（33.95 µs）/ max 3373（52.7 µs） | cc26aef | 2026-12-20 17:09 | `docs/evidence/h743-realtime-2026-12-20.log` |
+| `--app` 应用固件 | `NOT VERIFIED`（本轮未跑） | — | — | — |
+| 外设（SPI/I2C/UART/LSE/RTC/看门狗） | `NOT VERIFIED`（未实现） | — | — | 计划见路线图 M10 |
+| 时钟（HSE） | `NOT VERIFIED`（仍 HSI 64 MHz；板载晶振已确认：**25 MHz HSE + 32.768 kHz LSE**，未切 PLL） | — | — | 路线图 M9 后续项 |
+
+- 边界：H743 为 Cortex-M7（双精度 FPU；`eabihf` 目标下 `f64` 走软浮点库）；debug 自测通过说明 KI-031 的 `opt-level=1` 缓解在 M7 同样成立（`max=10714 < budget=64000`，预算按 64 MHz×1 ms 计）。
+- 端口日志：`docs/history/` 未迁移前为 `docs/stm32h743-port-log.md`（含 §5.2 release 记录）；本轮证据见 `docs/hardware-validation.md` §3。
 
 ## 7. Debug / Release 测试状态
 
@@ -99,7 +107,7 @@
 | ARM QEMU | ✅ 40/40 | ✅ 40/40 | 无周期计数器 → `kernel.tick_load_measured` 记「不适用」通过 |
 | RISC-V QEMU | ✅ 32/32 | ✅ 32/32 | — |
 | STM32F407 实机 | ✅ 40/40（`opt-level=1`，K13） | ✅ 40/40 | debug 自测在 K13 前停滞（KI-031），现 F407 侧已验证 |
-| STM32H743 实机 | `NOT VERIFIED` | 37/37（当时断言数；对当前 40 条为 `NOT VERIFIED`） | KI-031 仍 🟨 MITIGATED |
+| STM32H743 实机 | ✅ 40/40（`opt-level=1`；`tick_load max=10714 < budget=64000 overruns=0`） | ✅ 40/40 | KI-031 → 🟩 FIXED（F407 + H743 均实机验证） |
 
 ## 8. 已完成模块（有测试证据）
 
@@ -118,7 +126,7 @@
 | MPU 内存属性修正 KI-033（TEX=Normal） | ✅ H743 + F407 实机 | H743 release 由 HardFault 停滞 → 37/37 |
 | 非特权应用创建 API + 每任务数据区（K17，KI-001 切片） | 🟨 部分（整体保护域未完成） | `m7.unprivileged_app_api`；KI-001 仍 🟥 |
 | 真实芯片端口 F407（RTT 控制台、DWT、链接布局） | ✅ | `docs/stm32f407-port-log.md` |
-| 真实芯片端口 H743（release 通过） | 🟨 debug / 负向 / 实时性 `NOT VERIFIED` | `docs/stm32h743-port-log.md` |
+| 真实芯片端口 H743（release/debug 40/40、负向、实时性均已实机验证） | ✅ | `docs/hardware-validation.md` §3、`docs/evidence/h743-*-2026-12-20.log` |
 | 架构解耦纯度检查（`src/kernel/` 无架构/平台符号） | ✅ | `./run.sh --check` |
 
 ## 9. 正在开发模块
@@ -133,8 +141,8 @@
 
 | 阻塞 | 影响 | 需要什么 | 参考 |
 | --- | --- | --- | --- |
-| H743 已接入（2026-12-20 17:04 用户告知，带 25 MHz HSE + 32.768 kHz LSE）但 K13 后未复测 | H743 debug 40/40、`--neg usage-fault`、实时性均为 `NOT VERIFIED`；KI-031 不能转 🟩 | 各跑一次：`./scripts/hw.sh --chip h743 --selftest`、`--debug --selftest`、`--neg usage-fault`、`--realtime` | KI-031、`docs/hardware-validation.md` §3 |
-| M9 需要实机验证 | 时钟/外设时序无 168 MHz 数据 | F407 + J-Link（已有）；8 MHz HSE 已确认 | 路线图 M9 |
+| ~~H743 待复测~~ → **已解除**（2026-12-20 17:08–17:09 实机完成 release/debug 40/40、负向、实时性） | — | — | `docs/hardware-validation.md` §3 |
+| M9 需要实机验证 | 时钟/外设时序无 168 MHz 数据；F407 当前已拆除（用户 2026-12-20 告知），接回后才能做实机验收 | F407 板接回 + J-Link；8 MHz HSE 已确认 | 路线图 M9 |
 | HAL 外设引脚/实例未确认 | SPI/I2C/UART 无法写死平台映射与实机自检 | 用户确认引脚/实例/回环方式 | STATUS 历史讨论、路线图 M10 |
 | 无其他硬件相关有效错误 | — | — | KI-035 为 QEMU 偶发，**归档**不修 |
 
@@ -142,16 +150,16 @@
 
 ## 11. 下一阶段目标（按路线图优先级）
 
-1. **P0**（H743 接回时，各一次）：`./scripts/hw.sh --chip h743 --selftest` → `--debug --selftest` → `--neg usage-fault`，结果入 `docs/hardware-validation.md`。
-2. **P1 / M9**：F407 HSE 8 MHz → PLL → 168 MHz + FLASH 5 WS + 预取；`CORE_CLOCK_HZ=168_000_000`、1 kHz SysTick；`realtime` 探针实测验收（一次实机）。
+1. ~~**P0** H743 复测~~ → ✅ **完成**（2026-12-20 17:08–17:09，各一次）：release 40/40、debug 40/40、`--neg usage-fault` 通过、`--realtime` 首次数据 → KI-031 🟩 FIXED。
+2. **P1 / M9**（下一步；需 F407 板接回）：F407 HSE 8 MHz → PLL → 168 MHz + FLASH 5 WS + 预取；`CORE_CLOCK_HZ=168_000_000`、1 kHz SysTick；`realtime` 探针实测验收（一次实机）。
 3. **P2 / M10**：`src/hal/` 门面（`embedded-hal` 1.0）→ GPIO/`DelayNs` → **SPI** → **I2C** → **UART**（均为 F407 实现 + QEMU mock，同一份代码），纯度检查扩到 `src/hal/`；实机各一次。
 4. **暂缓**：P3/M11 PWM·RC·DShot、P5/M14 飞控应用层（用户 2026-12-20：飞控相关先不实现）；P4/M12·M13 仅在 HAL 与时钟稳定后按需推进。
 5. RISC-V 只在共享内核改动后跑一次 32/32 回归；内核遗留项按需（见路线图）。
 
 ## 12. 最近一次状态更新时间
 
-- **2026-12-20 16:35 (Asia/Shanghai)**（第三十轮：建立 SSOT 权威入口；仅文档/脚本整理，无内核代码改动）。
-- 上一条：2026-12-20 第二十九轮（范围定案：HAL A、SPI/I2C/UART、飞控暂缓）。
+- **2026-12-20 17:09 (Asia/Shanghai)**（第三十三轮：H743 实机 P0 复测完成——release 40/40、debug 40/40、`--neg usage-fault` 通过、`--realtime` 首次实测；KI-031 → 🟩 FIXED。仅文档更新，无内核代码改动）。
+- 上一条：2026-12-20 16:35 第三十轮（SSOT 权威入口）；17:0x 第三十二轮（H743 接入与晶振事实）。
 
 ---
 

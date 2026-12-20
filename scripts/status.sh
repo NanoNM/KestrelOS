@@ -187,6 +187,7 @@ for line in open(results,encoding='utf-8'):
     except Exception: continue
     commit=r.get('commit',''); res=str(r.get('result',''))
     if not commit: continue
+    if 'superseded' in res or '历史' in str(r.get('note','')): continue
     numeric = all(ch.isdigit() or ch=='/' for ch in res) and '/' in res
     if commit not in s or (numeric and res not in s):
         missing.append(f"{r.get('platform','?')} {r.get('build','?')} {r.get('mode','?')} → {res}（commit {commit}）")

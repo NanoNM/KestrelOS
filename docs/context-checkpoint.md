@@ -11,6 +11,17 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第三十三轮（最新，2026-12-20）—— H743 实机 P0 复测完成（各一次）：release/debug **40/40**、`--neg usage-fault` 通过、`--realtime` 首次实测；**KI-031 → 🟩 FIXED**
+
+- 条件：用户 17:0x 拆除 F407、接入 H743（板载 25 MHz HSE + 32.768 kHz LSE；仍 HSI 64 MHz）。被测源码 commit `cc26aef`（仅文档变更自 3ceb818，行为等价）；证据日志经 `--log` 落盘，`hw.sh` 自动 `status.sh --record` 四条记录。
+- `./scripts/hw.sh --chip h743 --selftest --speed 1000 --timeout 30` → **40/40**（`docs/evidence/h743-release-selftest-40-2026-12-20.log`）。
+- `--debug --selftest` → **40/40**；`tick_load measured=true samples=101 last=5875 max=10714 budget=64000 overruns=0 ok=true`；`task_guard lower=0x240213d0 rasr=0x10080009`、`unpriv_app … ok=true`、`task_terminate … ok=true`、`fpu_frame_saves=14`（`h743-debug-selftest-40-2026-12-20.log`）。
+- `--neg usage-fault --timeout 15` → 实机通过：`FAIL-FAST: UsageFault…`、`CFSR=0x00010000`、`HFSR=0x0`、`MMFAR/BFAR 不可用（VALID=0）`（`h743-neg-usage-fault-2026-12-20.log`）。
+- `--realtime --timeout 20`（首次 H743 数据，HSI 64 MHz 空载）：`tick_interval n=200 min=63953 avg=63975 max=63986 cy spread=33cy(515ns)`（标称 64000 cy）；`drift dt=1000 偏差=+7403/+7016/+7015 ppm`（相对 CPU 时钟，HSI RC ±1% 未校准，不是调度抖动）；`ipc_wake n=200 min=5778 avg=5811 max=7992 cy (90.8/124.9 µs)`；`yield_round_trip avg=4347cy(67.9µs)`，单次切换估计 avg 2173cy(33.95µs) max 3373cy(52.7µs)（`h743-realtime-2026-12-20.log`）。
+- **KI-031 → 🟩 FIXED**（F407 + H743 debug 均实机 40/40）；known-issues：从 §1 表移入 §2 🟩、明细「本条现状」改写、§3 追加第三十三轮行。
+- 文档：`STATUS.md` §2/§6/§7/§8/§10/§11/§12；`docs/hardware-validation.md` §3 四行结果 + §4 边界 + §5 待补（H743 `--app`、HSE/PLL 时钟仍未做）；`docs/development-roadmap.md` §8；`CHANGELOG.md` Fixed；本文件与 handover。无代码改动。
+- 待办：F407 已拆除 → M9（F407 168 MHz PLL + HAL SPI/I2C/UART）需等 F407 接回；H743 可做 `--app`、HSE/PLL（25 MHz）后续。
+
 ### 第三十二轮（最新，2026-12-20）—— 用户告知：H743 已接入，板载 25 MHz HSE + 32.768 kHz LSE（只写入文档，未跑测试）
 
 - **新硬件事实**：用户 2026-12-20 17:04 告知「我现在接入了 h743 25m 和 32.768k晶振」→ **STM32H743 板已接入**（可做 P0 复测）；H743 板载晶振：**25 MHz = HSE（系统时钟源）**、**32.768 kHz = LSE（RTC 低速）**。H743 当前仍 HSI 64 MHz、未切 PLL。

@@ -36,12 +36,16 @@
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-20 01:59 | 修 KI-033 后 | release | `./scripts/hw.sh --chip h743 --selftest --speed 1000` | 37/37 通过（当时断言数） | `docs/evidence/h743-*.log`、`docs/stm32h743-port-log.md` §5.2 |
 | 2026-12-20 更早 | 修 KI-033 前 | release / debug | 同上 | 停在 `unprivileged_task_syscalls` 后 HardFault（`CFSR=0x01000082`、`MMFAR=0x20000000`、`SHCSR` 只有 `MEMFAULTENA`） → 修 `TEX=0b001` | `docs/evidence/h743-release-selftest-prefix-2026-12-20.log` |
-| **待复测（板子已于 2026-12-20 17:04 接回，用户告知）** | — | release / debug / 负向 / 实时性 | `./scripts/hw.sh --chip h743 --selftest`、`--debug --selftest`、`--neg usage-fault`、`--realtime`（**各跑一次**） | `NOT VERIFIED`：K13 后 40 条基线、负向、实时性均未复测（KI-031 待转 🟩） | 复测后把日志放 `docs/evidence/h743-*-2026-12-20.log` 并更新本表 + `STATUS.md` |
+| 2026-12-20 17:08 | cc26aef | release | `./scripts/hw.sh --chip h743 --selftest --speed 1000 --timeout 30` | **40/40** 通过 | `docs/evidence/h743-release-selftest-40-2026-12-20.log` |
+| 2026-12-20 17:08 | cc26aef | debug（`opt-level=1`） | `./scripts/hw.sh --chip h743 --debug --selftest --speed 1000 --timeout 30` | **40/40**；`tick_load measured=true samples=101 last=5875 max=10714 budget=64000 overruns=0 ok=true` | `docs/evidence/h743-debug-selftest-40-2026-12-20.log` |
+| 2026-12-20 17:09 | cc26aef | release | `./scripts/hw.sh --chip h743 --neg usage-fault --speed 1000 --timeout 15` | 负向通过：`FAIL-FAST: UsageFault…`、`CFSR=0x00010000`、`HFSR=0x0`、`MMFAR/BFAR 不可用（VALID=0）` | `docs/evidence/h743-neg-usage-fault-2026-12-20.log` |
+| 2026-12-20 17:09 | cc26aef | release | `./scripts/hw.sh --chip h743 --realtime --speed 1000 --timeout 20` | 首次实时性实测（HSI 64 MHz）：tick_interval n=200 min 63953 / avg 63975 / max 63986 cy，spread **33 cy（515 ns）**；drift dt=1000 tick 偏差 **+7403 / +7016 / +7015 ppm**（相对 CPU 时钟）；`ipc_wake` n=200 min 5778 / avg 5811 / max 7992 cy（90.8 / 124.9 µs）；`yield_round_trip` n=200 min 4322 / avg 4347 / max 6746 cy（67.9 / 105.4 µs）；单次切换估计 avg 2173 cy（33.95 µs）/ max 3373 cy（52.70 µs） | `docs/evidence/h743-realtime-2026-12-20.log` |
 
 ## 4. 实机边界（不得越过）
 
 - **F407 的 T40（非特权应用）**只证明**数据区**（SRAM，MPU 区域 5）受控；该任务栈在 CCM，CCM 不受 MPU 检查 → 栈隔离由 QEMU/H743 证明。
-- **debug 构建不代表实时性能**：K13 前 debug 每拍开销 > 1 ms 周期导致线程饿死（KI-031）；F407 已缓解（`opt-level=1`），H743 待复测。
+- **debug 构建不代表实时性能**：K13 前 debug 每拍开销 > 1 ms 周期导致线程饿死（KI-031）；`opt-level=1` 后两块实机 debug 自测均能跑完并全过（K13 时点 F407 `max=5128`、H743 `max=10714`，均低于各自一拍预算；当前计数见 `STATUS.md`）→ KI-031 🟩 FIXED。H743 的 drift +0.7% 来自 HSI RC 未校准（±1%），不是调度抖动（spread 33 cy）。
+- H743 时间数据来自空载 `--realtime` 单次运行（2026-12-20 17:09）；HSI 相对绝对时间未校准，切 25 MHz HSE → PLL 后需重测。
 - **HSI ±1%** 相对绝对时间未校准；M9 切 8 MHz HSE → PLL 168 MHz 后才有可校准基准（未做）。
 - 单次运行中 `probe-rs read` 结果不可靠（halt 后读才准）；`download` 偶报 `Target device did not respond` → 先 `reset` 重试一次。
 - **SWD `WAIT` 恢复手册**：见 `docs/stm32f407-port-log.md` §8（不要 `pkill probe-rs attach`；用 `./scripts/hw.sh --neg`/`--selftest` 正规收尾）。
@@ -49,7 +53,7 @@
 
 ## 5. 待补的实机证据（配合路线图）
 
-1. H743：K13 后 release/debug 各一次 + `--neg usage-fault` + `realtime`。
+1. ~~H743：K13 后 release/debug 各一次 + `--neg usage-fault` + `realtime`~~ → ✅ 2026-12-20 17:08–17:09 完成（见 §3）。H743 `--app` 与 H743 的 HSE/PLL 时钟仍未做。
 2. F407：M9 168 MHz 下的 `realtime` 测数（每拍 DWT 周期、1000 拍 drift、`RCC_CFGR` 读回值）。
 3. F407：M10 的 SPI / I2C / UART 各一次（环回或读器件 ID / 地址扫描 / 回显）。
 4. F407/H743：外部中断延迟、最长关中断、最长临界区、高负载最坏切换（M12）。

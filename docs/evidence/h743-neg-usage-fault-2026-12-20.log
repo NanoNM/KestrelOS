@@ -1,0 +1,12 @@
+负向测试：违反契约必须快速失败（release 同样生效）
+17:09:08.932:   用例         : usage-fault
+17:09:08.932:   预期：下面打印快速失败原因后立即停机；若违约未被检测到则打印 !!! 标记并以非零码退出
+17:09:08.932:   [neg] usage-fault trigger=udf#0
+17:09:08.932: FAIL-FAST: UsageFault：用法故障（未定义指令 / 非对齐访问 / 除零陷阱 / 非法状态等），内核已捕获并停机
+17:09:08.932:   CFSR          : 0x00010000
+17:09:08.932:   HFSR          : 0x00000000
+17:09:08.932:   DFSR          : 0x00000000
+17:09:08.932:   MMFAR         : 不可用（CFSR.MMARVALID=0）
+17:09:08.932:   BFAR          : 不可用（CFSR.BFARVALID=0）
+Received SIGTERM, exiting
+Exited by user request

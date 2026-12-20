@@ -29,7 +29,7 @@
 - **KI-033**：MPU 区域内存属性改为 Normal 不可缓存（`TEX=0b001`），修复 Cortex-M7 上 `core::fmt` 非对齐读触发 UsageFault → HardFault 停滞（H743 release 自测 37/37）。
 - **KI-034**：无 Usage/Bus/HardFault 诊断处理器（静默死循环）→ 已修（QEMU + F407 实机）。
 - **KI-032**：无法终止其它任务/等待位残留 → `task_terminate` + 等待位清理 + 锁代释放（QEMU + F407 实机）。
-- **KI-031**：debug 实机自测停滞 → 🟨 MITIGATED（F407 已验证；H743 待复测）。
+- **KI-031**：debug 实机自测停滞 → 🟩 FIXED（`[profile.dev] opt-level=1` + `tickstat` 断言；F407 `max=5128 < 16000`、H743 `max=10714 < 64000`，两块板 debug 自测均 40/40 实机通过，2026-12-20）。
 - **KI-029**、**KI-027** 等自测判据竞态/过严判据修正（见 `docs/known-issues.md` §3）。
 - F407 自测固件 `.bss` 溢出 5392 B → `UAPP_STACK` 移入 CCM（`.ccmram` 16 KiB）。
 - `fault.rs` 仅在 `CFSR.MMARVALID/BFARVALID` 置位时打印 MMFAR/BFAR（未置位时实机读回未定义值）。
