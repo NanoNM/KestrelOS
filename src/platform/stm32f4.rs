@@ -33,14 +33,17 @@
 //! | 节拍 | 200 Hz（QEMU 1 kHz 会合并） | 1000 Hz | **1000 Hz**（reload = 15999） |
 //! | 宿主参考时钟 | `SYS_ELAPSED` 半主机 | 无 → M2 跳过数值对比 | 无 → M2 跳过数值对比 |
 
+pub mod clock;
+
 use cortex_m::peripheral::Peripherals;
 
 use crate::arch::armv7m;
 use crate::kernel::time;
 use crate::text;
 
-/// 复位后的 SYSCLK 频率：HSI = 16 MHz（STM32F4 内部 RC 振荡器，复位默认时钟源）。
-pub const CORE_CLOCK_HZ: u32 = 16_000_000;
+/// 标称运行频率：HSE 8 MHz → PLL → **168 MHz**（H1；[`clock::init`] 成功后实际即此值）。
+/// 复位默认是 HSI 16 MHz；运行期实际值请用 [`core_clock_hz`] / [`clock::sysclk_hz`]（H2 回退时为 16 MHz）。
+pub const CORE_CLOCK_HZ: u32 = clock::SYSCLK_PLL_HZ;
 
 /// 代码所在 Flash 的基址（自测给非特权任务开"只读可执行"MPU 区域用）。
 pub const FLASH_MPU_BASE: usize = 0x0800_0000;
@@ -62,7 +65,14 @@ pub fn cycles() -> Option<u32> {
     Some(crate::arch::armv7m::cpu::cycles())
 }
 
+/// 当前实际 SYSCLK（Hz）：正常运行 168 MHz；H2 回退到 HSI 时 16 MHz。
+#[inline]
+pub fn core_clock_hz() -> u32 {
+    clock::sysclk_hz()
+}
+
 /// SysTick 重装值（`CORE_CLOCK_HZ / TARGET_TICK_HZ - 1`），编译期校验范围。
+/// 实际初始化时用运行期频率算（见 [`init`]），这个常量版本留作标称值参考。
 pub const fn reload_value() -> u32 {
     assert!(CORE_CLOCK_HZ >= TARGET_TICK_HZ, "{}", text::ASSERT_CLOCK_TOO_LOW);
     let reload = CORE_CLOCK_HZ / TARGET_TICK_HZ - 1;
@@ -133,6 +143,11 @@ pub fn init() {
         armv7m::cpu::irq_restore,
     );
 
+    // H1/H2：时钟树 HSE 8 MHz → PLL → 168 MHz（AHB 168 / APB1 42 / APB2 84）。任何一步
+    // 超时都回退 HSI 16 MHz（系统仍可运行，节拍按实际频率重装）。此时尚未开中断。
+    let _ = clock::init();
+    let sysclk_hz = clock::sysclk_hz();
+
     time::set_ticks_per_second(TARGET_TICK_HZ);
 
     // Cortex-M4 的 MPU 区域数由代码运行时从 MPU_TYPE 读取（F407 = 8）。打开后对特权
@@ -143,17 +158,19 @@ pub fn init() {
 
     armv7m::init_interrupt_priorities(&mut cp.SCB);
 
-    // 启动 DWT 周期计数器（纯测量设施：不参与调度，关掉也不影响运行）。
+    // 启动 DWT 周期计数器（纯测量设施：不参与调度；H3 用它做频率校准）。
     armv7m::cpu::enable_cycle_counter();
 
-    armv7m::init_tick_timer(&mut cp.SYST, reload_value());
+    // SysTick 重装值按**实际** SYSCLK 计算（168 MHz → 167999；回退 HSI → 15999）。
+    let reload = (sysclk_hz / TARGET_TICK_HZ).saturating_sub(1);
+    armv7m::init_tick_timer(&mut cp.SYST, reload);
 }
 
 /// 平台/架构显示名（启动横幅用）。
 #[cfg(feature = "platform-stm32f405")]
-pub const ARCH_DESCRIPTION: &str = "ARM Cortex-M4F / STM32F405 (J-Link SWD, HSI 16 MHz)";
+pub const ARCH_DESCRIPTION: &str = "ARM Cortex-M4F / STM32F405 (J-Link SWD, HSE 8 MHz -> PLL 168 MHz)";
 #[cfg(not(feature = "platform-stm32f405"))]
-pub const ARCH_DESCRIPTION: &str = "ARM Cortex-M4F / STM32F407 (J-Link SWD, HSI 16 MHz)";
+pub const ARCH_DESCRIPTION: &str = "ARM Cortex-M4F / STM32F407 (J-Link SWD, HSE 8 MHz -> PLL 168 MHz)";
 
 /// 真实硬件没有宿主参考时钟（也没有半主机 `SYS_ELAPSED`）→ M2 计时数值对比显式跳过。
 pub fn host_nanoseconds() -> Option<u64> {

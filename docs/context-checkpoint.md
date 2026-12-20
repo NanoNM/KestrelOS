@@ -11,6 +11,15 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第三十五轮（最新，2026-12-20）—— 阶段 1 **H1/H2/H3 完成并实机验证**：F405 时钟树 HSE 8 MHz → PLL 168 MHz + 超时回退 + DWT 校准；release **41/41**
+
+- 用户确认 **HSE = 8 MHz**。新 `src/platform/stm32f4/clock.rs`：`init_with_timeout(timeout)` 有界等待 `HSERDY`/`PLLRDY`/`SWS`；PLL：M=8、N=336、P=2、Q=7（PLLSRC=HSE）→ 168 MHz；AHB /1、APB1 /4=42 MHz、APB2 /2=84 MHz；`FLASH_ACR`=5 WS + 预取/ICEN/DCEN（先加 WS 再升频）；失败调 `enter_hsi_fallback()`（SW=HSI→关 PLL/HSE→FLASH 0WS→`HsiFallback` 16 MHz + 错误码）并返回 `ClockError::{HseTimeout,PllTimeout,SwitchTimeout}`。`info()` 从 `RCC_CFGR` 读回分频算总线频率；`registers()` 诊断读回；`selftest_fallback_probe()` 以 0 超时注入回退分支；`reset_flags()` 预留 H11。
+- 平台接入：`stm32f4.rs::init()` 先 `clock::init()`，`CORE_CLOCK_HZ` = 168 MHz（标称），新增 `core_clock_hz()`（运行期真实值，回退时 16 MHz）；SysTick reload 按实际 SYSCLK 计算（168000000/1000-1 = 167999）；`platform::core_clock_hz()` 代理到各平台（QEMU/H743 返回常量）；`realtime.rs` 改用它；`ARCH_DESCRIPTION` 改为 "HSE 8 MHz -> PLL 168 MHz"。
+- 新断言 `m7.clock_tree_hse_pll`（仅 F405/F407 平台；QEMU ARM 计数不变仍 40/40、RISC-V 32/32）。判据：`source==HsePll && sysclk==168M`、`RCC_CR.HSERDY/PLLRDY`、`SWS=PLL`、`FLASH_ACR.LATENCY=5`、总线 168/42/84、`fallback_ok`、`restored`、DWT 跨 4 拍边界实测均值 ±2%。
+- **F405 实机（每项一次）**：`./scripts/hw.sh --chip f405 --selftest --speed 1000 --timeout 30` → **41/41**（`[diag] clock src=HsePll sysclk=168000000 h=168000000 p1=42000000 p2=84000000 hserdy=true pllrdy=true sws_pll=true latency=5 cr=0x03037f83 pllcfgr=0x07405408 cfgr=0x0000940a acr=0x00000705 fallback_ok=true restored=true calib_total=672006 calib_avg=168001 nominal=168000 dev_permille=0 ok=true`；`tick_load max=4460 budget=168000 overruns=0`；日志 `docs/evidence/f405-release-selftest-41-clock-2026-12-20.log`）。首版校准错误（从任意相位只量 1 拍 → 150435 vs 168000 少 10.4%）→ 改为跨 4 个节拍边界取样平均。`--realtime --speed 1000 --timeout 20` → tick avg 167973 cy（-27）、spread 37 cy（220 ns）、drift +1015/+2945/+1015 ppm（HSE 晶振容差）、ipc_wake 13.5 µs、yield 往返 11.2 µs、单次切换估计 5.6 µs（`f405-realtime-168mhz-2026-12-20.log`）。
+- 回归：QEMU ARM 40/40（内核纯度 OK）、RISC-V **32/32**（修复插入断言时 cfg 归属导致的 RISC-V 编译错：`check_tick_load` 仍在 `arch-armv7m` 下，`check_clock_tree` 在 `all(arch-armv7m, f405|f407)` 下）、F407/H743 release 构建通过。
+- 文档：STATUS §5.1（H1/H2/H3 ✅ 行 + 41/41 + realtime）、§11 下一阶段改 H4/H5…；roadmap §8.5 勾 H1–H3 + §8 行；hardware-validation §3.5 行；results.jsonl 自动记录（旧 F405 40/40 标 superseded）；本文件、handover。**下一步 H4（GPIO AF 复用）→ H5（NVIC）→ H6–H11。**
+
 ### 第三十四轮（最新，2026-12-20）—— 阶段 1 起步：新增 `platform-stm32f405`（共享 `stm32f4` 平台）+ F405 实机基线 **40/40**
 
 - 用户 18:26 告知当前板为 **STM32F405**（F407 已拆除）；SWD 实测 CPUID `0x410FC241`、IDCODE `0x10076413`(DEV_ID 0x413)、RCC_CR `0x1F2E`（HSI 16 MHz，HSE 未开）。型号丝印与 HSE 频率用户未答，按 F405xG（1 MB Flash）与 `STM32F405RG` 处理（probe-rs chip 名）。

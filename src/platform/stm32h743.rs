@@ -34,6 +34,12 @@ use crate::text;
 /// 复位后的 SYSCLK 频率：HSI = 64 MHz（STM32H743 内部 RC 振荡器，固定频率）。
 pub const CORE_CLOCK_HZ: u32 = 64_000_000;
 
+/// 当前实际核心时钟（Hz）：本平台没有运行时时钟切换 → 等于 [`CORE_CLOCK_HZ`]。
+#[inline]
+pub fn core_clock_hz() -> u32 {
+    CORE_CLOCK_HZ
+}
+
 /// 代码所在 Flash 的基址（自测给非特权任务开"只读可执行"MPU 区域用）。
 pub const FLASH_MPU_BASE: usize = 0x0800_0000;
 /// 覆盖代码区的 MPU 区域大小（4 MiB，按 2 的幂对齐；实际 Flash 1024 KiB）。

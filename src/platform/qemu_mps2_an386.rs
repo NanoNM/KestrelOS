@@ -64,6 +64,12 @@ use crate::text;
 /// 崩溃，而是所有时间相关的量按比例偏大或偏小 —— 那种要靠测量才能发现的错误。
 pub const CORE_CLOCK_HZ: u32 = 25_000_000;
 
+/// 当前实际核心时钟（Hz）：本平台没有运行时时钟切换 → 等于 [`CORE_CLOCK_HZ`]。
+#[inline]
+pub fn core_clock_hz() -> u32 {
+    CORE_CLOCK_HZ
+}
+
 /// 目标系统节拍频率，单位 Hz（即 1 ms 一个 tick）。
 ///
 /// # 这是设计目标，不是硬件事实

@@ -51,10 +51,11 @@
 | RCC_CR (`0x40023800`) | `0x00001F2E` → HSION=1、HSIRDY=1、HSICAL=0x00、HSITRIM=0x1F、**HSEON=0** → 复位后仍运行在 **HSI 16 MHz**，未切 PLL、未开 HSE | SWD 读取 |
 | Flash size / UID 寄存器 | `0x1FFF7A20/22` 读回 0（运行中读取不可靠；`0x1FFF7A14..1C` 有非零 UID）→ 型号与容量待用户看芯片丝印确认 | SWD 读取 |
 | 芯片型号（待确认） | 用户称 F405；需芯片丝印，例：`STM32F405RGT6`（1 MB Flash / 192 KB RAM：128 KB SRAM + 64 KB CCM） | — |
-| 板载晶振（待确认） | HSE 频率（典型 8 MHz；F405 HSE 范围 4–26 MHz）、是否有 32.768 kHz LSE | — |
+| 板载晶振 | **HSE = 8 MHz**（用户 2026-12-20 确认，已启用：PLLM=8/N=336/P=2/Q=7 → 168 MHz）；LSE 未确认/未使用 | 用户确认 + `f405-release-selftest-41-clock-2026-12-20.log` |
 | 平台支持 | ✅ `platform-stm32f405`（2026-12-20 新增）：与 F407 共享 `src/platform/stm32f4.rs`（F407/F405 模块为薄包装），差异仅 memory.x（FLASH **1024K** / RAM 128K / CCMRAM 64K）与 `FLASH_MPU_BYTES=1 MiB`；`scripts/hw.sh --chip f405`（probe-rs 芯片名 `STM32F405RG`） | 代码 + `docs/evidence/f405-release-selftest-40-2026-12-20.log` |
-| 实机测试（release，HSI 16 MHz 复位默认时钟，未切 PLL） | ✅ **40/40**（首次烧录本仓库固件；`自测结果 40/40 通过`、`自测结论：全部通过`） | `docs/evidence/f405-release-selftest-40-2026-12-20.log`（2026-12-20 18:47，commit adb1cda + 本提交源码） |
-| debug / 负向 / 实时性 / `--app` | `NOT VERIFIED`（F405 上未跑） | — |
+| 2026-12-20 19:00 | a499db9（+时钟源码） | release | `./scripts/hw.sh --chip f405 --selftest --speed 1000 --timeout 30` | **41/41** 通过（H1/H2/H3）：`clock src=HsePll sysclk=168000000 h=168000000 p1=42000000 p2=84000000 hserdy=true pllrdy=true sws_pll=true latency=5 cr=0x03037f83 pllcfgr=0x07405408 cfgr=0x0000940a acr=0x00000705 fallback_ok=true restored=true calib_avg=168001 nominal=168000 dev_permille=0 ok=true`；`tick_load max=4460 budget=168000 overruns=0` | `docs/evidence/f405-release-selftest-41-clock-2026-12-20.log` |
+| 2026-12-20 19:01 | a499db9 | release | `./scripts/hw.sh --chip f405 --realtime --speed 1000 --timeout 20` | 168 MHz 实测：tick_interval n=200 min 167938 / avg 167973 / max 167975 cy，spread 37 cy（220 ns）；drift dt=1000 拍 +1015 / +2945 / +1015 ppm；ipc_wake avg 2270 cy（13.5 µs）；yield_round_trip avg 1888 cy（11.2 µs）；单次切换估计 avg 944 cy（5.6 µs） | `docs/evidence/f405-realtime-168mhz-2026-12-20.log` |
+| debug / 负向 / `--app` | `NOT VERIFIED`（F405 上未跑） | — |
 
 ## 4. 实机边界（不得越过）
 
@@ -69,6 +70,6 @@
 ## 5. 待补的实机证据（配合路线图）
 
 1. ~~H743：K13 后 release/debug 各一次 + `--neg usage-fault` + `realtime`~~ → ✅ 2026-12-20 17:08–17:09 完成（见 §3）。H743 `--app` 与 H743 的 HSE/PLL 时钟仍未做。
-2. F407：M9 168 MHz 下的 `realtime` 测数（每拍 DWT 周期、1000 拍 drift、`RCC_CFGR` 读回值）。
+2. ~~F407/F405：168 MHz 下的 `realtime` 测数~~ → ✅ F405 2026-12-20 19:00–19:01 完成（H1/H2/H3）；F407 待接回后复测（代码同一份）。
 3. F407：M10 的 SPI / I2C / UART 各一次（环回或读器件 ID / 地址扫描 / 回显）。
 4. F407/H743：外部中断延迟、最长关中断、最长临界区、高负载最坏切换（M12）。

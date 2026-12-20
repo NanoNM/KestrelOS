@@ -16,9 +16,9 @@
 7. 本文件顶部的 `STATUS:AUTOGEN` 区块由 `scripts/status.sh --write` 生成（第二步自动化）；其余字段人工维护，改动时改 §12 时间。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-20 18:48 (Asia/Shanghai)
+- 状态生成时间：2026-12-20 19:02 (Asia/Shanghai)
 - 分支：`main`
-- Commit（区块生成时的 HEAD 快照）：`1e1339b`（`1e1339b881b3ea0030bdc5a3510bb0e02f879cc5`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`a499db9`（`a499db9771c7d695e1e42485911e2c478f106a02`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
@@ -27,11 +27,13 @@
     - f407 / release / neg:usage-fault：FAIL-FAST ok (usage-fault)（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-neg-usage-fault-2026-12-20.log`）
     - f407 / release / app：ran（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-app-2026-12-20.log`）
     - h743 / release / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-release-selftest-40-2026-12-20.log`）
-    - qemu-arm / debug / selftest：40/40（commit adb1cda，2026-12-20，日志 `-`）
+    - qemu-arm / debug / selftest：40/40（commit a499db9，2026-12-20，日志 `-`）
     - h743 / debug / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-debug-selftest-40-2026-12-20.log`）
     - h743 / release / neg：FAIL-FAST ok (usage-fault)（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-neg-usage-fault-2026-12-20.log`）
     - h743 / release / realtime：completed（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-realtime-2026-12-20.log`）
-    - f405 / release / selftest：40/40（commit adb1cda，2026-12-20，日志 `docs/evidence/f405-release-selftest-40-2026-12-20.log`）
+    - f405 / release / selftest：41/41（commit a499db9，2026-12-20，日志 `docs/evidence/f405-release-selftest-41-clock-2026-12-20.log`）
+    - f405 / release / realtime：completed（commit a499db9，2026-12-20，日志 `docs/evidence/f405-realtime-168mhz-2026-12-20.log`）
+    - qemu-riscv / debug / selftest：32/32（commit a499db9，2026-12-20，日志 `-`）
 <!-- STATUS:AUTOGEN:END -->
 
 ## 1. 当前版本、分支、Commit
@@ -91,10 +93,14 @@
 
 | 项 | 结果 | commit | 日期 | 证据 |
 | --- | --- | --- | --- | --- |
-| release 自测（HSI 16 MHz 复位默认时钟） | ✅ **40/40**（首次烧录本仓库固件） | adb1cda（+ F405 平台源码提交） | 2026-12-20 18:47 | `docs/evidence/f405-release-selftest-40-2026-12-20.log` |
+| release 自测（HSE 8 MHz → PLL **168 MHz**，HSI/PLL/AHB/APB 全链） | ✅ **41/41** 通过；新断言 `m7.clock_tree_hse_pll`：`src=HsePll sysclk=168000000 h=168000000 p1=42000000 p2=84000000 hserdy=true pllrdy=true sws_pll=true latency=5 cr=0x03037f83 pllcfgr=0x07405408 cfgr=0x0000940a acr=0x00000705 fallback_ok=true restored=true calib_total=672006 calib_avg=168001 nominal=168000 dev_permille=0 ok=true`；`tick_load max=4460 < budget=168000 overruns=0` | a499db9（+ 时钟源码提交） | 2026-12-20 19:00 | `docs/evidence/f405-release-selftest-41-clock-2026-12-20.log` |
+| 实时性（DWT，168 MHz，空载，单次） | 节拍间隔 n=200：min 167938 / avg 167973 / max 167975 周期，spread **37 cy（220 ns）**；drift 1000 拍 **+1015 / +2945 / +1015 ppm**（HSE 8 MHz 晶振容差，相对 CPU 时钟）；`ipc_wake` avg 2270 cy（13.5 µs）；`yield_round_trip` avg 1888 cy（11.2 µs）；单次切换估计 avg 944 cy（5.6 µs） | a499db9 | 2026-12-20 19:01 | `docs/evidence/f405-realtime-168mhz-2026-12-20.log` |
+| release 自测（HSI 16 MHz 基线，时钟改动前） | ✅ 40/40（历史） | adb1cda | 2026-12-20 18:47 | `docs/evidence/f405-release-selftest-40-2026-12-20.log` |
 | 平台支持 | ✅ `platform-stm32f405`（`scripts/hw.sh --chip f405`，probe-rs 芯片名 `STM32F405RG`；Flash 1024 KiB / RAM 128 KiB / CCM 64 KiB） | — | 2026-12-20 | `src/platform/stm32f4.rs`、`src/platform/stm32f405.rs`、`link/stm32f405/memory.x` |
-| debug / 负向 / `--app` / 实时性 | `NOT VERIFIED` | — | — | 路线图 §8.5 H1–H11 推进时各跑一次 |
-| 时钟（HSE/PLL/AHB/APB） | `NOT VERIFIED`（仍 HSI 16 MHz，HSE 未开：`RCC_CR=0x1F2E`）；**H1/H2 未实现** | — | — | 路线图 §8.5 |
+| **H1** 时钟树（HSI/HSE/PLL/AHB/APB） | ✅ 已实机验证（`src/platform/stm32f4/clock.rs`；HSE 8 MHz → PLLM=8/N=336/P=2/Q=7 → 168 MHz；AHB 168 / APB1 42 / APB2 84；FLASH 5 WS + 预取/缓存） | a499db9 | 2026-12-20 | 同上 |
+| **H2** 初始化超时与回退 | ✅ 已实机验证：注入 0 超时 → `HseTimeout` → 回退 `HsiFallback` 16 MHz（`fallback_ok=true`）→ `clock::init()` 恢复 168 MHz（`restored=true`）；真实 HSE 起振 8 MHz 晶振正常（`hserdy=true`） | a499db9 | 2026-12-20 | 同上 |
+| **H3** SysTick / DWT 校准 | ✅ 已实机验证：跨 4 拍边界 DWT 实测 168001 周期/拍（标称 168000，偏差 0‰）；`realtime` 独立复核 avg 167973 cy（-27 cy） | a499db9 | 2026-12-20 | 同上 + `f405-realtime-168mhz-2026-12-20.log` |
+| debug 自测 / `--neg` / `--app` | `NOT VERIFIED` | — | — | H4–H11 推进时各跑一次 |
 | 外设（GPIO 复用/NVIC/UART/SPI/I2C/DMA/IWDG/复位原因） | `NOT VERIFIED`（H4–H11 未实现） | — | — | 路线图 §8.5 |
 
 ## 6. STM32H743 实机状态（H743IIT6，Cortex-M7，HSI 64 MHz）
@@ -145,7 +151,7 @@
 
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
-| **阶段 1 · H1/H2 时钟树**（HSI/HSE/PLL/AHB/APB + 初始化超时回退） | 进行中：F405 平台支持与 HSI 16 MHz 基线已落（release 40/40 实机） | 下一步：时钟管理模块（HSE 频率待用户确认；失败回退 HSI） |
+| **阶段 1 · H4/H5 GPIO 复用 + NVIC** | 下一步（H1/H2/H3 已完成并实机验证） | H6–H11 UART/SPI/I2C/DMA/IWDG/复位原因随后 |
 | P1 / M9 时钟系统（F407 HSE 8 MHz → PLL → 168 MHz） | **设计已定，未开始实现** | 参数：PLLM=8、PLLN=336、PLLP=2、PLLQ=7；FLASH 5 WS；AHB 168 / APB1 42 / APB2 84 MHz；`realtime` DWT 实测验收 |
 | P2 / M10 HAL 抽象层 + SPI / I2C / UART | **方案已定（选型 A），未开始实现** | `embedded-hal` 1.0 trait + F407 寄存器实现 + QEMU mock；不采用厂商 HAL crate；计划见路线图 M10 |
 
@@ -160,17 +166,19 @@
 
 开放缺陷的权威登记（含非阻塞项）：[known-issues.md](docs/known-issues.md) §1。
 
-## 11. 下一阶段目标（按路线图优先级）
+## 11. 下一阶段目标（按路线图 §8.5 硬件基础设施阶段 1）
 
-1. ~~**P0** H743 复测~~ → ✅ **完成**（2026-12-20 17:08–17:09，各一次）：release 40/40、debug 40/40、`--neg usage-fault` 通过、`--realtime` 首次数据 → KI-031 🟩 FIXED。
-2. **P1 / M9**（下一步；需 F407 板接回）：F407 HSE 8 MHz → PLL → 168 MHz + FLASH 5 WS + 预取；`CORE_CLOCK_HZ=168_000_000`、1 kHz SysTick；`realtime` 探针实测验收（一次实机）。
-3. **P2 / M10**：`src/hal/` 门面（`embedded-hal` 1.0）→ GPIO/`DelayNs` → **SPI** → **I2C** → **UART**（均为 F407 实现 + QEMU mock，同一份代码），纯度检查扩到 `src/hal/`；实机各一次。
-4. **暂缓**：P3/M11 PWM·RC·DShot、P5/M14 飞控应用层（用户 2026-12-20：飞控相关先不实现）；P4/M12·M13 仅在 HAL 与时钟稳定后按需推进。
-5. RISC-V 只在共享内核改动后跑一次 32/32 回归；内核遗留项按需（见路线图）。
+1. ~~**H1** 时钟树~~、~~**H2** 超时回退~~、~~**H3** SysTick/DWT 校准~~ → ✅ **已完成并实机验证**（F405，2026-12-20 19:00–19:01）。
+2. **H4 GPIO**：补全 AF 复用（AF0–AF15）选择（供 UART/SPI/I2C），实机回读验证。
+3. **H5 NVIC**：`arch/armv7m/nvic.rs`（使能/禁用/挂起/清除/优先级/活动位）。
+4. **H6 UART** → **H7 SPI** → **H8 I2C** → **H9 DMA** → **H10 IWDG** → **H11 复位原因检测**；每项：QEMU mock/断言（涉及可测逻辑时）+ F405 实机一次（日志入 `docs/evidence/`，数字只写本文件）。
+5. 待接回条件：F407（M9 的 F407 实机验收）与 H743（`--app`、25 MHz HSE/PLL）暂缓；F407/H743 的断言数在加入 T41 后代码上同为 41 条，但实机未复测 → `NOT VERIFIED`。
 
 ## 12. 最近一次状态更新时间
 
-- **2026-12-20 17:09 (Asia/Shanghai)**（第三十三轮：H743 实机 P0 复测完成——release 40/40、debug 40/40、`--neg usage-fault` 通过、`--realtime` 首次实测；KI-031 → 🟩 FIXED。仅文档更新，无内核代码改动）。
+- **2026-12-20 19:01 (Asia/Shanghai)**（第三十五轮：阶段 1 H1/H2/H3 —— F405 时钟树 HSE 8 MHz → PLL 168 MHz 实机验证通过（41/41，新增 `m7.clock_tree_hse_pll`）；H2 超时回退注入通过；H3 DWT 校准 168001/168000；`--realtime` 首次 168 MHz 数据）。
+- 上一条：2026-12-20 18:47 第三十四轮（`platform-stm32f405` + HSI 基线 40/40）。
+- 2026-12-20 17:09 (Asia/Shanghai)（第三十三轮：H743 实机 P0 复测完成——release 40/40、debug 40/40、`--neg usage-fault` 通过、`--realtime` 首次实测；KI-031 → 🟩 FIXED。仅文档更新，无内核代码改动）。
 - 上一条：2026-12-20 16:35 第三十轮（SSOT 权威入口）；17:0x 第三十二轮（H743 接入与晶振事实）。
 
 ---

@@ -216,6 +216,12 @@ pub const CONSOLE: ConsoleBackend = current::CONSOLE;
 /// 当前平台 CPU 核心时钟频率（Hz）：把 [`cycles`] 的差值换算成时间的硬件事实。
 pub const CORE_CLOCK_HZ: u32 = current::CORE_CLOCK_HZ;
 
+/// 当前**实际**核心时钟（Hz）：有运行时时钟管理的平台（STM32F4）返回实测/配置后的 SYSCLK；
+/// 其它平台等于编译期常量 [`CORE_CLOCK_HZ`]。
+pub fn core_clock_hz() -> u32 {
+    current::core_clock_hz()
+}
+
 /// 读 CPU 周期计数器（ARM 实机 = DWT `CYCCNT`；QEMU 平台 = `None`）。
 ///
 /// 用于测量节拍周期、唤醒延迟、切换开销等；不参与调度，也不被内核使用。

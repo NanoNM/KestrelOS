@@ -8,5 +8,12 @@
 {"platform": "h743", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "cc26aef", "date": "2026-12-20", "log": "docs/evidence/h743-debug-selftest-40-2026-12-20.log", "note": "hw.sh"}
 {"platform": "h743", "build": "release", "mode": "neg", "result": "FAIL-FAST ok (usage-fault)", "commit": "cc26aef", "date": "2026-12-20", "log": "docs/evidence/h743-neg-usage-fault-2026-12-20.log", "note": "hw.sh"}
 {"platform": "h743", "build": "release", "mode": "realtime", "result": "completed", "commit": "cc26aef", "date": "2026-12-20", "log": "docs/evidence/h743-realtime-2026-12-20.log", "note": "hw.sh"}
-{"platform": "f405", "build": "release", "mode": "selftest", "result": "40/40", "commit": "adb1cda", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-40-2026-12-20.log", "note": "hw.sh"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was 40/40)", "commit": "adb1cda", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-40-2026-12-20.log", "note": "hw.sh；旧记录（HSI 16 MHz 基线），已被 41/41 时钟验证运行取代"}
 {"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "adb1cda", "date": "2026-12-20", "log": "-", "note": "run.sh"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was 40/40)", "commit": "a499db9", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-41-clock-2026-12-20.log", "note": "hw.sh；旧记录（HSI 16 MHz 基线），已被 41/41 时钟验证运行取代"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "FAIL", "commit": "a499db9", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-41-clock-2026-12-20.log", "note": "hw.sh"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "41/41", "commit": "a499db9", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-41-clock-2026-12-20.log", "note": "hw.sh"}
+{"platform": "f405", "build": "release", "mode": "realtime", "result": "completed", "commit": "a499db9", "date": "2026-12-20", "log": "docs/evidence/f405-realtime-168mhz-2026-12-20.log", "note": "hw.sh"}
+{"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "a499db9", "date": "2026-12-20", "log": "-", "note": "run.sh"}
+{"platform": "qemu-riscv", "build": "debug", "mode": "selftest", "result": "32/32", "commit": "a499db9", "date": "2026-12-20", "log": "-", "note": "run.sh"}
+{"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "a499db9", "date": "2026-12-20", "log": "-", "note": "run.sh"}

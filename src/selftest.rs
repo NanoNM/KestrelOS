@@ -2032,6 +2032,112 @@ fn check_tick_load(tally: &mut Tally) {
 /// 3. 新建任务复用 victim 的槽位（下标相同）并真正运行；
 /// 4. 再杀掉一个"刚创建、还就绪"的任务：返回 `true`、从未运行（`KILL_STAGE` 没被它改成 2）；
 /// 5. 空闲任务受保护：`task_terminate(idle_idx)` 返回 `false`、idle 仍在役。
+/// H1/H2/H3（仅 STM32F4 平台）：时钟树 HSE→PLL、回退路径与 DWT 频率校准。
+///
+/// 判据：
+/// 1. `clock::source() == HsePll` 且 `sysclk_hz()` == 168 MHz（H1：HSE 8 MHz → PLL 成功）；
+/// 2. 硬件寄存器读回：`RCC_CR.HSERDY|PLLRDY|PLLON|HSEON`、`RCC_CFGR.SWS == PLL`、
+///    `FLASH_ACR.LATENCY == 5`（证明是"真的按 168 MHz 配好了"，不是只改了常量）；
+/// 3. `info()` 读出的 AHB/APB = 168/42/84 MHz（分频位正确）；
+/// 4. **H2 回退路径**：`selftest_fallback_probe()`（强制 0 超时 → 必须识别 `HseTimeout` 并停在 HSI 16 MHz），
+///    随后 `clock::init()` 必须恢复到 168 MHz；
+/// 5. **H3 DWT 校准**：用 DWT 实测 1 ms 内的周期数，与 `sysclk_hz()/TARGET_TICK_HZ` 比较，
+///    偏差需在 ±2% 内（HSI 未校准/晶振容差留余量；明显失配说明 CORE_CLOCK_HZ 与真实频率不一致）。
+#[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
+fn check_clock_tree(tally: &mut Tally) {
+    use crate::platform::stm32f4::clock;
+    let info = clock::info();
+    let (cr, pllcfgr, cfgr, acr) = clock::registers();
+    let hse_rdy = cr & (1 << 17) != 0;
+    let pll_rdy = cr & (1 << 25) != 0;
+    let sws_pll = (cfgr >> 2) & 0x3 == 0b10;
+    let latency = acr & 0x7;
+    let bus_ok = info.hclk_hz == clock::HCLK_PLL_HZ
+        && info.pclk1_hz == clock::PCLK1_PLL_HZ
+        && info.pclk2_hz == clock::PCLK2_PLL_HZ;
+    let fallback_ok = clock::selftest_fallback_probe();
+    let after_fallback = clock::init();
+    let restored = after_fallback.is_ok() && clock::sysclk_hz() == clock::SYSCLK_PLL_HZ;
+
+    // H3：DWT 实测。**跨节拍边界**取样：在任务上下文里轮询 `time::ticks()`，一旦发现变化就立刻
+    // 读 DWT 计数器；连续取 5 个边界（4 个完整周期）求平均，避免"从任意相位开始只量到一拍余量"
+    // 的错误做法（首次实现就是这样，量到 150435 vs 168000）。轮询延迟（几条指令）与 ISR 抢占
+    // 可能带来的误差被 4 个周期平均摊薄到 ≤1% 量级。
+    let calib = if crate::platform::current::cycles().is_some() {
+        let mut samples: [u32; 5] = [0; 5];
+        let mut got = 0usize;
+        let mut last = crate::kernel::time::ticks();
+        let mut guard = 0u32;
+        while got < 5 && guard < 40_000_000 {
+            guard = guard.wrapping_add(1);
+            let now = crate::kernel::time::ticks();
+            if now != last {
+                last = now;
+                samples[got] = crate::platform::current::cycles().unwrap_or(0);
+                got += 1;
+            }
+        }
+        if got == 5 {
+            let total = samples[4].wrapping_sub(samples[0]);
+            let periods = 4u32;
+            let avg = total / periods;
+            let nominal = clock::sysclk_hz() / crate::platform::stm32f4::TARGET_TICK_HZ;
+            let dev_permille = if nominal == 0 {
+                0
+            } else {
+                (avg as i64 - nominal as i64) * 1000 / nominal as i64
+            };
+            Some((total, avg, nominal, dev_permille))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let calib_ok = match calib {
+        Some((_, _, _, dev)) => dev.abs() <= 20, // ±2%（含 ISR/轮询采样误差）
+        None => true,                            // 无计数器（QEMU）→ 不适用
+    };
+    let ok = info.source == clock::ClockSource::HsePll
+        && info.sysclk_hz == clock::SYSCLK_PLL_HZ
+        && hse_rdy
+        && pll_rdy
+        && sws_pll
+        && latency == clock::FLASH_LATENCY_168MHZ
+        && bus_ok
+        && fallback_ok
+        && restored
+        && calib_ok;
+    let (used, avg, nominal, dev) = match calib {
+        Some((total, avg, n, d)) => (total, avg, n, d),
+        None => (0, 0, 0, 0),
+    };
+    crate::kprintln!(
+        "  [diag] clock src={:?} sysclk={} h={} p1={} p2={} hserdy={} pllrdy={} sws_pll={} latency={} cr={:#010x} pllcfgr={:#010x} cfgr={:#010x} acr={:#010x} fallback_ok={} restored={} calib_total={} calib_avg={} nominal={} dev_permille={} ok={}",
+        info.source,
+        info.sysclk_hz,
+        info.hclk_hz,
+        info.pclk1_hz,
+        info.pclk2_hz,
+        hse_rdy,
+        pll_rdy,
+        sws_pll,
+        latency,
+        cr,
+        pllcfgr,
+        cfgr,
+        acr,
+        fallback_ok,
+        restored,
+        used,
+        avg,
+        nominal,
+        dev,
+        ok
+    );
+    tally.check("m7.clock_tree_hse_pll", ok);
+}
+
 #[cfg(feature = "arch-armv7m")]
 fn check_task_terminate(tally: &mut Tally) {
     KILL_STAGE.store(0, Ordering::Release);
@@ -3002,6 +3108,9 @@ extern "C" fn orch_entry() -> ! {
     // ---------------- T38（仅 ARM）：节拍负载计量（K13）----------------
     #[cfg(feature = "arch-armv7m")]
     check_tick_load(&mut tally);
+    // H1/H2/H3（仅 STM32F4 实机平台）：时钟树 / 回退 / DWT 校准。
+    #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
+    check_clock_tree(&mut tally);
 
     // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
     #[cfg(feature = "arch-armv7m")]

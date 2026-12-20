@@ -1,0 +1,19 @@
+================================
+19:01:18.209: Kestrel RTOS
+19:01:18.209: 架构：ARM Cortex-M4F / STM32F405 (J-Link SWD, HSE 8 MHz -> PLL 168 MHz)
+19:01:18.209: 里程碑 M1：启动成功
+19:01:18.209: ================================
+19:01:18.209: 里程碑 M2：节拍源已启动（1000 Hz）
+19:01:18.209: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+19:01:18.209: [RT] 实时性实测探针开始：ARM Cortex-M4F / STM32F405 (J-Link SWD, HSE 8 MHz -> PLL 168 MHz) | 核心时钟 168000000 Hz | 节拍 1000 Hz
+19:01:18.209: [RT] tick_interval n=200 min=167938cy(999630ns) avg=167973cy(999839ns) max=167975cy(999851ns) spread=37cy(220ns)
+19:01:18.209: [RT] tick_interval 标称每拍 168000 周期（1000000 ns），实测平均偏差 -27 周期
+19:01:18.209: [RT] drift dt=1000tick dc=168170646cy 期望=168000000cy 偏差=1015ppm 实测节拍周期=1001011ns(标称1000000ns)
+19:01:18.923: [RT] drift dt=1000tick dc=168494884cy 期望=168000000cy 偏差=2945ppm 实测节拍周期=1002940ns(标称1000000ns)
+19:01:19.988: [RT] drift dt=1000tick dc=168170583cy 期望=168000000cy 偏差=1015ppm 实测节拍周期=1001011ns(标称1000000ns)
+19:01:19.988: [RT] ipc_wake n=200 min=2270cy(13511ns) avg=2270cy(13511ns) max=2275cy(13541ns) spread=5cy(29ns)
+19:01:19.988: [RT] yield_round_trip n=200 min=1888cy(11238ns) avg=1888cy(11238ns) max=1889cy(11244ns) spread=1cy(5ns)
+19:01:19.988: [RT] yield 单次切换估计（往返/2） avg=944cy(5619ns) max=944cy(5619ns)
+19:01:19.988: [RT] 实时性实测探针结束（硬件没有退出码：日志到此为止，固件停机）
+Received SIGTERM, exiting
+Exited by user request

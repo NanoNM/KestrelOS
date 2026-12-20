@@ -16,6 +16,7 @@
 - 内核机制 K1–K17：固定优先级抢占调度/时间片、静态栈池与槽位复用、有界 IPC 队列、信号量/互斥锁（优先级继承、定向移交、限时、递归）、软件定时器、任务通知、tickless idle（ARM）、FPU 上下文保存恢复（ARM）、每任务 CPU 统计、节拍负载计量（`tickstat`）、终止任意任务（`task_terminate`）、每任务栈底护栏、非特权应用创建 API 与每任务栈/数据 MPU 区域（KI-001 切片）。
 - ARM 故障诊断处理器（`arch/armv7m/fault.rs`：UsageFault/BusFault/HardFault → `FAIL-FAST` + `CFSR/HFSR/DFSR/MMFAR/BFAR`）与实机负向用例 `--neg usage-fault`；`console::halt()` 调试器感知忙等。
 - 文档体系：`STATUS.md`（SSOT 唯一状态入口）、`docs/testing.md`、`docs/hardware-validation.md`、`docs/development-roadmap.md`、`CHANGELOG.md`；`scripts/hw.sh`（根 `hw.sh` 兼容垫片）。
+- **阶段 1 硬件基础设施 H1–H3（STM32F405）**：`src/platform/stm32f4/clock.rs` 时钟树 HSE 8 MHz → PLL 168 MHz（AHB 168 / APB1 42 / APB2 84 MHz，FLASH 5 WS）、初始化超时回退 HSI 16 MHz（`ClockError::{HseTimeout,PllTimeout,SwitchTimeout}`）、`platform::core_clock_hz()` 运行期频率、SysTick reload 按实际频率；自测断言 `m7.clock_tree_hse_pll`（DWT 校准 168001/168000，回退注入通过）。
 - RISC-V RV32IMAC（QEMU `virt`）第二 ISA 端口：调度/IPC/同步自测与 PMP 护栏、栈溢出负向（作为共享内核回归，不再新增功能）。
 
 ### Changed

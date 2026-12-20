@@ -64,6 +64,12 @@ use crate::kernel::time;
 /// 这里给出模型占位值；[`cycles`] 返回 `None`，不在本平台做周期级测量。
 pub const CORE_CLOCK_HZ: u32 = 1_000_000_000;
 
+/// 当前实际核心时钟（Hz）：本平台没有运行时时钟切换 → 等于 [`CORE_CLOCK_HZ`]。
+#[inline]
+pub fn core_clock_hz() -> u32 {
+    CORE_CLOCK_HZ
+}
+
 /// CPU 周期计数器：本平台不提供（QEMU 下周期计数不可靠）→ `None`。
 pub fn cycles() -> Option<u32> {
     None

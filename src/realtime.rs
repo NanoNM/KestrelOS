@@ -118,7 +118,7 @@ fn cyc() -> u32 {
 
 /// 周期数 → 纳秒（按平台声明的核心时钟）。
 fn ns(cycles: u32) -> u64 {
-    let hz = platform::CORE_CLOCK_HZ.max(1) as u64;
+    let hz = platform::core_clock_hz().max(1) as u64;
     cycles as u64 * 1_000_000_000u64 / hz
 }
 
@@ -171,7 +171,7 @@ extern "C" fn pong(_param: *mut u8) -> ! {
 // ---------------------------------------------------------------------------
 
 extern "C" fn orch(_param: *mut u8) -> ! {
-    crate::kprintln!("[RT] 实时性实测探针开始：{} | 核心时钟 {} Hz | 节拍 {} Hz", platform::ARCH_DESCRIPTION, platform::CORE_CLOCK_HZ, tick_hz());
+    crate::kprintln!("[RT] 实时性实测探针开始：{} | 核心时钟 {} Hz | 节拍 {} Hz", platform::ARCH_DESCRIPTION, platform::core_clock_hz(), tick_hz());
     // 预热：丢掉前几拍，让调度器/缓存/首次唤醒的瞬态不影响统计。
     for _ in 0..8 {
         delay_ticks(1);
@@ -186,7 +186,7 @@ extern "C" fn orch(_param: *mut u8) -> ! {
         tick.add(c1.wrapping_sub(c0));
     }
     report("tick_interval", &tick);
-    let nominal = platform::CORE_CLOCK_HZ / tick_hz().max(1);
+    let nominal = platform::core_clock_hz() / tick_hz().max(1);
     crate::kprintln!(
         "[RT] tick_interval 标称每拍 {} 周期（{} ns），实测平均偏差 {} 周期",
         nominal,
