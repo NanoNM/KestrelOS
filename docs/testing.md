@@ -50,7 +50,7 @@
 
 ## 6. 自动同步机制（第二步，计划）
 
-- `scripts/status.sh`：校验 `STATUS.md` 的 AUTOGEN 区块、检测其它文档里的旧测试数字/陈旧引用（CI 门禁：`./scripts/status.sh --check`）。
+- `scripts/status.sh`：校验 `STATUS.md` 的 AUTOGEN 区块、检测其它文档里的旧测试数字/陈旧引用（CI 门禁：`./scripts/status.sh --check`）。约定：AUTOGEN 记录的是生成时的 HEAD 快照（提交自身哈希不可能写入自身）；被测源码 commit 单独记录在 §1/§3–§6 的 `commit` 列，docs-only 提交不改变它。
 - `scripts/hw.sh` / `run.sh` 增加 `--update-status`（或写 `docs/evidence/last-result.json`）：测试脚本把「日期/commit/构建/平台/结果/日志路径」交给 `scripts/status.sh` 生成/更新 `STATUS.md` AUTOGEN 区，避免手抄漂移。
 - CI（GitHub Actions）：QEMU ARM + RISC-V 自测各一次 + `status.sh --check`；实机结果由人工脚本回填。
 - 在此之前：`scripts/hw.sh` 的注释与提示只写「见 STATUS.md」，不写死断言数字（已做）。

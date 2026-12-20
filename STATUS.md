@@ -18,7 +18,7 @@
 <!-- STATUS:AUTOGEN:BEGIN -->
 - 状态生成时间：2026-12-20 16:35 (Asia/Shanghai)
 - 分支：`main`
-- Commit：`0ddd780`（`0ddd7801681a9c45925e2142d46bc75b3d348dfb`）
+- Commit（区块生成时的 HEAD，快照）：`137f92e`（`137f92e020ddd3dd9f810bdd7c1c3de6932f25df`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；真正发布版本时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 <!-- STATUS:AUTOGEN:END -->
@@ -29,8 +29,8 @@
 | --- | --- |
 | 项目版本（Cargo.toml `version`） | `0.1.0`（未发布正式版本；无 git tag，`CHANGELOG.md` 的 `[Unreleased]` 累积） |
 | 分支 | `main` |
-| 当前 Commit | `0ddd780`（`0ddd7801681a9c45925e2142d46bc75b3d348dfb`） |
-| 被测源码（最新一轮测试对应的 commit） | `3ceb818`（F407 实机 40/40、负向 usage-fault）；`d81635d` / 其后仅文档改动（ARM QEMU 40/40、RISC-V 32/32） |
+| 当前 Commit（SSOT 整理提交） | `137f92e`（`137f92e020ddd3dd9f810bdd7c1c3de6932f25df`）；被测源码见下一行 |
+| 被测源码（最新一轮测试对应的 commit） | `3ceb818`（F407 实机 40/40、负向 usage-fault）；其后的 `7d33ba2`…`137f92e` 均为 docs-only（ARM QEMU 40/40、RISC-V 32/32 在该期间实跑，源码等价） |
 | 远端 | `https://github.com/NanoNM/KestrelOS.git` `main` |
 
 ## 2. 项目开发阶段
