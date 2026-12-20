@@ -28,3 +28,5 @@
 {"platform": "f405", "build": "release", "mode": "selftest", "result": "43/43", "commit": "2f7f67a", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-43-uart-2026-12-20.log", "note": "hw.sh"}
 {"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "2f7f67a", "date": "2026-12-20", "log": "-", "note": "run.sh"}
 {"platform": "qemu-riscv", "build": "debug", "mode": "selftest", "result": "32/32", "commit": "2f7f67a", "date": "2026-12-20", "log": "-", "note": "run.sh"}
+{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"40/40","commit":"495b0a3","date":"2026-12-20","log":"-","note":"run.sh"}
+{"platform":"qemu-riscv","build":"debug","mode":"selftest","result":"32/32","commit":"495b0a3","date":"2026-12-20","log":"-","note":"run.sh"}

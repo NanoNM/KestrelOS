@@ -37,7 +37,7 @@ git_full() { git rev-parse HEAD 2>/dev/null || echo unknown; }
 cargo_version() { awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml; }
 
 aggregate() { # 从 results.jsonl 取每个 (platform,build,mode) 的最后一条
-    [[ -f "$RESULTS" ]] || { echo "（无记录文件 $RESULTS）"; return 0; }
+    [[ -f "$RESULTS" ]] || { echo "（无记录文件 ${RESULTS}）"; return 0; }
     python3 - "$RESULTS" <<'PY'
 import json,sys
 rows=[]
@@ -102,7 +102,7 @@ print(s[s.index(B):s.index(E)])
 PY
 )
     if [[ "$in_block" == "MISSING" ]]; then
-        echo "!! STATUS.md 缺少 AUTOGEN 标记（应含 $BEGIN … $END）"; return 1
+        echo "!! STATUS.md 缺少 AUTOGEN 标记（应含 $BEGIN … ${END}）"; return 1
     fi
     local snap
     snap=$(printf '%s\n' "$in_block" | sed -n 's/.*Commit（区块生成时的 HEAD 快照）：`\([0-9a-f]\{7,\}\)`.*/\1/p' | head -1)
@@ -112,13 +112,13 @@ PY
     if [[ "$snap" != "$head" ]]; then
         if git merge-base --is-ancestor "$snap" HEAD 2>/dev/null \
            && [[ -z "$(git diff --name-only "$snap" HEAD -- src Cargo.toml Cargo.lock build.rs user link link-riscv32.x .cargo platform 2>/dev/null)" ]]; then
-            echo "OK: AUTOGEN 快照（$snap）之后的提交只涉及文档/脚本，被测源码未变（HEAD $head）"
+            echo "OK: AUTOGEN 快照（${snap}）之后的提交只涉及文档/脚本，被测源码未变（HEAD ${head}）"
         else
-            echo "!! AUTOGEN 快照（$snap）落后于源码变更（HEAD $head）→ 请跑 ./scripts/status.sh --write"
+            echo "!! AUTOGEN 快照（${snap}）落后于源码变更（HEAD ${head}）→ 请跑 ./scripts/status.sh --write"
             return 1
         fi
     else
-        echo "OK: AUTOGEN 快照与 HEAD 一致（$head）"
+        echo "OK: AUTOGEN 快照与 HEAD 一致（${head}）"
     fi
 }
 
@@ -155,7 +155,7 @@ check_links() {
             case "$target" in http*|\#*|/*) continue ;; esac
             local resolved="$dir/${target%%#*}"
             if [[ ! -e "$resolved" ]]; then
-                echo "!! $f 里的链接失效：$target（解析为 $resolved）"
+                echo "!! $f 里的链接失效：${target}（解析为 ${resolved}）"
                 bad=1
             fi
         done < <(grep -oE '\]\([^)]+\)' "$f" | sed 's/^](//; s/)$//' | sort -u)
@@ -220,7 +220,7 @@ record() {
     mkdir -p docs/evidence
     printf '{"platform":"%s","build":"%s","mode":"%s","result":"%s","commit":"%s","date":"%s","log":"%s","note":"%s"}\n' \
         "${platform:-unknown}" "${build:-unknown}" "${mode:-unknown}" "${result:-unknown}" "$commit" "$date" "$log" "$note" >> "$RESULTS"
-    echo "OK: 已记录 → $RESULTS（$platform/$build/$mode = $result，commit $commit）"
+    echo "OK: 已记录 → ${RESULTS}（$platform/$build/$mode = ${result}，commit ${commit}）"
     # 同步刷新 STATUS.md 的 AUTOGEN 区块（最近结果一览）
     write_autogen >/dev/null 2>&1 || true
 }
@@ -260,6 +260,6 @@ case "$MODE_ARG" in
         awk 'NR>=2 { if ($0 !~ /^#/) exit; print }' "$0"; exit 0
         ;;
     *)
-        echo "未知参数：$MODE_ARG（用 --help）" >&2; exit 2
+        echo "未知参数：${MODE_ARG}（用 --help）" >&2; exit 2
         ;;
 esac

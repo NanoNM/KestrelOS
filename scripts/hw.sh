@@ -118,7 +118,7 @@ fi
 
 # ---- 1) 编译 ----
 if [[ "$DO_BUILD" -eq 1 ]]; then
-    echo "== 构建（chip=$CHIP, mode=$MODE, profile=$PROFILE, features=$FEATURES）=="
+    echo "== 构建（chip=$CHIP, mode=$MODE, profile=$PROFILE, features=${FEATURES}）=="
     BUILD_ARGS=(--no-default-features --features "$FEATURES")
     if [[ "$PROFILE" == "release" ]]; then BUILD_ARGS+=(--release); fi
     cargo +stable build "${BUILD_ARGS[@]}" || { echo "!! 构建失败，未烧录" >&2; exit 1; }
@@ -127,17 +127,17 @@ fi
 
 if [[ "$DO_BUILD" -eq 0 || "$MODE_BUILD_ONLY" -eq 1 ]]; then
     if [[ ! -f "$ELF" ]]; then
-        echo "找不到固件: $ELF（先去掉 --no-build 构建一次）" >&2; exit 1
+        echo "找不到固件: ${ELF}（先去掉 --no-build 构建一次）" >&2; exit 1
     fi
 fi
 if [[ "$MODE_BUILD_ONLY" -eq 1 ]]; then
-    echo "OK: 仅构建（$ELF）"
+    echo "OK: 仅构建（${ELF}）"
     exit 0
 fi
 if [[ ! -f "$ELF" ]]; then echo "找不到固件: $ELF" >&2; exit 1; fi
 
 # ---- 2) 烧录（先复位再下载；F407 偶发 "Target device did not respond"，自动复位后重试一次）----
-echo "== 烧录（$PROBE_CHIP, $MODE, $PROFILE）=="
+echo "== 烧录（$PROBE_CHIP, $MODE, ${PROFILE}）=="
 DL_LOG="$(mktemp -t kestrel-hw-dl.XXXXXX)"
 probe-rs reset "${PROBE_ARGS[@]}" >/dev/null 2>&1 || true
 sleep 0.2
@@ -246,7 +246,7 @@ elif [[ "$MODE" == "neg" ]]; then
         echo "!! 负向测试失败：日志里没有 FAIL-FAST（违约未触发或停机前没打印）" >&2
         STATUS=1
     else
-        echo "OK: 实机负向测试已触发 FAIL-FAST 并停机（用例 $NEG_CASE）"
+        echo "OK: 实机负向测试已触发 FAIL-FAST 并停机（用例 ${NEG_CASE}）"
     fi
 elif [[ "$MODE" == "realtime" ]]; then
     if grep -aq "实时性实测探针结束" "$LOG"; then

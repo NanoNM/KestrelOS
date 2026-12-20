@@ -10,6 +10,8 @@
 >
 > **HAL 抽象层（2026-12-20 用户定案选型 A，未实现）**：方案见 `STATUS.md` §6 —— `embedded-hal` 1.0 trait 门面（`src/hal/`）+ 平台寄存器实现 + QEMU mock，驱动放 `src/drivers/`；内核/arch 不依赖 HAL。**范围：SPI、I2C、UART 都要实现；飞控相关（PWM/DShot/RC/IMU 业务/姿态解算）本轮先不实现（M11/M14 暂缓）**。
 >
+> **H7 SPI（2026-12-20 21:55）**：`src/platform/stm32f4/spi.rs` 完成（SPI1/2/3 主机、AF5、内部自环 BIDIMODE/BIDIOE、`transfer_byte/wait_idle/cr1/sr/clock_hz`）+ 断言 `m7.spi_loopback`；F405 release 构建通过、QEMU ARM 40/40、RISC-V 32/32。**实机未验证**：断电后 `probe-rs list` → `No debug probes were found`（J-Link 未枚举），需重新插 USB 后补跑一次。另修复脚本在 `LC_ALL=C` 下 `$VAR` 紧跟全角字符被吞成变量名的问题（改 `${VAR}`）。
+>
 > **阶段 1 进展（2026-12-20 19:32）**：H1 时钟树 / H2 超时回退 / H3 DWT 校准 / H4 GPIO 复用 / H5 NVIC / **H6 UART**（USART1/2/3 轮询 + RXNE 中断使能；USART1 @115200 PA9–PA10 短接环回 4/4 字节）均已完成并 F405 实机验证（release **43/43**）。下一步 H7 SPI → H8 I2C → H9 DMA → H10 IWDG → H11 复位原因。
 >
 > **（19:10 记录）**：**H1 时钟树 / H2 超时回退 / H3 DWT 校准 / H4 GPIO 复用 / H5 NVIC 均已完成并 F405 实机验证**（F405 release **42/42**；168 MHz；单次切换估计 5.5 µs）。期间发现并修复 **KI-036**（tickless 批量到期后未立即重装 SysTick → 节拍可能长期按 500 Hz 走、`ticks()` 慢一倍）。下一步 H6 UART → H7 SPI → H8 I2C → H9 DMA → H10 IWDG → H11 复位原因。：**H1 时钟树 / H2 超时回退 / H3 SysTick+DWT 校准已完成并 F405 实机验证**（HSE 8 MHz → PLLM8/N336/P2/Q7 → 168 MHz；AHB168/APB1 42/APB2 84；5 WS；`src/platform/stm32f4/clock.rs`；断言 `m7.clock_tree_hse_pll`；F405 release **41/41**，`realtime` tick avg 167973 cy、drift +1015~+2945 ppm、单次切换估计 5.6 µs）。下一步 H4 GPIO 复用 → H5 NVIC → H6 UART → H7 SPI → H8 I2C → H9 DMA → H10 IWDG → H11 复位原因。

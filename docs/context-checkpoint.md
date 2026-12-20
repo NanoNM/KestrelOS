@@ -11,6 +11,15 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第三十八轮（最新，2026-12-20）—— **H7 SPI 代码完成**（实机待补：断电后 J-Link 未枚举）；脚本全角字符拼接修复
+
+- 用户「开始吧 刚才断电了」：先确认环境 —— `probe-rs list` → **`No debug probes were found`**（断电后 J-Link 不再枚举；`/dev/cu.usbmodem*` 也没有），因此**本轮无法烧录**，F405 实机证据留到 USB 恢复后补。
+- 新 `src/platform/stm32f4/spi.rs`（H7）：`Instance::{Spi1,Spi2,Spi3}`（SPI1 0x40013000 APB2 / SPI2 0x40003800、SPI3 0x40003C00 APB1；RCC_APB2ENR bit12 / APB1ENR bit14,15）；`Config::mode0(div_log2)`、`mode0_loopback(div_log2)`；`init(inst,sck,miso,mosi,cfg)`：三脚 AF5 复用推挽 → 开时钟 → CR1=`BR<<3 | MSTR | SSM | SSI | SPE`（可选 CPOL/CPHA、`BIDIMODE|BIDIOE` 内部自环）；`transfer_byte`（等 TXE→写 DR→等 RXNE→读 DR；OVR/MODF/FRE/CRCERR → `SpiError::Hardware`；自旋上限 → `Timeout`）、`wait_idle`（BSY=0）、`cr1()/cr2()/sr()/clock_hz()`（分频从硬件读回重算；SPI1 /16 = 5.25 MHz）。
+- 新断言 `m7.spi_loopback`（F405/F407）：CR1 读回 `MSTR|SPE|SSM|SSI|BIDIMODE|BIDIOE` 与 `BR` 字段、`clock_hz == pclk2/16`、内部自环发 4 收 4 (`0x55/0xAA/0x5A/0xA5`)、`SR` 无错误、`wait_idle` 成立。**F405 release 构建通过**（未烧录）。
+- 脚本健壮性修复（真实 bug）：`run.sh`/`scripts/hw.sh`/`scripts/status.sh` 里 `$QEMU_BIN（arch=…）` 这类「变量紧跟中文全角括号」在 `LC_ALL=C`（本会话被执行环境注入，与中文注释冲突）下被 bash 3.2 当作变量名一部分 → `run.sh: line 157: QEMU_BIN（: unbound variable`，QEMU 自测直接失败。已把所有 `$VAR` 紧跟非 ASCII 字符处改为 `${VAR}`（run.sh 7 处、hw.sh 5 处、status.sh 9 处），`bash -n` 通过。这也解释了「之前能跑、这次不能」——环境 locale 变了，脚本本身对 locale 敏感。
+- 回归（本轮做实）：QEMU ARM `./run.sh --check --selftest` → **40/40** + 内核纯度 OK；RISC-V → **32/32**。F405 实机：**待补**（探针不可见）。
+- 文档：STATUS §5.1 加 H7 行（🟨 代码已落、实机 `NOT VERIFIED` + 探针原因）、§9/§12；roadmap §8.5 H7 行 + §8 行；本文件、handover。
+
 ### 第三十七轮（最新，2026-12-20）—— 阶段 1 **H6 UART 完成**：`src/platform/stm32f4/uart.rs`（USART1/2/3）+ F405 **PA9/PA10 短接环回 43/43**
 
 - 用户告知 PA9/PA10 已短接（可做真实环回）。新 `src/platform/stm32f4/uart.rs`：`Instance::{Usart1,Usart2,Usart3}`（基址 0x40011000/0x40004400/0x40004800；APB2/APB1 时钟取自 `clock::info()`；NVIC 号 37/38/39）；`compute_brr = (pclk + baud/2)/baud`（OVER8=0，BRR=16×USARTDIV；校验 BRR∈[16,0xFFFF]）；`init(inst,tx,rx,baud)`：`gpio::init_alt(TX,7,PushPull,None)` + `init_alt(RX,7,..,Pull::Up)` → 开 RCC → 写 BRR → `CR1=UE|TE|RE` → 返回 `Uart`；轮询 API `write_byte/flush/try_read_byte/read_byte_timeout(spin_limit)/write`、`brr()/effective_baud()/cr1()/status()`；`enable_rx_irq()/disable_rx_irq()`（`CR1.RXNEIE` + NVIC 优先级 0x80）。

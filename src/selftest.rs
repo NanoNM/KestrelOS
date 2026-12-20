@@ -2053,6 +2053,74 @@ fn check_tick_load(tally: &mut Tally) {
 /// 禁用态下软件挂起 → `is_pending=true` → 清零 → `false`；`enable` → `is_enabled=true` →
 /// `disable` → `false`；`set_priority(0x80)` → 读回 0x80（高 4 位有效），最后恢复 0。
 /// 全程该 IRQ 未被使能地挂着 → 不会进入 handler，不影响调度。
+/// H7（STM32F4 实机）：SPI1 主机寄存器配置 + 内部自环（BIDIMODE/BIDIOE）收发。
+///
+/// 判据：
+/// 1. `init` 成功；`CR1` 读回含 `MSTR|SPE|SSM|SSI|BIDIMODE|BIDIOE` 且 `BR` 字段 == 配置分频；
+/// 2. `clock_hz()` == `pclk2 / 分频比`（84 MHz /16 = 5.25 MHz，读回重算不是常量）；
+/// 3. **内部自环**：SPI 在该模式下把发送移位输出接到接收移位输入 → 发什么收什么；
+///    发 4 字节（0x55/0xAA/0x5A/0xA5）逐字节读回相等；
+/// 4. `SR` 无 `OVR/MODF/FRE/CRCERR`；`wait_idle()` 能等到 `BSY=0`。
+#[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
+fn check_spi_loopback(tally: &mut Tally) {
+    use crate::platform::stm32f4::spi;
+    use crate::platform::{Pin, Port};
+
+    let sck = Pin::new(Port::A, 5);
+    let miso = Pin::new(Port::A, 6);
+    let mosi = Pin::new(Port::A, 7);
+    let cfg = spi::Config::mode0_loopback(4); // /16
+    let Ok(sp) = spi::init(spi::Instance::Spi1, sck, miso, mosi, cfg) else {
+        crate::kprintln!("  [diag] spi init failed");
+        tally.check("m7.spi_loopback", false);
+        return;
+    };
+    let cr1 = sp.cr1();
+    let need = (1 << 2) | (1 << 6) | (1 << 9) | (1 << 8) | (1 << 15) | (1 << 14);
+    let br_field = (cr1 >> 3) & 0b111;
+    let cr1_ok = cr1 & need == need && br_field == (4 - 1);
+    let pclk2 = crate::platform::stm32f4::clock::info().pclk2_hz;
+    let clock_hz = sp.clock_hz();
+    let clock_ok = clock_hz == pclk2 / 16;
+
+    let pattern = [0x55u8, 0xAA, 0x5A, 0xA5];
+    let mut got = [0u8; 4];
+    let mut ok_count = 0usize;
+    let mut hw_err = false;
+    for (i, &b) in pattern.iter().enumerate() {
+        match sp.transfer_byte(b) {
+            Ok(r) => {
+                got[i] = r;
+                ok_count += 1;
+            }
+            Err(spi::SpiError::Hardware) => hw_err = true,
+            Err(_) => break,
+        }
+    }
+    let idle_ok = sp.wait_idle();
+    let sr = sp.sr();
+    let no_errors = sr & ((1 << 4) | (1 << 5) | (1 << 6) | (1 << 8)) == 0 && !hw_err;
+    let loop_ok = ok_count == pattern.len() && got == pattern;
+    let ok = cr1_ok && clock_ok && loop_ok && no_errors && idle_ok;
+    crate::kprintln!(
+        "  [diag] spi cr1={:#06x} br={} clock_hz={} (pclk2/16={}) sent={} got={:#04x},{:#04x},{:#04x},{:#04x} idle_ok={} no_errors={} sr={:#06x} ok={}",
+        cr1,
+        br_field,
+        clock_hz,
+        pclk2 / 16,
+        ok_count,
+        got[0],
+        got[1],
+        got[2],
+        got[3],
+        idle_ok,
+        no_errors,
+        sr,
+        ok
+    );
+    tally.check("m7.spi_loopback", ok);
+}
+
 /// H6（仅 F405：实机 PA9/PA10 已短接成环回）：USART1 8N1 收发环回 + 寄存器读回。
 ///
 /// 判据：
@@ -3278,6 +3346,9 @@ extern "C" fn orch_entry() -> ! {
     // H6（仅 F405：PA9/PA10 已短接）：USART1 环回。
     #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
     check_uart_loopback(&mut tally);
+    // H7（STM32F4）：SPI1 内部自环。
+    #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
+    check_spi_loopback(&mut tally);
 
     // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
     #[cfg(feature = "arch-armv7m")]
