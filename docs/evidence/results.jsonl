@@ -11,9 +11,16 @@
 {"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was 40/40)", "commit": "adb1cda", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-40-2026-12-20.log", "note": "hw.sh；旧记录（HSI 16 MHz 基线），已被 41/41 时钟验证运行取代"}
 {"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "adb1cda", "date": "2026-12-20", "log": "-", "note": "run.sh"}
 {"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was 40/40)", "commit": "a499db9", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-41-clock-2026-12-20.log", "note": "hw.sh；旧记录（HSI 16 MHz 基线），已被 41/41 时钟验证运行取代"}
-{"platform": "f405", "build": "release", "mode": "selftest", "result": "FAIL", "commit": "a499db9", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-41-clock-2026-12-20.log", "note": "hw.sh"}
-{"platform": "f405", "build": "release", "mode": "selftest", "result": "41/41", "commit": "a499db9", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-41-clock-2026-12-20.log", "note": "hw.sh"}
-{"platform": "f405", "build": "release", "mode": "realtime", "result": "completed", "commit": "a499db9", "date": "2026-12-20", "log": "docs/evidence/f405-realtime-168mhz-2026-12-20.log", "note": "hw.sh"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was FAIL)", "commit": "a499db9", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-41-clock-2026-12-20.log", "note": "hw.sh；旧记录"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was 41/41)", "commit": "a499db9", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-41-clock-2026-12-20.log", "note": "hw.sh；旧记录"}
+{"platform": "f405", "build": "release", "mode": "realtime", "result": "superseded (was completed)", "commit": "a499db9", "date": "2026-12-20", "log": "docs/evidence/f405-realtime-168mhz-2026-12-20.log", "note": "hw.sh；旧记录（tickless 修复前）"}
 {"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "a499db9", "date": "2026-12-20", "log": "-", "note": "run.sh"}
 {"platform": "qemu-riscv", "build": "debug", "mode": "selftest", "result": "32/32", "commit": "a499db9", "date": "2026-12-20", "log": "-", "note": "run.sh"}
 {"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "a499db9", "date": "2026-12-20", "log": "-", "note": "run.sh"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was FAIL)", "commit": "d5ef104", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-42-gpio-nvic-2026-12-20.log", "note": "hw.sh；旧记录"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was FAIL)", "commit": "d5ef104", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-42-gpio-nvic-2026-12-20.log", "note": "hw.sh；旧记录"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was FAIL)", "commit": "d5ef104", "date": "2026-12-20", "log": "/tmp/f405-h3diag.log", "note": "hw.sh；旧记录"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "42/42", "commit": "d5ef104", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-42-gpio-nvic-2026-12-20.log", "note": "hw.sh"}
+{"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "d5ef104", "date": "2026-12-20", "log": "-", "note": "run.sh"}
+{"platform": "qemu-riscv", "build": "debug", "mode": "selftest", "result": "32/32", "commit": "d5ef104", "date": "2026-12-20", "log": "-", "note": "run.sh"}
+{"platform": "f405", "build": "release", "mode": "realtime", "result": "completed", "commit": "d5ef104", "date": "2026-12-20", "log": "docs/evidence/f405-realtime-168mhz-after-tickless-fix-2026-12-20.log", "note": "hw.sh；tickless 批量唤醒立即重装修复后复测"}

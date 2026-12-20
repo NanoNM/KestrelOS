@@ -143,3 +143,73 @@ pub fn read(pin: Pin) -> Option<bool> {
     let m = resolve(pin)?;
     Some((rd(m.idr) >> m.pin) & 1 == 1)
 }
+
+// ---------------------------------------------------------------------------
+// H4（阶段 1）：复用功能（Alternate Function）配置 —— 供 UART/SPI/I2C 使用
+// ---------------------------------------------------------------------------
+
+/// 复用功能引脚的输出驱动类型（OTYPER）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AltDrive {
+    /// 推挽（UART TX、SPI SCK/MOSI/MISO 等）。
+    PushPull,
+    /// 开漏（I2C SCL/SDA：必须配合上拉）。
+    OpenDrain,
+}
+
+/// H4：把引脚配置为**复用功能** `af`（AF0–AF15）：MODER=10（复用）、OTYPER 按 [`AltDrive`]、
+/// PUPDR 按 `pull`，并把 `AFRL/AFRH` 的 4 位字段写为 `af`。返回 `true` 表示平台有该引脚。
+///
+/// 只做引脚级配置：对应外设时钟（USART/SPI/I2C）由外设驱动自己开（见路线图 §8.5 H6–H8）。
+/// `af` > 15 视为非法，返回 `false`（不改寄存器）。
+pub fn init_alt(pin: Pin, af: u8, drive: AltDrive, pull: Pull) -> bool {
+    if af > 15 {
+        return false;
+    }
+    let Some(m) = resolve(pin) else {
+        return false;
+    };
+    let p = m.pin as u32;
+    enable_clock(&m);
+    // MODER[2p+1:2p] = 10：复用功能。
+    let moder = rd(m.moder);
+    wr(m.moder, (moder & !(0b11 << (p * 2))) | (0b10 << (p * 2)));
+    // OTYPER[p]：0 推挽 / 1 开漏。
+    let od = matches!(drive, AltDrive::OpenDrain);
+    let otyper = rd(m.otyper);
+    wr(m.otyper, if od { otyper | (1 << p) } else { otyper & !(1 << p) });
+    // PUPDR[2p+1:2p]：00 无 / 01 上拉 / 10 下拉。
+    let pull_bits: u32 = match pull {
+        Pull::None => 0b00,
+        Pull::Up => 0b01,
+        Pull::Down => 0b10,
+    };
+    let pupdr = rd(m.pupdr);
+    wr(m.pupdr, (pupdr & !(0b11 << (p * 2))) | (pull_bits << (p * 2)));
+    // AFR：AFR[0] 在 GPIO 基址 +0x20（引脚 0–7），AFR[1] +0x24（引脚 8–15）。
+    // PinMap::moder 就是 GPIO 基址（偏移 0），所以 AFR 地址 = moder + 0x20 + (p/8)*4。
+    let afr_addr = m.moder + 0x20 + (p / 8) * 4;
+    let shift = (p % 8) * 4;
+    let afr = rd(afr_addr);
+    wr(afr_addr, (afr & !(0xF << shift)) | ((af as u32) << shift));
+    true
+}
+
+/// H4 诊断/自测：读回引脚的复用配置 → `Some((MODER 两位模式, AF 号, 是否开漏))`。
+/// `MODER 模式`：0 输入、1 输出、2 复用、3 模拟。平台没有该引脚返回 `None`。
+pub fn alt_config(pin: Pin) -> Option<(u32, u8, bool)> {
+    let m = resolve(pin)?;
+    let p = m.pin as u32;
+    let mode = (rd(m.moder) >> (p * 2)) & 0b11;
+    let afr = rd(m.moder + 0x20 + (p / 8) * 4);
+    let af = ((afr >> ((p % 8) * 4)) & 0xF) as u8;
+    let open_drain = (rd(m.otyper) >> p) & 1 == 1;
+    Some((mode, af, open_drain))
+}
+
+/// H4 诊断：读回引脚的 PUPDR 两位（0 无、1 上拉、2 下拉）。
+pub fn pull_config(pin: Pin) -> Option<u32> {
+    let m = resolve(pin)?;
+    let p = m.pin as u32;
+    Some((rd(m.pupdr) >> (p * 2)) & 0b11)
+}

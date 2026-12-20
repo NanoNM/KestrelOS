@@ -16,6 +16,7 @@
 - 内核机制 K1–K17：固定优先级抢占调度/时间片、静态栈池与槽位复用、有界 IPC 队列、信号量/互斥锁（优先级继承、定向移交、限时、递归）、软件定时器、任务通知、tickless idle（ARM）、FPU 上下文保存恢复（ARM）、每任务 CPU 统计、节拍负载计量（`tickstat`）、终止任意任务（`task_terminate`）、每任务栈底护栏、非特权应用创建 API 与每任务栈/数据 MPU 区域（KI-001 切片）。
 - ARM 故障诊断处理器（`arch/armv7m/fault.rs`：UsageFault/BusFault/HardFault → `FAIL-FAST` + `CFSR/HFSR/DFSR/MMFAR/BFAR`）与实机负向用例 `--neg usage-fault`；`console::halt()` 调试器感知忙等。
 - 文档体系：`STATUS.md`（SSOT 唯一状态入口）、`docs/testing.md`、`docs/hardware-validation.md`、`docs/development-roadmap.md`、`CHANGELOG.md`；`scripts/hw.sh`（根 `hw.sh` 兼容垫片）。
+- **阶段 1 硬件基础设施 H4/H5（STM32F405）**：GPIO 复用功能 `gpio::init_alt/alt_config/pull_config`（AF0–AF15、开漏/推挽/上下拉）；`arch/armv7m/nvic.rs`（NVIC 使能/挂起/清除/优先级/活动位）；自测断言 `m7.gpio_alt_and_nvic`。
 - **阶段 1 硬件基础设施 H1–H3（STM32F405）**：`src/platform/stm32f4/clock.rs` 时钟树 HSE 8 MHz → PLL 168 MHz（AHB 168 / APB1 42 / APB2 84 MHz，FLASH 5 WS）、初始化超时回退 HSI 16 MHz（`ClockError::{HseTimeout,PllTimeout,SwitchTimeout}`）、`platform::core_clock_hz()` 运行期频率、SysTick reload 按实际频率；自测断言 `m7.clock_tree_hse_pll`（DWT 校准 168001/168000，回退注入通过）。
 - RISC-V RV32IMAC（QEMU `virt`）第二 ISA 端口：调度/IPC/同步自测与 PMP 护栏、栈溢出负向（作为共享内核回归，不再新增功能）。
 
@@ -28,6 +29,7 @@
 
 ### Fixed
 
+- **KI-036**：tickless 批量到期后未立即重装 SysTick → 若批量唤醒后高优先级任务长期占 CPU，节拍会长期按拉长周期走（F405 实测 336000 周期/拍 = 500 Hz、`ticks()` 慢一倍）→ 批量分支补记后立刻 `cpu::tick_rearm()`。
 - **KI-033**：MPU 区域内存属性改为 Normal 不可缓存（`TEX=0b001`），修复 Cortex-M7 上 `core::fmt` 非对齐读触发 UsageFault → HardFault 停滞（H743 release 自测 37/37）。
 - **KI-034**：无 Usage/Bus/HardFault 诊断处理器（静默死循环）→ 已修（QEMU + F407 实机）。
 - **KI-032**：无法终止其它任务/等待位残留 → `task_terminate` + 等待位清理 + 锁代释放（QEMU + F407 实机）。

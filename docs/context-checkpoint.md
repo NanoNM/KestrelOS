@@ -11,6 +11,16 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第三十六轮（最新，2026-12-20）—— 阶段 1 **H4 GPIO 复用 + H5 NVIC 完成**（F405 实机 **42/42**）；并发现/修复 **KI-036**（tickless 批量唤醒后节拍不恢复 → 时间慢一倍）
+
+- **H4**：`src/platform/gpio.rs` 新增 `AltDrive{PushPull,OpenDrain}`、`init_alt(pin, af, drive, pull)`（MODER=10 复用、OTYPER、PUPDR、`AFR[0/1]`=moder+0x20+(p/8)*4）、`alt_config() -> Option<(mode, af, open_drain)>`、`pull_config()`；`af>15` 拒绝。
+- **H5**：新 `src/arch/armv7m/nvic.rs`（`enable/disable/set_pending/clear_pending/is_enabled/is_pending/is_active/priority/set_priority`，`MAX_IRQ=240`，IPR 只写高 4 位）；`armv7m/mod.rs` 加 `pub mod nvic`。
+- **新断言** `m7.gpio_alt_and_nvic`（仅 F405/F407）：读回 SPI1（PA5/6/7→AF5 推挽）、I2C1（PB6/7→AF4 开漏+上拉）、USART1（PA9/10→AF7 推挽）、非法 AF(16) 拒绝；NVIC 用 USART1 IRQ 37（未开外设时钟、不会误触发）：挂起→清→使能→`priority=0x80` 读回→禁用→恢复，全程不影响调度。
+- **KI-036（🟩 FIXED）**：F405 168 MHz 下 H3 的 DWT 校准量到 **2×**（`calib_avg=335998` vs 168000，drift 也表现为节拍 ~500 Hz）。先怀疑校准方法（跨 32 拍窗口仍 2×），再读 `RVR=0x5207F`（336000 周期）定位：tickless 批量到期分支只补记拍数、没重装 SysTick，等空闲任务 `resume()` 才重装；批量唤醒后高优先级任务长期占 CPU 时空闲排不上 → 节拍长期按拉长周期走，`ticks()` 慢一倍。修复：批量分支 `publish_skipped`/`note_credited` 之后立刻 `cpu::tick_rearm()`（`resume()` 的重装保留，重复无害）。修复后 `calib_avg=167542`（-2‰）、`realtime` tick avg 167973 cy。
+- **F405 实机（各一次）**：`--selftest` → **42/42**（`gpio_nvic … ok=true`、`clock … ok=true`；日志 `docs/evidence/f405-release-selftest-42-gpio-nvic-2026-12-20.log`）；`--realtime` → tick avg 167973 cy、drift +1008~+2347 ppm、ipc_wake 13.46 µs、单次切换估计 **5.51 µs**（`f405-realtime-168mhz-after-tickless-fix-2026-12-20.log`）。
+- 回归：QEMU ARM **40/40**（QEMU 无周期计数器 → 不影响）、RISC-V **32/32**、F407 release 构建通过。
+- 文档：STATUS §5.1（H4/H5 ✅ + 42/42 + realtime 行）、§11 下一阶段改 H6；roadmap §8.5 勾 H4/H5 + §8 行；hardware-validation §3.5；known-issues（KI-036 新条目 + §2 行 + §3 行）；handover；CHANGELOG。**下一步 H6 UART → H7 SPI → H8 I2C → H9 DMA → H10 IWDG → H11 复位原因。**
+
 ### 第三十五轮（最新，2026-12-20）—— 阶段 1 **H1/H2/H3 完成并实机验证**：F405 时钟树 HSE 8 MHz → PLL 168 MHz + 超时回退 + DWT 校准；release **41/41**
 
 - 用户确认 **HSE = 8 MHz**。新 `src/platform/stm32f4/clock.rs`：`init_with_timeout(timeout)` 有界等待 `HSERDY`/`PLLRDY`/`SWS`；PLL：M=8、N=336、P=2、Q=7（PLLSRC=HSE）→ 168 MHz；AHB /1、APB1 /4=42 MHz、APB2 /2=84 MHz；`FLASH_ACR`=5 WS + 预取/ICEN/DCEN（先加 WS 再升频）；失败调 `enter_hsi_fallback()`（SW=HSI→关 PLL/HSE→FLASH 0WS→`HsiFallback` 16 MHz + 错误码）并返回 `ClockError::{HseTimeout,PllTimeout,SwitchTimeout}`。`info()` 从 `RCC_CFGR` 读回分频算总线频率；`registers()` 诊断读回；`selftest_fallback_probe()` 以 0 超时注入回退分支；`reset_flags()` 预留 H11。

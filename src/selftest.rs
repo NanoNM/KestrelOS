@@ -2043,6 +2043,88 @@ fn check_tick_load(tally: &mut Tally) {
 ///    随后 `clock::init()` 必须恢复到 168 MHz；
 /// 5. **H3 DWT 校准**：用 DWT 实测 1 ms 内的周期数，与 `sysclk_hz()/TARGET_TICK_HZ` 比较，
 ///    偏差需在 ±2% 内（HSI 未校准/晶振容差留余量；明显失配说明 CORE_CLOCK_HZ 与真实频率不一致）。
+/// H4/H5（仅 STM32F4 平台）：GPIO 复用功能（AF）配置读回 + NVIC 中断管理读回。
+///
+/// H4：把三组外设引脚配成它们要用的 AF 并**从寄存器读回**验证：
+/// SPI1（PA5 SCK / PA6 MISO / PA7 MOSI → AF5 推挽）、I2C1（PB6 SCL / PB7 SDA → AF4 开漏 + 上拉）、
+/// USART1（PA9 TX / PA10 RX → AF7 推挽）。验证后把引脚恢复为浮空输入（不留副作用）。
+///
+/// H5：用"未开外设时钟、不会自行触发"的 USART1 IRQ（37）做 NVIC 读回：
+/// 禁用态下软件挂起 → `is_pending=true` → 清零 → `false`；`enable` → `is_enabled=true` →
+/// `disable` → `false`；`set_priority(0x80)` → 读回 0x80（高 4 位有效），最后恢复 0。
+/// 全程该 IRQ 未被使能地挂着 → 不会进入 handler，不影响调度。
+#[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
+fn check_gpio_nvic(tally: &mut Tally) {
+    use crate::platform::gpio::{self, AltDrive, Pull};
+    use crate::platform::{Pin, Port};
+    use crate::arch::armv7m::nvic;
+
+    // ---- H4：GPIO 复用 ----
+    let spi1 = [(Pin::new(Port::A, 5), 5u8), (Pin::new(Port::A, 6), 5), (Pin::new(Port::A, 7), 5)];
+    let i2c1 = [(Pin::new(Port::B, 6), 4u8), (Pin::new(Port::B, 7), 4)];
+    let usart1 = [(Pin::new(Port::A, 9), 7u8), (Pin::new(Port::A, 10), 7)];
+    let mut spi_ok = true;
+    for (pin, af) in spi1 {
+        let set = gpio::init_alt(pin, af, AltDrive::PushPull, Pull::None);
+        let rb = gpio::alt_config(pin);
+        spi_ok &= set && matches!(rb, Some((2, a, false)) if a == af);
+        let _ = gpio::init_input(pin, Pull::None);
+    }
+    let mut i2c_ok = true;
+    for (pin, af) in i2c1 {
+        let set = gpio::init_alt(pin, af, AltDrive::OpenDrain, Pull::Up);
+        let rb = gpio::alt_config(pin);
+        let pu = gpio::pull_config(pin);
+        i2c_ok &= set && matches!(rb, Some((2, a, true)) if a == af) && pu == Some(1);
+        let _ = gpio::init_input(pin, Pull::None);
+    }
+    let mut usart_ok = true;
+    for (pin, af) in usart1 {
+        let set = gpio::init_alt(pin, af, AltDrive::PushPull, Pull::None);
+        let rb = gpio::alt_config(pin);
+        usart_ok &= set && matches!(rb, Some((2, a, false)) if a == af);
+        let _ = gpio::init_input(pin, Pull::None);
+    }
+    // 非法 AF（>15）必须被拒绝且不改寄存器。
+    let bad_af_rejected = !gpio::init_alt(Pin::new(Port::A, 9), 16, AltDrive::PushPull, Pull::None);
+
+    // ---- H5：NVIC ----
+    const USART1_IRQ: u16 = 37;
+    nvic::disable(USART1_IRQ);
+    nvic::clear_pending(USART1_IRQ);
+    let start_clear = !nvic::is_enabled(USART1_IRQ) && !nvic::is_pending(USART1_IRQ);
+    nvic::set_pending(USART1_IRQ);
+    let pend_set = nvic::is_pending(USART1_IRQ);
+    nvic::clear_pending(USART1_IRQ);
+    let pend_clr = !nvic::is_pending(USART1_IRQ);
+    nvic::enable(USART1_IRQ);
+    let en_set = nvic::is_enabled(USART1_IRQ);
+    nvic::set_priority(USART1_IRQ, 0x80);
+    let prio_rb = nvic::priority(USART1_IRQ);
+    nvic::disable(USART1_IRQ);
+    let en_clr = !nvic::is_enabled(USART1_IRQ);
+    nvic::set_priority(USART1_IRQ, 0x00);
+    let prio_restored = nvic::priority(USART1_IRQ) == 0x00;
+    let nvic_ok = start_clear && pend_set && pend_clr && en_set && en_clr && prio_rb == 0x80 && prio_restored;
+
+    let ok = spi_ok && i2c_ok && usart_ok && bad_af_rejected && nvic_ok;
+    crate::kprintln!(
+        "  [diag] gpio_nvic spi1_af5={} i2c1_af4_od={} usart1_af7={} bad_af_rejected={} nvic_pending_set={} pending_clr={} enable={} disable={} prio_rb={:#04x} prio_restored={} ok={}",
+        spi_ok,
+        i2c_ok,
+        usart_ok,
+        bad_af_rejected,
+        pend_set,
+        pend_clr,
+        en_set,
+        en_clr,
+        prio_rb,
+        prio_restored,
+        ok
+    );
+    tally.check("m7.gpio_alt_and_nvic", ok);
+}
+
 #[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
 fn check_clock_tree(tally: &mut Tally) {
     use crate::platform::stm32f4::clock;
@@ -2059,28 +2141,28 @@ fn check_clock_tree(tally: &mut Tally) {
     let after_fallback = clock::init();
     let restored = after_fallback.is_ok() && clock::sysclk_hz() == clock::SYSCLK_PLL_HZ;
 
-    // H3：DWT 实测。**跨节拍边界**取样：在任务上下文里轮询 `time::ticks()`，一旦发现变化就立刻
-    // 读 DWT 计数器；连续取 5 个边界（4 个完整周期）求平均，避免"从任意相位开始只量到一拍余量"
-    // 的错误做法（首次实现就是这样，量到 150435 vs 168000）。轮询延迟（几条指令）与 ISR 抢占
-    // 可能带来的误差被 4 个周期平均摊薄到 ≤1% 量级。
+    // H3：DWT 实测。取一段**节拍数已知**的窗口：记下 DWT 与 `ticks()`，忙等到节拍前进
+    // `H3_WINDOW_TICKS` 拍，再读两者求平均"每拍周期数"，与 `sysclk_hz()/TARGET_TICK_HZ` 比较。
+    // 为什么不用"抓相邻 5 个边界"：那依赖轮询能一拍不漏地看到每次 `ticks()` 变化，实测在
+    // 49 MHz/168 MHz 下偶发只看到每隔一拍的变化（4 个"边界"实际跨了 8 拍 → 误报 2×）；
+    // 用"总拍数已知的窗口"则不受边界漏检影响，端点检测延迟被窗口长度摊薄。
+    const H3_WINDOW_TICKS: u32 = 32;
     let calib = if crate::platform::current::cycles().is_some() {
-        let mut samples: [u32; 5] = [0; 5];
-        let mut got = 0usize;
-        let mut last = crate::kernel::time::ticks();
+        let start_tick = crate::kernel::time::ticks();
+        let start_cycles = crate::platform::current::cycles().unwrap_or(0);
         let mut guard = 0u32;
-        while got < 5 && guard < 40_000_000 {
-            guard = guard.wrapping_add(1);
-            let now = crate::kernel::time::ticks();
-            if now != last {
-                last = now;
-                samples[got] = crate::platform::current::cycles().unwrap_or(0);
-                got += 1;
+        let mut dt = 0u32;
+        loop {
+            dt = crate::kernel::time::ticks().wrapping_sub(start_tick);
+            if dt >= H3_WINDOW_TICKS || guard >= 200_000_000 {
+                break;
             }
+            guard = guard.wrapping_add(1);
         }
-        if got == 5 {
-            let total = samples[4].wrapping_sub(samples[0]);
-            let periods = 4u32;
-            let avg = total / periods;
+        let end_cycles = crate::platform::current::cycles().unwrap_or(start_cycles);
+        if dt >= H3_WINDOW_TICKS {
+            let total = end_cycles.wrapping_sub(start_cycles);
+            let avg = total / dt;
             let nominal = clock::sysclk_hz() / crate::platform::stm32f4::TARGET_TICK_HZ;
             let dev_permille = if nominal == 0 {
                 0
@@ -2095,7 +2177,7 @@ fn check_clock_tree(tally: &mut Tally) {
         None
     };
     let calib_ok = match calib {
-        Some((_, _, _, dev)) => dev.abs() <= 20, // ±2%（含 ISR/轮询采样误差）
+        Some((_, _, _, dev)) => dev.abs() <= 30, // ±3%（32 拍窗口，端点检测延迟 ≤1 拍 → ≤3.1%）
         None => true,                            // 无计数器（QEMU）→ 不适用
     };
     let ok = info.source == clock::ClockSource::HsePll
@@ -3111,6 +3193,9 @@ extern "C" fn orch_entry() -> ! {
     // H1/H2/H3（仅 STM32F4 实机平台）：时钟树 / 回退 / DWT 校准。
     #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
     check_clock_tree(&mut tally);
+    // H4/H5（仅 STM32F4 实机平台）：GPIO 复用配置 + NVIC 中断管理。
+    #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
+    check_gpio_nvic(&mut tally);
 
     // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
     #[cfg(feature = "arch-armv7m")]

@@ -79,6 +79,7 @@ use crate::kernel::time;
 
 pub mod fault;
 pub mod mpu;
+pub mod nvic;
 pub mod switch;
 pub mod syscall;
 pub mod task;
@@ -296,6 +297,11 @@ fn SysTick() {
         // 被跨过的拍仍要各发一个节拍事件（对外语义：每拍一个事件；队列满时照常丢弃计数）。
         crate::kernel::tickless::publish_skipped(first, bulk - 1);
         crate::kernel::tickless::note_credited(bulk);
+        // KI-036 修复：批量到期后立刻把 SysTick 恢复为常规逐拍（RVR = 一拍 - 1）。
+        // 否则定时器要等到空闲任务下一次被调度执行 `tickless::resume()` 才重装：若批量唤醒后
+        // 立即有高优先级任务长期占用 CPU（空闲任务一直得不到运行），节拍会一直按拉长的周期走
+        // （实测 RVR=0x5207F → 336000 周期/拍 = 500 Hz 而不是 1 kHz），时间变慢。
+        cpu::tick_rearm();
     }
     // 1. 时间语义前进（并发布节拍事件到有界 IPC 通道）。
     time::on_tick();
