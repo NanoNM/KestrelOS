@@ -67,6 +67,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 - [ ] 平台时钟树（F407，HSE = 8 MHz）：`RCC_CR.HSEON` 等 `HSERDY` → 配 `FLASH_ACR`（168 MHz 需 **5 WS** + 预取/指令数据缓存使能）→ `PLLCFGR`：**PLLM=8（8/8=1 MHz）、PLLN=336、PLLP=2（→168 MHz）、PLLQ=7（→48 MHz）**，`PLLSRC=HSE` → 开 PLL 等 `PLLRDY` → `CFGR`：`SW=PLL`，AHB `/1 =168 MHz`、APB1 `/4 =42 MHz`、APB2 `/2 =84 MHz`（APB1 定时器时钟 ×2 注意）→ 等 `SWS=PLL`；`CORE_CLOCK_HZ` 改为 168_000_000、`TARGET_TICK_HZ` 保持 1000（reload 167999）；SysTick 仍用核心时钟。
 - [ ] **实测依据**（不是只写配置值）：`realtime` 探针 DWT 读回 168 MHz 下每拍周期数 ≈167999 / 1000 拍 drift；记录 `RCC_CFGR` 读回值；与 16 MHz HSI 基线对比。
 - [ ] 更新 `docs/stm32f407-port-log.md` 的时钟事实与 `docs/realtime-measurements-f407.md`（或新文档）的数字。
+- **H743 时钟（后续）**：板载晶振已确认 **25 MHz HSE + 32.768 kHz LSE**（2026-12-20 用户告知；当前仍 HSI 64 MHz）。H743 的 PLL1/PLL2/PLL3 与电压档/D1–D3 域时钟方案（目标频率 400 MHz 级）待 M9 F407 完成后单独立项，不在本轮改 `src/platform/stm32h743.rs`。
 - **验收**：`realtime` 探针在 168 MHz 重测（不是外推）：单次切换目标 ≤10 µs、IPC 唤醒 ≤25 µs（以实测为准）；SysTick 1000 拍 drift 在 ±几十 ppm 内；F407 release 自测仍全过（计数见 `STATUS.md`，不在此重复）。
 
 ### M10 — **HAL 抽象层（选型 A 已定案）+ SPI / I2C / UART**（飞控相关本轮先不实现；方案见 `STATUS.md` §6）
@@ -177,3 +178,4 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 **HAL 方案要点**（`src/hal/` 新目录；`src/drivers/` 芯片无关驱动；`src/platform/stm32f407|h743` 寄存器实现；`qemu_*` mock；`src/kernel/`、`src/arch/` 不动）：HAL 实现属特权代码，不向非特权任务直接暴露外设（KI-001）；不引入 async 执行器。
 **F407 外设映射（引脚以实际接线为准，待用户确认）**：SPI1/SPI2（PA5/PA6/PA7、PB13/PB14/PB15，片选走 `OutputPin`）、I2C1/I2C2（PB6/PB7、PB10/PB11）、USART1/USART2（PA9/PA10、PA2/PA3）；控制台仍走 RTT，UART 只作外设。
 | 2026-12-20 | **SSOT 整理：本文件由 `flight-controller-roadmap.md` 更名** | 职责收敛为"未来计划"：§1 当前基线移出（指向 `STATUS.md`/`docs/hardware-validation.md`）；原 `STATUS.md` §3 的 P0–P5 大纲与 HAL 方案迁入 §9；实机命令改为 `./scripts/hw.sh`。 |
+| 2026-12-20 | **H743 接入 + 晶振事实（用户告知；只改文档，未执行测试）** | 用户 17:04 告知 H743 已接入，板载 **25 MHz HSE + 32.768 kHz LSE**；硬件事实写入 `docs/hardware-validation.md` §1，STATUS §6/§10 更新为「已接入、待复测」；H743 PLL 方案列为 M9 F407 完成后的后续项。 |

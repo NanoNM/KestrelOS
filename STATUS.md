@@ -16,9 +16,9 @@
 7. 本文件顶部的 `STATUS:AUTOGEN` 区块由 `scripts/status.sh --write` 生成（第二步自动化）；其余字段人工维护，改动时改 §12 时间。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-20 16:47 (Asia/Shanghai)
+- 状态生成时间：2026-12-20 17:05 (Asia/Shanghai)
 - 分支：`main`
-- Commit（区块生成时的 HEAD 快照）：`0381240`（`038124004d2ae946d5697f6c76896bbbf932eed8`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`a014cd1`（`a014cd16af3681fa014d9efabe90f757345ed36e`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
@@ -90,7 +90,7 @@
 | debug 自测 | `NOT VERIFIED`（K13 后待换板复测，预期同 F407） | — | — | 待板子接回 |
 | `--neg usage-fault` | `NOT VERIFIED` | — | — | 待板子接回 |
 | 实时性测量 | `NOT VERIFIED` | — | — | — |
-| 时钟（HSE） | `NOT VERIFIED`（仍 HSI 64 MHz；板载 HSE 频率待确认） | — | — | — |
+| 时钟（HSE） | `NOT VERIFIED`（仍 HSI 64 MHz；板载晶振已确认：**25 MHz HSE + 32.768 kHz LSE**，未切 PLL） | — | — | — |
 
 ## 7. Debug / Release 测试状态
 
@@ -133,7 +133,7 @@
 
 | 阻塞 | 影响 | 需要什么 | 参考 |
 | --- | --- | --- | --- |
-| H743 板未接回 | H743 debug 40/40、`--neg usage-fault`、实时性均为 `NOT VERIFIED`；KI-031 不能转 🟩 | 接回 H743 后各跑一次 | KI-031、`docs/stm32h743-port-log.md` |
+| H743 已接入（2026-12-20 17:04 用户告知，带 25 MHz HSE + 32.768 kHz LSE）但 K13 后未复测 | H743 debug 40/40、`--neg usage-fault`、实时性均为 `NOT VERIFIED`；KI-031 不能转 🟩 | 各跑一次：`./scripts/hw.sh --chip h743 --selftest`、`--debug --selftest`、`--neg usage-fault`、`--realtime` | KI-031、`docs/hardware-validation.md` §3 |
 | M9 需要实机验证 | 时钟/外设时序无 168 MHz 数据 | F407 + J-Link（已有）；8 MHz HSE 已确认 | 路线图 M9 |
 | HAL 外设引脚/实例未确认 | SPI/I2C/UART 无法写死平台映射与实机自检 | 用户确认引脚/实例/回环方式 | STATUS 历史讨论、路线图 M10 |
 | 无其他硬件相关有效错误 | — | — | KI-035 为 QEMU 偶发，**归档**不修 |

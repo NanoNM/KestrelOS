@@ -11,6 +11,13 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第三十二轮（最新，2026-12-20）—— 用户告知：H743 已接入，板载 25 MHz HSE + 32.768 kHz LSE（只写入文档，未跑测试）
+
+- **新硬件事实**：用户 2026-12-20 17:04 告知「我现在接入了 h743 25m 和 32.768k晶振」→ **STM32H743 板已接入**（可做 P0 复测）；H743 板载晶振：**25 MHz = HSE（系统时钟源）**、**32.768 kHz = LSE（RTC 低速）**。H743 当前仍 HSI 64 MHz、未切 PLL。
+- 文档：`docs/hardware-validation.md` §1 H743 晶振/时钟行 + §3 待复测行改为「板子已于 2026-12-20 17:04 接回」；`STATUS.md` §6 H743 时钟行、§10 阻塞表改为「已接入、K13 后未复测」；`docs/development-roadmap.md` M9 增加 H743 时钟后续项（25 MHz HSE/32.768 kHz LSE，PLL 方案待 F407 M9 后立项，不在此轮改 `src/platform/stm32h743.rs`）与 §8 进度行。
+- **下一步（等用户确认执行）**：P0 H743 复测，每次只跑一次：`./scripts/hw.sh --chip h743 --selftest --speed 1000`（K13 后应为 40/40）→ `--debug --selftest` → `--neg usage-fault` →（可选）`--realtime`；结果日志入 `docs/evidence/`，更新 `hardware-validation.md` §3、`STATUS.md` §6（KI-031 可转 🟩 若 debug 通过）。注意 F407 与 H743 共用 J-Link；跑 H743 用 `--chip h743`（probe 芯片名 STM32H743ZI）。
+- 未构建、未烧录、未跑测试。
+
 ### 第三十一轮（最新，2026-12-20）—— SSOT 第二步（自动同步机制）+ 目录清理
 
 - **`scripts/status.sh`**（已实测）：`--check`（默认）四项门禁——AUTOGEN 快照新鲜度（快照后仅 docs/脚本提交放行，涉 `src/Cargo/build.rs/user/link*` 要求 `--write`）、当前文档不得写死测试数量（启发式：N/N 且同行含 自测/断言/通过/passed；历史行带「当时/历史」放行；排除进度日志行）、README/STATUS/testing/roadmap/hardware-validation 的相对链接 + STATUS 引用的 `docs/evidence/...` 存在（支持通配）、`docs/evidence/results.jsonl` 每条数字结果（commit + N/N）能在 STATUS.md 找到。`--write` 重写 AUTOGEN（时间/分支/HEAD/版本/最近结果一览）；`--record k=v` 追加 JSONL 并自动刷新 AUTOGEN；`--aggregate`/`--candidates`/`--strict`。
