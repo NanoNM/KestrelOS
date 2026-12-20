@@ -11,6 +11,13 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第二十六轮（最新，2026-12-20）—— 用户提出「接入 HAL 抽象层」：只写入任务大纲/方案，未执行
+
+- 方案落盘 `STATUS.md` §6 与 roadmap M10（`- [ ] **HAL 抽象层**` 置于 SPI 驱动之前）：新增 `src/hal/`（trait 门面 + 错误 + mock，不得含芯片名/寄存器地址，`run.sh --check` 纯度检查扩展到 `src/hal/`）；`src/drivers/` 芯片无关驱动泛型 over trait；`src/platform/stm32f407|h743` 做寄存器实现、`qemu_*` 做 mock；`src/kernel/`、`src/arch/` 不动、内核不依赖 HAL。
+- 默认推荐 **`embedded-hal = "1.0"` trait 作为接口词汇 + 自研平台实现**（可直接复用生态 IMU 驱动；DMA 无对应 trait → 自定义 `hal::Dma`）；厂商 HAL crate（`stm32f4xx-hal`/`stm32h7xx-hal`）不整体接管（依赖树大、与 cortex-m-rt 启动/向量表/RTT 可能冲突、两芯片两套 API），至多可选 `*-pac` 寄存器定义；纯自研 trait 可作为内部细节。**选型待用户确认。**
+- 落地顺序（每步跑一次对应回归）：① 依赖 + `src/hal/mod.rs` + 纯度检查 → ② GPIO 适配 `OutputPin/InputPin`（旧 API 保留）+ `DelayNs`（DWT/SysTick）→ ③ 时钟 M9 由平台内部实现，HAL 只暴露频率 → ④ F407 `SpiBus<u8>` 阻塞 + QEMU mock 设备 + 实机环回/WHO_AM_I 一次 → ⑤ DMA trait + SPI+DMA + IMU 驱动 → ⑥ H743 复用、PWM/RC。
+- 边界：HAL 实现属特权代码，不向非特权任务直接暴露外设（KI-001）；不引入 async 执行器。**未构建/未改代码**。
+
 ### 第二十五轮（最新，2026-12-20）—— 按外部技术分析报告调整后续任务大纲（**只改文档，未执行任何任务**）
 
 - 输入：ChatGPT 静态分析报告《KestrelOS 项目技术分析报告》（基线 `d60ef01`，未构建/未连硬件）。结论：内核基础已具备向飞控底座演进条件，但**不再横向加架构/内核特性**，应以 STM32F407/H743 实机为主线补齐 时钟 → SPI/DMA/IMU → PWM/RC → 安全与实时性证据 → 应用层；RISC-V 只做共享内核回归。

@@ -80,9 +80,10 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 - [ ] 更新 `docs/stm32f407-port-log.md` 的时钟事实与 `docs/realtime-measurements-f407.md`（或新文档）的数字。
 - **验收**：`realtime` 探针在 168 MHz 重测（不是外推）：单次切换目标 ≤10 µs、IPC 唤醒 ≤25 µs（以实测为准）；SysTick 1000 拍 drift 在 ±几十 ppm 内；F407 release 自测**当前 37 条全过**（已在 2026-12-20 实测通过；旧基线为 25/25）。
 
-### M10 — SPI + DMA 读 IMU
+### M10 — SPI + DMA 读 IMU（含 **HAL 抽象层**，2026-12-20 用户提出；方案见 `STATUS.md` §6，选型待确认）
 
-- [ ] 平台增加 SPI 外设抽象与驱动（`platform::spi`），片选引脚用 `Pin`/`platform::gpio`；DMA 通道与缓冲区放 **SRAM**（CCM 不可 DMA，注意 F407 的 CCM 已用于启动栈与 RTT 缓冲）。
+- [ ] **HAL 抽象层**（优先于 SPI 驱动）：新增 `src/hal/`（trait 门面 + 错误 + mock，**不含芯片名/寄存器**）；默认推荐 `embedded-hal` 1.0 trait（`OutputPin/InputPin`、`SpiBus/SpiDevice`、`I2c`、`DelayNs`、`SetDutyCycle`）+ 自研平台实现 + 自定义 `hal::Dma` trait；厂商 HAL crate 不整体接管（可选只用 `*-pac` 寄存器定义）。`run.sh --check` 纯度检查扩展到 `src/hal/`。先做 GPIO 适配（`platform::gpio` 实现 `OutputPin/InputPin`，旧 API 保留）与 `DelayNs`（DWT/SysTick），QEMU 用 mock 设备验证驱动逻辑，实机一次验证。
+- [ ] 平台增加 SPI 外设抽象与驱动（`platform::spi`，实现 `hal::SpiBus`/`SpiDevice`），片选引脚用 `Pin`/`platform::gpio`；DMA 通道与缓冲区放 **SRAM**（CCM 不可 DMA，注意 F407 的 CCM 已用于启动栈与 RTT 缓冲）。
 - [ ] 数据就绪（DRDY）外部中断：平台提供"注册中断处理"的抽象；ISR 只做时间戳 + 投递/置标志，解算放任务（队列/信号量唤醒已有 API）。
 - [ ] 用户侧示例 IMU 读任务（`user/`）：1 kHz 采样并打印时间戳差值统计。
 - **验收**：实机采样周期 jitter 实测（文档记录）；数据 CRC/WHOAMI 正确；与 `realtime` 探针共存不丢拍；`docs/stm32f407-port-log.md` 增加外设事实。
@@ -160,3 +161,4 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 | 2026-12-20 | **K17：非特权应用创建 API + 每任务数据区（KI-001 切片）** | `tasks::task_create_unprivileged` + `UserStack1024`/`UserData256` + `TaskStack::prepare_raw` + MPU 区域 4（栈）/5（数据区）按任务装撤；断言 `m7.unprivileged_app_api`（T40）通过 → ARM QEMU **40/40**（debug ×3、release ×3）、RISC-V 32/32、负向 8 项全过。实机待复位复测；KI-001 仍 OPEN（余项见登记册）。 |
 | 2026-12-20 | **F407 复位后实机全量复测：release/debug 40/40、`--neg usage-fault` 通过** | `./hw.sh --selftest` 40/40、`--debug --selftest` 40/40（`tick_load measured=true samples=150 last=2165 max=5128 budget=16000 overruns=0`；`task_terminate … idle_idx=1 idle_protected=true`；`unpriv_app … magic=0x5a5aa5a5 … ok=true`）；`--neg usage-fault` → `FAIL-FAST: UsageFault…` + `CFSR=0x00010000`，停机后 SWD 仍可读；`--app` 正常。日志 `docs/evidence/f407-*-40-2026-12-20.log`。KI-034 实机闭环；KI-031 F407 侧再次确认（H743 待换板）。 |
 | 2026-12-20 | **任务大纲调整（按外部技术分析报告；只改文档，未执行）** | 新增根目录 `STATUS.md` 作为唯一当前状态入口（基线证据表 + P0–P5 任务大纲 + 归档项）；路线图顶部优先级改为 P0 硬件基线 → P1 M9 时钟 → P2 M10 SPI/DMA/IMU → P3 M11 PWM/RC → P4 M12 实时性证据 + M13 安全 → P5 M14 飞控应用；RISC-V 只做回归、内核遗留项降为按需、KI-035 归档不修；**修正文档漂移**：F407 实机 38/38→40/40（release/debug）、roadmap 基线与 debug 行、README 状态矩阵/`hw.sh` 用法注释的旧数字；回归纪律改为"每项跑一次"。 |
+| 2026-12-20 | **任务大纲调整（HAL 抽象层；只改文档，未执行）** | 用户提出「接入 HAL 抽象层」：写入 `STATUS.md` §6 方案（分层 `user → drivers → hal(trait) → platform 实现 / QEMU mock`，内核/arch 不变且纯度检查扩到 `src/hal/`；推荐 `embedded-hal` 1.0 trait + 自研实现、厂商 HAL crate 不整体接管、DMA 自定义 trait；落地顺序 GPIO→Delay→SPI→mock→DMA→IMU→H743 复用）；M10 增 HAL 清单并置于 SPI 驱动之前；选型待用户确认。 |

@@ -37,7 +37,7 @@ RISC-V 只做共享内核回归（32/32），不加新功能。内核遗留项�
 | --- | --- | --- | --- |
 | P0 | 保住硬件基线可信 | F407 40/40 release/debug + `--neg usage-fault` 证据已在库；H743 接回后 `./hw.sh --chip h743 --selftest`（期望 40/40）→ `--debug --selftest` → `--neg usage-fault`，结果写进端口日志（KI-031 可转 🟩）；SWD 异常按 `docs/stm32f407-port-log.md` §8 恢复，不误判为内核错误 | 进行中（H743 待换板） |
 | P1 | M9 时钟系统（F407 HSE/PLL/Flash 等待周期） | 确认板载 HSE 晶振；配 168 MHz + `FLASH_ACR` 5 WS + 预取；`CORE_CLOCK_HZ=168_000_000`、1 kHz SysTick；用 DWT/SysTick 实测频率与抖动（不是外推），更新 `docs/realtime-measurements-f407.md`；H743 时钟校准同理后续补 | 未开始（下一步） |
-| P2 | M10 最小外设驱动框架：SPI → DMA → IMU | 先 SPI 基础收发，再 DMA 完成通知/错误/超时；接入一款明确型号 IMU（需用户确认型号/接线）；驱动错误与 DMA 超时纳入测试 | 未开始 |
+| P2 | M10 最小外设驱动框架：**先接 HAL 抽象层**（§6）→ SPI → DMA → IMU | 先落 HAL 门面（`embedded-hal` 1.0 风格 trait + 平台实现 + QEMU mock），再 SPI 基础收发、DMA 完成通知/错误/超时；接入一款明确型号 IMU（需用户确认型号/接线）；驱动错误与 DMA 超时纳入测试 | 未开始（HAL 方案见 §6，**待用户确认选型**） |
 | P3 | M11 输入/输出链路：PWM → RC 输入 →（后续）DShot | PWM 定时器输出；RC 输入捕获或串行接收；DShot 等基础定时器+DMA 稳定后再做 | 未开始 |
 | P4 | M12 实时性证据 + M13 安全 | 外部中断延迟、最长关中断、最长临界区、高负载最坏切换/唤醒延迟、栈水位、H743 实测；Watchdog、failsafe、参数存储、故障记录 | 未开始 |
 | P5 | M14 飞控应用层 | 姿态估算、PID、控制分配、模式管理、遥测日志；先仿真/台架 → 无桨 → 受控系留 | 未开始 |
@@ -58,3 +58,32 @@ RISC-V 只做共享内核回归（32/32），不加新功能。内核遗留项�
 ./hw.sh --selftest --speed 1000 --timeout 25            # F407 release 实机（H743 加 --chip h743）
 ./hw.sh --debug --selftest --speed 1000 --timeout 25    # F407 debug 实机
 ```
+
+## 6. HAL 抽象层：拟接入方案（2026-12-20 用户提出「如果想接入 HAL 抽象层」；**尚未实现，待确认选型**）
+
+目标：让外设驱动（SPI/DMA/IMU/PWM/RC）写一次、在 F407/H743 复用、在 QEMU 用 mock 跑通逻辑；用户代码只依赖 trait，不碰寄存器。
+
+**分层（不破坏现有边界）**
+
+```text
+user/ 应用代码            ── 只用 HAL trait（Pin/SpiBus/I2c/Delay/Dma…）
+src/drivers/*             ── 芯片无关驱动（如 IMU），泛型 over HAL trait
+src/hal/  （新）          ── trait 门面 + 错误类型 + mock；**不得出现芯片名/寄存器地址**
+src/platform/stm32f407|h743 ── HAL trait 的寄存器级实现（复用现有 platform::gpio/resolve 思路）
+src/platform/qemu_*       ── HAL 的仿真实现 / 空实现（QEMU 无 SPI，用 mock 设备）
+src/kernel/、src/arch/    ── 保持不变：内核不依赖 HAL，`run.sh --check` 纯度检查扩展到 src/hal/
+```
+
+- **选型建议（默认推荐 A）**：
+  - **A. `embedded-hal` 1.0 trait 作为接口词汇 + 自研平台实现**（推荐）：只加一个 `embedded-hal = "1.0"` 依赖（`no_std`、零成本 trait），实现 `digital::OutputPin/InputPin`、`spi::SpiBus/SpiDevice`、`i2c::I2c`、`delay::DelayNs`、`pwm::SetDutyCycle`；好处是可直接复用生态里的 IMU 驱动 crate，且不引入厂商 HAL 的启动/中断/所有权模型。DMA 无对应 trait → 自定义 `hal::Dma` trait。
+  - B. 厂商 HAL crate（`stm32f4xx-hal` 等）：寄存器与时钟/RCC 代劳，但依赖树大、管脚类型系统与平台层重复、与现有 `cortex-m-rt` 启动/向量表/RTT 控制台可能冲突，且 F407 与 H743 是两套 API；只建议**可选**用 `stm32f4xx-pac`/`stm32h7xx-pac` 换寄存器定义，不整体接管。
+  - C. 纯自研 trait（不用 embedded-hal）：零依赖、贴合现状，但失去生态驱动兼容。可作为 A 的内部实现细节，不必二选一。
+- **边界**：HAL 实现属特权代码（驱动任务/内核态）；**不经 HAL 直接向非特权任务暴露外设**（KI-001 保护域未完整）。异步/中断由 `hal` 自己的阻塞 trait + 平台中断注册抽象承担，不引入 async 执行器。
+- **落地顺序（每步一次对应回归，不重复连跑）**：
+  1. 加 `embedded-hal` 依赖 + `src/hal/mod.rs` 门面与 `run.sh --check` 对 `src/hal/` 的纯度检查；
+  2. GPIO 适配：`platform::gpio` 实现 `OutputPin/InputPin`（旧 API 保留）；`DelayNs` 用 DWT/SysTick；
+  3. 时钟（M9 的 RCC/PLL/Flash WS）作为平台内部实现，HAL 只暴露频率查询；
+  4. F407 `SpiBus<u8>` 阻塞实现 + HAL mock 设备（QEMU selftest 跑驱动逻辑）+ 实机环回/WHO_AM_I 一次；
+  5. DMA 自定义 trait + SPI+DMA，再接 IMU 驱动（`src/drivers/`，泛型 over `SpiDevice`）；
+  6. H743 复用同一 trait 实现；PWM/RC 走 `SetDutyCycle`/`InputPin`。
+- **验收**：同一份驱动代码在 QEMU mock（自测断言）+ F407 实机（一次，日志入 `docs/evidence/`）通过；`src/hal/` 无芯片名（纯度检查）；`src/kernel/` 不引用 HAL。
