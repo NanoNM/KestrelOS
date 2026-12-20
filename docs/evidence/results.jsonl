@@ -56,3 +56,4 @@
 {"platform":"qemu-arm","build":"debug","mode":"selftest","result":"superseded (was FAIL(40/41))","commit":"77ab44d","date":"2026-12-21","log":"-","note":"run.sh；QEMU 偶发（KI-035 归档类：tickless/每任务护栏时序），hal.mock_traits 该次通过；不修，非 HAL 回归"}
 {"platform":"qemu-arm","build":"debug","mode":"selftest","result":"41/41","commit":"77ab44d","date":"2026-12-21","log":"-","note":"run.sh"}
 {"platform":"qemu-arm","build":"debug","mode":"selftest","result":"superseded (was FAIL(40/41))","commit":"77ab44d","date":"2026-12-21","log":"-","note":"run.sh；QEMU 偶发（KI-035 归档类：tickless/每任务护栏时序），hal.mock_traits 该次通过；不修，非 HAL 回归"}
+{"platform":"f405","build":"release","mode":"app","result":"ran","commit":"9db246a","date":"2026-12-21","log":"docs/evidence/f405-app-hal-my-led-2026-12-21.log","note":"hw.sh"}

@@ -11,7 +11,13 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
-### 第四十三轮（最新，2026-12-21）—— 阶段 2 **HAL 门面接入**（`src/hal/`；QEMU ARM 41/41；实机待探针）
+### 第四十四轮（最新，2026-12-21）—— `user/my_led.rs` 用 HAL 重写（F405 实机烧录运行）
+
+- 改动仅 `user/my_led.rs`（+ `user/README.md`）：引脚声明 PB12(LED1)/PB13(LED2)/PD8(BUTTON) 与任务名/栈/优先级不变；任务循环改为泛型 `blink_loop<P: OutputPin + StatefulOutputPin>`（`toggle()`）与 `button_loop<P: InputPin>`（`is_low()`）；`hal_driver` 模块按编译期选择 `hal::stm32f4::GpioPin`（实机）/`hal::mock::MockPin`（其它启用 hal 的平台）/旧 `platform::gpio`（未启用 hal，如 RISC-V `--app`）。
+- 验证：F405 `./scripts/hw.sh --chip f405 --app --speed 1000` → 烧录并运行（`ran`，日志 `docs/evidence/f405-app-hal-my-led-2026-12-21.log`，启动横幅 + 用户代码目录）；QEMU ARM `./run.sh --app --timeout 3` 运行（HAL mock 路径，无崩溃）；F405 / QEMU ARM / RISC-V 三个 app 构建均通过。LED 闪烁与按键为肉眼可见现象，自动化只证"已烧录并运行"。
+- STATUS §5.1 新增应用行、§8、§12 第四十五轮；results.jsonl 自动记录 `f405 release app ran`（commit 9db246a）。
+
+### 第四十三轮（2026-12-21）—— 阶段 2 **HAL 门面接入**（`src/hal/`；QEMU ARM 41/41；实机待探针）
 
 - 用户指示：**先接入 HAL**（阶段 2 选型 A）。本轮做到"接入 + 门面/绑定/mock + 断言 + 纯度检查"，未做 `SpiDevice`/中断/DMA 方向/`src/drivers/`。
 - 依赖：`embedded-hal = { version = "1.0.0", optional = true }`，feature `hal = ["dep:embedded-hal"]`，并加入默认 feature；`scripts/hw.sh` 实机构建统一带 `hal`。
