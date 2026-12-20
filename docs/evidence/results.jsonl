@@ -20,7 +20,11 @@
 {"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was FAIL)", "commit": "d5ef104", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-42-gpio-nvic-2026-12-20.log", "note": "hw.sh；旧记录"}
 {"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was FAIL)", "commit": "d5ef104", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-42-gpio-nvic-2026-12-20.log", "note": "hw.sh；旧记录"}
 {"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was FAIL)", "commit": "d5ef104", "date": "2026-12-20", "log": "/tmp/f405-h3diag.log", "note": "hw.sh；旧记录"}
-{"platform": "f405", "build": "release", "mode": "selftest", "result": "42/42", "commit": "d5ef104", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-42-gpio-nvic-2026-12-20.log", "note": "hw.sh"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was 42/42)", "commit": "d5ef104", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-42-gpio-nvic-2026-12-20.log", "note": "hw.sh；旧记录"}
 {"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "d5ef104", "date": "2026-12-20", "log": "-", "note": "run.sh"}
 {"platform": "qemu-riscv", "build": "debug", "mode": "selftest", "result": "32/32", "commit": "d5ef104", "date": "2026-12-20", "log": "-", "note": "run.sh"}
 {"platform": "f405", "build": "release", "mode": "realtime", "result": "completed", "commit": "d5ef104", "date": "2026-12-20", "log": "docs/evidence/f405-realtime-168mhz-after-tickless-fix-2026-12-20.log", "note": "hw.sh；tickless 批量唤醒立即重装修复后复测"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "superseded (was FAIL)", "commit": "2f7f67a", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-43-uart-2026-12-20.log", "note": "hw.sh；旧记录"}
+{"platform": "f405", "build": "release", "mode": "selftest", "result": "43/43", "commit": "2f7f67a", "date": "2026-12-20", "log": "docs/evidence/f405-release-selftest-43-uart-2026-12-20.log", "note": "hw.sh"}
+{"platform": "qemu-arm", "build": "debug", "mode": "selftest", "result": "40/40", "commit": "2f7f67a", "date": "2026-12-20", "log": "-", "note": "run.sh"}
+{"platform": "qemu-riscv", "build": "debug", "mode": "selftest", "result": "32/32", "commit": "2f7f67a", "date": "2026-12-20", "log": "-", "note": "run.sh"}

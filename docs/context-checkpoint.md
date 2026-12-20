@@ -11,6 +11,14 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第三十七轮（最新，2026-12-20）—— 阶段 1 **H6 UART 完成**：`src/platform/stm32f4/uart.rs`（USART1/2/3）+ F405 **PA9/PA10 短接环回 43/43**
+
+- 用户告知 PA9/PA10 已短接（可做真实环回）。新 `src/platform/stm32f4/uart.rs`：`Instance::{Usart1,Usart2,Usart3}`（基址 0x40011000/0x40004400/0x40004800；APB2/APB1 时钟取自 `clock::info()`；NVIC 号 37/38/39）；`compute_brr = (pclk + baud/2)/baud`（OVER8=0，BRR=16×USARTDIV；校验 BRR∈[16,0xFFFF]）；`init(inst,tx,rx,baud)`：`gpio::init_alt(TX,7,PushPull,None)` + `init_alt(RX,7,..,Pull::Up)` → 开 RCC → 写 BRR → `CR1=UE|TE|RE` → 返回 `Uart`；轮询 API `write_byte/flush/try_read_byte/read_byte_timeout(spin_limit)/write`、`brr()/effective_baud()/cr1()/status()`；`enable_rx_irq()/disable_rx_irq()`（`CR1.RXNEIE` + NVIC 优先级 0x80）。
+- 新断言 `m7.uart_loopback`（仅 `arch-armv7m + platform-stm32f405`）：USART1 @115200 8N1 → `brr=729(expect 729)`、`eff=115226 err_permille=0`、`cr1=0x200c`、逐字节发 4 收 4 `0x55 0xAA 0x5A 0xA5`、`tc_ok=true no_errors=true sr=0x00c0 ok=true`。
+- 调参记录：首版"连发 4 字节再读"→ `sent=4 recv=0`（USART 单字节 RDR 无 FIFO → 第 2 个字节到就 ORE 溢出）；改为**逐字节发一个立刻读一个**后 4/4 一致。说明：RX 溢出是真实现象，固件侧以后要么中断/DMA 收、要么逐字节轮询。
+- 证据：`docs/evidence/f405-release-selftest-43-uart-2026-12-20.log`（F405 release **43/43**，19:32）。回归：QEMU ARM **40/40**（新断言仅 F405 → 计数不变）、RISC-V **32/32**、F407 release 构建通过。
+- 文档：STATUS §5.1（H6 ✅ 行 + 43/43 + §11 改 H7）、roadmap §8.5 勾 H6 + §8 行、hardware-validation §3.5、results.jsonl（旧 F405 selftest 记录标 superseded）、handover、CHANGELOG。**下一步 H7 SPI（SPI1 PA5/6/7 AF5；实机自环：PA7–PA6 短接或用 SPI 内部环回位）→ H8 I2C → H9 DMA → H10 IWDG → H11 复位原因。**
+
 ### 第三十六轮（最新，2026-12-20）—— 阶段 1 **H4 GPIO 复用 + H5 NVIC 完成**（F405 实机 **42/42**）；并发现/修复 **KI-036**（tickless 批量唤醒后节拍不恢复 → 时间慢一倍）
 
 - **H4**：`src/platform/gpio.rs` 新增 `AltDrive{PushPull,OpenDrain}`、`init_alt(pin, af, drive, pull)`（MODER=10 复用、OTYPER、PUPDR、`AFR[0/1]`=moder+0x20+(p/8)*4）、`alt_config() -> Option<(mode, af, open_drain)>`、`pull_config()`；`af>15` 拒绝。
