@@ -161,6 +161,24 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 | 2026-12-20 | **M9 前置事实闭环（用户确认 32.768 kHz = LSE）** | 用户确认板载晶振为 **8 MHz HSE + 32.768 kHz LSE（RTC）**：M9 用 8 MHz HSE → PLL → 168 MHz；LSE/RTC 不用于系统时钟、M9 首切片不启用（M13 若需 RTC 再立项）；H743 HSE 频率另行确认。只改文档，未执行。 |
 | 2026-12-20 | **范围定案：HAL 选型 A；SPI/I2C/UART 都实现；飞控先不做** | 用户指示：晶振 32.768（= LSE/RTC，已记）；F407 采用 **A 方案**（embedded-hal 1.0 trait + 自研平台实现 + QEMU mock，不采用厂商 HAL crate）；**SPI、I2C、UART 三者都要实现**；**飞控相关（PWM/DShot/RC/IMU 业务/姿态解算）本轮先不实现**——M11/M14 暂缓，P3/P5 降后。M10 清单改写为 HAL 门面 → GPIO/Delay → SPI → I2C → UART → 外设自检示例，验收改为 QEMU mock 断言 + F407 实机各一次。只改文档，未执行。 |
 
+## 8.5 阶段 1：硬件基础设施（**最高优先级**，2026-12-20 用户清单；当前目标板 STM32F405）
+
+目标：让系统真正**掌握**硬件，而不只是能在硬件上运行。顺序即依赖：时钟 → 节拍校准 → 中断/GPIO → 串口/SPI/I2C → DMA → 看门狗/复位原因。每一项：代码在 `src/platform/stm32f4*`（芯片相关）+ `src/arch/armv7m/`（CPU 核相关）+ QEMU mock/断言各一次 + F405 实机一次（日志入 `docs/evidence/`，结果只写 `STATUS.md`）。
+
+- [ ] **H1 时钟树管理**：HSI / HSE / PLL / AHB / APB 分频与使能；F405 目标 HSE（频率待确认；典型 8 MHz）→ PLL → 168 MHz；`SYSCLK/HCLK/PCLK1/PCLK2` 读数接口；`CORE_CLOCK_HZ` 与实际一致；上电默认 HSI 16 MHz。
+- [ ] **H2 时钟初始化失败超时与回退**：等 `HSERDY`/`PLLRDY` 带超时（有界自旋）；失败则停 PLL、`SW=HSI`、FLASH 等待周期回退、记录原因（`clock::init() -> Result<ClockInfo, ClockError>`），系统仍可跑；断言 + 实机（隔离 HSE 引脚/未焊晶振不可做 → 用强制超时 0 的注入路径验证回退分支）。
+- [ ] **H3 SysTick / DWT 频率校准**：用 DWT 实测每拍周期数、1000 拍 drift；`clock::calibrate()` 给出实测 `core_hz` 与 ppm 偏差；断言范围；实机记录 F405 数据。
+- [ ] **H4 GPIO 驱动**：现有 `platform::gpio` + `resolve`（输出/输入/上下拉/翻转）；补全复用功能（AF0–AF15）选择供 UART/SPI/I2C 用；实机回读验证。
+- [ ] **H5 NVIC 中断管理**：`arch/armv7m/nvic.rs`（使能/禁用/挂起/清除/优先级/活动位；`ISER/ICER/ISPR/ICPR/IPR`）；平台 IRQ 号常量；自测断言 + 实机（如 EXTI 或 UART RX 中断）。
+- [ ] **H6 UART 串口驱动**：USART1/USART2（TX/RX、波特率由 PCLK 算 BRR、8N1、轮询 + RXNE 中断）；QEMU mock 断言 + F405 实机回显一次（控制台仍走 RTT）。
+- [ ] **H7 SPI 驱动**：SPI1/SPI2 主机（CR1 分频、8/16 位、轮询收发 + 中断/DMA 路径）；QEMU mock + 实机环回或读器件 ID 一次。
+- [ ] **H8 I2C 驱动**：I2C1/I2C2 主机（CCR/TRISE、START/ADDR/DATA/STOP、错误/超时）；QEMU mock + 实机扫描到预期地址或回读一次。
+- [ ] **H9 DMA 驱动**：DMA1/DMA2 流与通道、传输完成/错误/半传输标志、缓冲必须在 SRAM（CCM 不可 DMA）；SPI/UART DMA 收发；QEMU mock + 实机一次。
+- [ ] **H10 独立看门狗 IWDG**：LSI 起振、`KR=0xCCCC` 启动、`RLR` 重载、`KR=0xAAAA` 喂狗、超时复位；断言 + 实机故意不喂验证复位且复位原因=IWDG。
+- [ ] **H11 硬件复位原因检测**：`RCC_CSR` 的 `PINRSTF/PORRSTF/BORRSTF/SFTRSTF/IWDGRSTF/WWDGRSTF/LPWRRSTF` 读取 + `RMVF` 清除；`reset_cause()` 返回枚举；实机分别用按键复位、软件复位（`SCB_AIRCR.SYSRESETREQ`）、IWDG 复位验证一次。
+
+**前置事实待用户确认**：F405 具体型号（丝印，决定 probe-rs 芯片名与 Flash/RAM 容量）与板载 HSE 晶振频率（及是否有 32.768 kHz LSE）。
+
 ## 9. 调整后的优先级与任务大纲（2026-12-20 按外部技术分析报告调整；原 STATUS.md §3 迁入）
 
 原则：不再横向加架构/内核特性；以 **STM32F407/H743 实机为主线**，沿「时钟 → HAL/外设 → 输入输出 → 安全/时序证据 → 应用」推进；RISC-V 只做共享内核回归（32/32）。内核遗留项（KI-001 余项、KI-002 死锁检测/天花板、K15 再优化等）**降为按需**。
@@ -180,3 +198,4 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 | 2026-12-20 | **SSOT 整理：本文件由 `flight-controller-roadmap.md` 更名** | 职责收敛为"未来计划"：§1 当前基线移出（指向 `STATUS.md`/`docs/hardware-validation.md`）；原 `STATUS.md` §3 的 P0–P5 大纲与 HAL 方案迁入 §9；实机命令改为 `./scripts/hw.sh`。 |
 | 2026-12-20 | **H743 接入 + 晶振事实（用户告知；只改文档，未执行测试）** | 用户 17:04 告知 H743 已接入，板载 **25 MHz HSE + 32.768 kHz LSE**；硬件事实写入 `docs/hardware-validation.md` §1，STATUS §6/§10 更新为「已接入、待复测」；H743 PLL 方案列为 M9 F407 完成后的后续项。 |
 | 2026-12-20 | **H743 实机 P0 复测完成（各一次）+ KI-031 闭环** | `./scripts/hw.sh --chip h743 --selftest` release **40/40**；`--debug --selftest` **40/40**（`tick_load max=10714 < budget=64000 overruns=0`）→ KI-031 **🟩 FIXED**（F407+H743）；`--neg usage-fault` 通过（`CFSR=0x00010000`、HFSR 0）；`--realtime` 首次实测：tick spread 33 周期（515 ns）、1000 拍 drift +7015~+7403 ppm、ipc wake avg 90.8 µs、单次切换估计 33.95 µs（HSI 64 MHz 空载）。日志 `docs/evidence/h743-*-2026-12-20.log`；无代码改动。 |
+| 2026-12-20 | **阶段 1「硬件基础设施」清单落盘（用户最高优先级；未开始实现）** | 目标板改为 **STM32F405**（2026-12-20 18:26 用户告知；SWD 实测 CPUID 0x410FC241、IDCODE 0x413、RCC_CR 0x1F2E = HSI 16 MHz 未开 HSE；型号丝印与 HSE 晶振待确认）；新增 §8.5 H1–H11：时钟树 / 超时回退 / SysTick+DWT 校准 / GPIO / NVIC / UART / SPI / I2C / DMA / IWDG / 复位原因；F405 平台支持尚未新增（计划与 F407 共享 F4 代码）。 |

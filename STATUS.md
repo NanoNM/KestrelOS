@@ -16,9 +16,9 @@
 7. 本文件顶部的 `STATUS:AUTOGEN` 区块由 `scripts/status.sh --write` 生成（第二步自动化）；其余字段人工维护，改动时改 §12 时间。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-20 17:10 (Asia/Shanghai)
+- 状态生成时间：2026-12-20 18:28 (Asia/Shanghai)
 - 分支：`main`
-- Commit（区块生成时的 HEAD 快照）：`d9ddb68`（`d9ddb68884e4d1c32b42c9bf57cda8e430a5aea0`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`1ebe894`（`1ebe894f640c456fe9e6d9f2ab6eac917fc2c7e4`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
@@ -47,6 +47,7 @@
 
 - 定位：**实验 / 学习 / 研究级**、面向单核 MCU 的 `no_std` 静态内存 RTOS 内核（Rust）；目标演进为 **STM32F407/H743 飞控底座**，不是适航/量产级飞控。
 - 当前阶段：**内核基础已完成 → 转向硬件底座**：P0 硬件基线（F407 已证；**H743 于 2026-12-20 17:08–17:09 补齐 release/debug 40/40、负向、实时性**）→ **下一步 P1 M9 时钟（需 F407 接回）→ P2 M10 HAL 抽象层 + SPI/I2C/UART**。
+- **当前最高优先级：阶段 1「硬件基础设施」**（2026-12-20 用户清单，路线图 §8.5 H1–H11）：时钟树（HSE/HSI/PLL/AHB/APB）→ 超时回退 → SysTick/DWT 校准 → GPIO → NVIC → UART → SPI → I2C → DMA → IWDG → 复位原因检测；**当前接入的板子为 STM32F405**（F407/H743 已拆除）。
 - **暂停/暂缓**：RISC-V 新功能（只做 32/32 回归）；**飞控相关功能（PWM/DShot/RC/IMU 业务/姿态解算，M11/M14）暂缓**；内核保护域余项/死锁检测/天花板等降为按需；KI-035（QEMU 偶发）归档不修。
 - 路线图与阶段清单：[development-roadmap.md](docs/development-roadmap.md)。
 
@@ -142,7 +143,7 @@
 | 阻塞 | 影响 | 需要什么 | 参考 |
 | --- | --- | --- | --- |
 | ~~H743 待复测~~ → **已解除**（2026-12-20 17:08–17:09 实机完成 release/debug 40/40、负向、实时性） | — | — | `docs/hardware-validation.md` §3 |
-| M9 需要实机验证 | 时钟/外设时序无 168 MHz 数据；F407 当前已拆除（用户 2026-12-20 告知），接回后才能做实机验收 | F407 板接回 + J-Link；8 MHz HSE 已确认 | 路线图 M9 |
+| 当前板为 STM32F405（用户 2026-12-20 18:26 告知） | 尚无 `platform-stm32f405` 平台支持；F405 从未烧录过本仓库固件，实机基线 `NOT VERIFIED`；F407 已拆除 → M9/HAL 的 F407 实机验收暂缓 | 确认 F405 丝印型号（probe-rs 芯片名、Flash/RAM）与 HSE 晶振频率 → 新增共享 F4 平台 + memory.x | 路线图 §8.5、`docs/hardware-validation.md` §3.5 |
 | HAL 外设引脚/实例未确认 | SPI/I2C/UART 无法写死平台映射与实机自检 | 用户确认引脚/实例/回环方式 | STATUS 历史讨论、路线图 M10 |
 | 无其他硬件相关有效错误 | — | — | KI-035 为 QEMU 偶发，**归档**不修 |
 

@@ -30,7 +30,7 @@
 | 2026-12-20（更早） | K13 时点 | release / debug | `./scripts/hw.sh --selftest` | 38/38（当时断言数） | `docs/evidence/f407-{release,debug}-selftest-k13-2026-12-20.log` |
 | 2026-12-19 | M8 后 | release | `./scripts/hw.sh --realtime` | DWT 统计：节拍抖动 12 周期（750 ns）、IPC 唤醒 avg 110.6 µs / max 139.7 µs | `docs/realtime-measurements-f407.md` |
 
-## 3. H743 证据索引
+## 3. H743 证据索引（板子已于 2026-12-20 18:26 被替换为 F405，后续 H743 结果需再换板）
 
 | 日期 | commit | 构建 | 命令 | 结果 | 日志 |
 | --- | --- | --- | --- | --- | --- |
@@ -40,6 +40,20 @@
 | 2026-12-20 17:08 | cc26aef | debug（`opt-level=1`） | `./scripts/hw.sh --chip h743 --debug --selftest --speed 1000 --timeout 30` | **40/40**；`tick_load measured=true samples=101 last=5875 max=10714 budget=64000 overruns=0 ok=true` | `docs/evidence/h743-debug-selftest-40-2026-12-20.log` |
 | 2026-12-20 17:09 | cc26aef | release | `./scripts/hw.sh --chip h743 --neg usage-fault --speed 1000 --timeout 15` | 负向通过：`FAIL-FAST: UsageFault…`、`CFSR=0x00010000`、`HFSR=0x0`、`MMFAR/BFAR 不可用（VALID=0）` | `docs/evidence/h743-neg-usage-fault-2026-12-20.log` |
 | 2026-12-20 17:09 | cc26aef | release | `./scripts/hw.sh --chip h743 --realtime --speed 1000 --timeout 20` | 首次实时性实测（HSI 64 MHz）：tick_interval n=200 min 63953 / avg 63975 / max 63986 cy，spread **33 cy（515 ns）**；drift dt=1000 tick 偏差 **+7403 / +7016 / +7015 ppm**（相对 CPU 时钟）；`ipc_wake` n=200 min 5778 / avg 5811 / max 7992 cy（90.8 / 124.9 µs）；`yield_round_trip` n=200 min 4322 / avg 4347 / max 6746 cy（67.9 / 105.4 µs）；单次切换估计 avg 2173 cy（33.95 µs）/ max 3373 cy（52.70 µs） | `docs/evidence/h743-realtime-2026-12-20.log` |
+
+## 3.5 STM32F405（当前接入的板子；2026-12-20 18:26 用户告知「现在是 h405」）
+
+| 项 | 事实 | 来源 |
+| --- | --- | --- |
+| 探针 | J-Link `1366:0101:000000123456`；`probe-rs info -v`：DPv1、Cortex-M4 TPIU/ETM，ROM Table Designer ST | 2026-12-20 18:2x 实测 |
+| CPUID (`0xE000ED00`) | `0x410FC241` = Cortex-M4 r0p1 | SWD 读取 |
+| DBGMCU_IDCODE (`0xE0042000`) | `0x10076413` → DEV_ID **0x413**（F405/F407/F415/F417 共用，probe-rs 无法自动识别具体型号） | SWD 读取 |
+| RCC_CR (`0x40023800`) | `0x00001F2E` → HSION=1、HSIRDY=1、HSICAL=0x00、HSITRIM=0x1F、**HSEON=0** → 复位后仍运行在 **HSI 16 MHz**，未切 PLL、未开 HSE | SWD 读取 |
+| Flash size / UID 寄存器 | `0x1FFF7A20/22` 读回 0（运行中读取不可靠；`0x1FFF7A14..1C` 有非零 UID）→ 型号与容量待用户看芯片丝印确认 | SWD 读取 |
+| 芯片型号（待确认） | 用户称 F405；需芯片丝印，例：`STM32F405RGT6`（1 MB Flash / 192 KB RAM：128 KB SRAM + 64 KB CCM） | — |
+| 板载晶振（待确认） | HSE 频率（典型 8 MHz；F405 HSE 范围 4–26 MHz）、是否有 32.768 kHz LSE | — |
+| 平台支持 | **尚未新增 `platform-stm32f405`**（当前代码只有 stm32f407/h743）；计划与 F407 共享 F4 平台代码，仅 memory.x（FLASH 1024K / RAM 128K / CCMRAM 64K）与芯片名不同 | — |
+| 实机测试 | 全部 `NOT VERIFIED`（新板尚未烧录过本仓库固件） | — |
 
 ## 4. 实机边界（不得越过）
 
