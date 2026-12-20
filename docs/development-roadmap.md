@@ -171,7 +171,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 - [x] **H4 GPIO 驱动**（2026-12-20 实机完成：`gpio::init_alt/alt_config/pull_config`，SPI1 AF5 / I2C1 AF4 开漏+上拉 / USART1 AF7 读回）：现有 `platform::gpio` + `resolve`（输出/输入/上下拉/翻转）；补全复用功能（AF0–AF15）选择供 UART/SPI/I2C 用；实机回读验证。
 - [x] **H5 NVIC 中断管理**（2026-12-20 实机完成：`src/arch/armv7m/nvic.rs`，IRQ 37 读回使能/挂起/优先级）：`arch/armv7m/nvic.rs`（使能/禁用/挂起/清除/优先级/活动位；`ISER/ICER/ISPR/ICPR/IPR`）；平台 IRQ 号常量；自测断言 + 实机（如 EXTI 或 UART RX 中断）。
 - [x] **H6 UART 串口驱动**（2026-12-20 实机完成：`src/platform/stm32f4/uart.rs`，USART1 @115200 8N1 经 PA9/PA10 短接环回逐字节一致，BRR 由 PCLK2 84 MHz 计算；结果见 STATUS）：USART1/USART2（TX/RX、波特率由 PCLK 算 BRR、8N1、轮询 + RXNE 中断）；QEMU mock 断言 + F405 实机回显一次（控制台仍走 RTT）。
-- [ ] **H7 SPI 驱动**（代码已落 2026-12-20：`src/platform/stm32f4/spi.rs` + 断言 `m7.spi_loopback`；**实机验证待 J-Link 恢复**）：SPI1/SPI2 主机（CR1 分频、8/16 位、轮询收发 + 中断/DMA 路径）；QEMU mock + 实机环回或读器件 ID 一次。
+- [ ] **H7 SPI 驱动**（代码已落 2026-12-20：`src/platform/stm32f4/spi.rs` + 断言 `m7.spi_loopback`；**实机验证待 J-Link 恢复**）：SPI1/SPI2 主机（CR1 分频、8 位或 16 位帧、轮询收发 + 中断/DMA 路径）；实机环回或读器件 ID 一次。
 - [ ] **H8 I2C 驱动**：I2C1/I2C2 主机（CCR/TRISE、START/ADDR/DATA/STOP、错误/超时）；QEMU mock + 实机扫描到预期地址或回读一次。
 - [ ] **H9 DMA 驱动**：DMA1/DMA2 流与通道、传输完成/错误/半传输标志、缓冲必须在 SRAM（CCM 不可 DMA）；SPI/UART DMA 收发；QEMU mock + 实机一次。
 - [ ] **H10 独立看门狗 IWDG**：LSI 起振、`KR=0xCCCC` 启动、`RLR` 重载、`KR=0xAAAA` 喂狗、超时复位；断言 + 实机故意不喂验证复位且复位原因=IWDG。
