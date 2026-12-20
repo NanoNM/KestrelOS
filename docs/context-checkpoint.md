@@ -11,6 +11,15 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第二十九轮（最新，2026-12-20）—— 范围定案：**HAL 选型 A；SPI/I2C/UART 都要实现；飞控相关先不实现**（只写入文档，未执行）
+
+- 用户指示（2026-12-20）：① 晶振 32.768 → 已确认为 **32.768 kHz LSE（RTC 低速晶振）**，F407 系统时钟只用 **8 MHz HSE**（LSE 不用于系统时钟，M9 不启用；M13 若需 RTC 再立项）。② **HAL 采用 A 方案**：`embedded-hal` 1.0 trait 作为接口词汇 + 自研平台寄存器实现 + QEMU mock；**不采用厂商 HAL crate**（至多可选 `*-pac`）。③ **SPI、I2C、UART 三个外设都要实现**（进 HAL 门面 + F407 实机 + QEMU mock）。④ **飞控相关先不实现**：PWM/DShot/RC/IMU 业务/姿态解算/PID → M11、M14 **暂缓**，P3/P5 降后。
+- HAL trait 清单：`digital::{InputPin,OutputPin}`、`spi::{SpiBus<u8>,SpiDevice<u8>}`、`i2c::I2c<SevenBitAddress>`、`serial::{Read<u8>,Write<u8>}`（UART）、`delay::DelayNs`；DMA 与中断注册用自定义 `hal::{Dma, Irq}`（embedded-hal 无对应）。
+- F407 映射（引脚以实际接线为准，用户确认后写死平台 `resolve`）：SPI1/SPI2（PA5/PA6/PA7、PB13/PB14/PB15）、I2C1/I2C2（PB6/PB7、PB10/PB11）、USART1/USART2（PA9/PA10、PA2/PA3）。控制台仍走 RTT，UART 只作外设。
+- 落地顺序：① 依赖 + `src/hal/mod.rs` + 纯度检查扩到 `src/hal/` → ② GPIO 适配 + `DelayNs` → ③ SPI（阻塞 + 中断/DMA；DMA 缓冲放 SRAM，CCM 不可 DMA）→ ④ I2C → ⑤ UART → ⑥ 用户侧"外设自检"示例（SPI 环回/读 ID、I2C 扫描、UART 回显）。每步只跑一次对应回归：QEMU mock 断言 + F407 实机一次，日志入 `docs/evidence/`。
+- 前置依赖：M9 时钟（8 MHz HSE → 168 MHz）仍是 P1；SPI/I2C/UART 的波特率/分频依赖时钟，故 HAL 骨架可先做，外设实机验证建议在 M9 之后。
+- 未改代码、未构建、未跑测试；goal 保持 paused。
+
 ### 第二十八轮（最新，2026-12-20）—— 用户确认晶振：**8 MHz = HSE，32.768 kHz = LSE（RTC）**（只写入文档，未执行）
 
 - 用户答复「32.768」：那颗低频晶振是 **32.768 kHz LSE（RTC 低速晶振）**，不是 32 MHz；F407 系统时钟源用 **8 MHz HSE**（CAN 等对频率敏感的外设注意 HSE 8 MHz 非 25 MHz 的 BOM）。

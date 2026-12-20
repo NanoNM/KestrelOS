@@ -81,15 +81,19 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 - [ ] 更新 `docs/stm32f407-port-log.md` 的时钟事实与 `docs/realtime-measurements-f407.md`（或新文档）的数字。
 - **验收**：`realtime` 探针在 168 MHz 重测（不是外推）：单次切换目标 ≤10 µs、IPC 唤醒 ≤25 µs（以实测为准）；SysTick 1000 拍 drift 在 ±几十 ppm 内；F407 release 自测**当前 37 条全过**（已在 2026-12-20 实测通过；旧基线为 25/25）。
 
-### M10 — SPI + DMA 读 IMU（含 **HAL 抽象层**，2026-12-20 用户提出；方案见 `STATUS.md` §6，选型待确认）
+### M10 — **HAL 抽象层（选型 A 已定案）+ SPI / I2C / UART**（飞控相关本轮先不实现；方案见 `STATUS.md` §6）
 
-- [ ] **HAL 抽象层**（优先于 SPI 驱动）：新增 `src/hal/`（trait 门面 + 错误 + mock，**不含芯片名/寄存器**）；默认推荐 `embedded-hal` 1.0 trait（`OutputPin/InputPin`、`SpiBus/SpiDevice`、`I2c`、`DelayNs`、`SetDutyCycle`）+ 自研平台实现 + 自定义 `hal::Dma` trait；厂商 HAL crate 不整体接管（可选只用 `*-pac` 寄存器定义）。`run.sh --check` 纯度检查扩展到 `src/hal/`。先做 GPIO 适配（`platform::gpio` 实现 `OutputPin/InputPin`，旧 API 保留）与 `DelayNs`（DWT/SysTick），QEMU 用 mock 设备验证驱动逻辑，实机一次验证。
+- [ ] **HAL 抽象层（用户定案选型 A）**：新增 `src/hal/`（trait 门面 + 错误 + mock，**不含芯片名/寄存器**）：`embedded-hal` 1.0 的 `digital::{InputPin,OutputPin}`、`spi::{SpiBus,SpiDevice}`、`i2c::I2c`、`serial::{Read,Write}`（UART）、`delay::DelayNs` + 自定义 `hal::{Dma, Irq}`；厂商 HAL crate 不采用（可选只用 `*-pac` 寄存器定义）。`run.sh --check` 纯度检查扩展到 `src/hal/`。先 GPIO 适配（旧 API 保留）+ `DelayNs`。
+- [ ] **SPI 实现**（F407 平台 + QEMU mock）：阻塞收发 + 中断/DMA 路径（DMA 缓冲放 SRAM，CCM 不可 DMA）；片选走 `OutputPin`。
+- [ ] **I2C 实现**（F407 + QEMU mock）：主机阻塞读写 + 超时/错误映射（`ErrorKind::Other`/`NoAck`）。
+- [ ] **UART 实现**（F407 + QEMU mock）：阻塞收发 + 中断收发；控制台仍走 RTT（UART 只作外设，不替换 console）。
+- [ ] 用户侧示例（`user/`）只做"外设自检"：SPI 环回/读 ID、I2C 扫描、UART 回显；飞控业务（IMU/RC/PWM）**暂缓**。
 - [ ] 平台增加 SPI 外设抽象与驱动（`platform::spi`，实现 `hal::SpiBus`/`SpiDevice`），片选引脚用 `Pin`/`platform::gpio`；DMA 通道与缓冲区放 **SRAM**（CCM 不可 DMA，注意 F407 的 CCM 已用于启动栈与 RTT 缓冲）。
 - [ ] 数据就绪（DRDY）外部中断：平台提供"注册中断处理"的抽象；ISR 只做时间戳 + 投递/置标志，解算放任务（队列/信号量唤醒已有 API）。
 - [ ] 用户侧示例 IMU 读任务（`user/`）：1 kHz 采样并打印时间戳差值统计。
-- **验收**：实机采样周期 jitter 实测（文档记录）；数据 CRC/WHOAMI 正确；与 `realtime` 探针共存不丢拍；`docs/stm32f407-port-log.md` 增加外设事实。
+- **验收（本轮范围）**：`src/hal/` 无芯片名（纯度检查）；同一份 SPI/I2C/UART 代码在 QEMU mock 自测有断言、在 F407 实机各跑**一次**（日志入 `docs/evidence/`）：SPI 环回或读器件 ID、I2C 扫描到预期地址、UART 回显正确；`docs/stm32f407-port-log.md` 增加外设与引脚事实。IMU/飞控链路验收推迟到 M10 后续（暂缓）。
 
-### M11 — 执行器输出与遥控输入
+### M11 — 执行器输出与遥控输入（**暂缓**：用户 2026-12-20「飞控相关先不实现」）
 
 - [ ] TIM PWM 输出（多通道；占空比与频率按电调规格）或 DShot（需要更紧的定时/ DMA）；平台提供 `platform::pwm` 抽象。
 - [ ] RC 输入：PWM 捕获 或 UART 协议（SBUS/IBUS/CRSF）；输入丢失/帧错的显式状态。
@@ -165,3 +169,4 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 | 2026-12-20 | **任务大纲调整（HAL 抽象层；只改文档，未执行）** | 用户提出「接入 HAL 抽象层」：写入 `STATUS.md` §6 方案（分层 `user → drivers → hal(trait) → platform 实现 / QEMU mock`，内核/arch 不变且纯度检查扩到 `src/hal/`；推荐 `embedded-hal` 1.0 trait + 自研实现、厂商 HAL crate 不整体接管、DMA 自定义 trait；落地顺序 GPIO→Delay→SPI→mock→DMA→IMU→H743 复用）；M10 增 HAL 清单并置于 SPI 驱动之前；选型待用户确认。 |
 | 2026-12-20 | **M9 前置事实确认（用户告知晶振；只改文档，未执行）** | 板上有一颗 **8 MHz** 和一颗 **32 MHz** 晶振：F407 取 8 MHz HSE（F407 HSE 上限 26 MHz，32 MHz 不能作其 HSE，待确认是否为 32.768 kHz RTC 晶振或属 H743）；M9 清单写入具体 PLL 参数（PLLM=8/N=336/P=2/Q=7 → 168/48 MHz；AHB 168、APB1 42、APB2 84；FLASH 5 WS）与实测验收。 |
 | 2026-12-20 | **M9 前置事实闭环（用户确认 32.768 kHz = LSE）** | 用户确认板载晶振为 **8 MHz HSE + 32.768 kHz LSE（RTC）**：M9 用 8 MHz HSE → PLL → 168 MHz；LSE/RTC 不用于系统时钟、M9 首切片不启用（M13 若需 RTC 再立项）；H743 HSE 频率另行确认。只改文档，未执行。 |
+| 2026-12-20 | **范围定案：HAL 选型 A；SPI/I2C/UART 都实现；飞控先不做** | 用户指示：晶振 32.768（= LSE/RTC，已记）；F407 采用 **A 方案**（embedded-hal 1.0 trait + 自研平台实现 + QEMU mock，不采用厂商 HAL crate）；**SPI、I2C、UART 三者都要实现**；**飞控相关（PWM/DShot/RC/IMU 业务/姿态解算）本轮先不实现**——M11/M14 暂缓，P3/P5 降后。M10 清单改写为 HAL 门面 → GPIO/Delay → SPI → I2C → UART → 外设自检示例，验收改为 QEMU mock 断言 + F407 实机各一次。只改文档，未执行。 |

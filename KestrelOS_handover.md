@@ -8,7 +8,7 @@
 >
 > **板载晶振（2026-12-20 用户确认）**：8 MHz = HSE（主晶振，F407 取它 → PLL → 168 MHz：PLLM=8/N=336/P=2/Q=7，FLASH 5 WS）；32.768 kHz = LSE（RTC 低速晶振，不用于系统时钟，M9 不启用，M13 若需 RTC 再立项）。
 >
-> **HAL 抽象层（2026-12-20 用户提出，未实现）**：方案见 `STATUS.md` §6 —— `embedded-hal` 1.0 trait 门面（`src/hal/`）+ 平台寄存器实现 + QEMU mock，驱动放 `src/drivers/`；内核/arch 不依赖 HAL。
+> **HAL 抽象层（2026-12-20 用户定案选型 A，未实现）**：方案见 `STATUS.md` §6 —— `embedded-hal` 1.0 trait 门面（`src/hal/`）+ 平台寄存器实现 + QEMU mock，驱动放 `src/drivers/`；内核/arch 不依赖 HAL。**范围：SPI、I2C、UART 都要实现；飞控相关（PWM/DShot/RC/IMU 业务/姿态解算）本轮先不实现（M11/M14 暂缓）**。
 >
 > **当前状态唯一入口：根目录 `STATUS.md`**（测试基线证据表 + P0–P5 后续任务大纲 + 归档项；2026-12-20 按外部技术分析报告调整：暂停内核横向加特性，实机主线 时钟→SPI/DMA/IMU→PWM/RC→安全与实时性证据→飞控应用）。
 >
