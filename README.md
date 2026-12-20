@@ -28,7 +28,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 
 > **验证范围（2026-12-20 更新）**
 > - QEMU：ARM Cortex-M4（`mps2-an386`）自测 **40/40**；RISC-V RV32IMAC（`virt`）**32/32**；负向测试 **7 条全部通过**（ARM：`recursive`/`unlock-not-owner`/`mpu-guard`/`unpriv`/`stack-overflow`/`usage-fault`；RISC-V：`mpu-guard`/`stack-overflow`）。
-> - 真实芯片：**STM32F407**（Cortex-M4F，HSI 16 MHz）与 **STM32H743**（Cortex-M7，HSI 64 MHz）的 **release 自测均为 37/37 全部通过**（2026-12-20 实机复测，含 FPU/tickless/每任务护栏断言；原始日志在 `docs/evidence/`）。H743 复测时发现并修复了 KI-033（MPU 区域属性原为 Strongly-ordered → M7 上 `core::fmt` 的非对齐字读触发 UsageFault 升级 HardFault）。**`debug` 构建的实机停滞（KI-031）已缓解**：`[profile.dev] opt-level=1`（2026-12-20，K13）后单次节拍处理从 32185 周期降到 ≤4426 周期（< 16000 周期预算），新增断言 `kernel.tick_load_measured` 把"每拍耗时 < 一拍预算"变成机器判据；**2026-12-20 04:07 复测：F407 release 与 debug 自测均 40/40 实机通过**（debug `tick_load max=5128 < budget=16000 overruns=0`），`./hw.sh --neg usage-fault` 实机负向通过（`FAIL-FAST: UsageFault…`、`CFSR=0x00010000`），`--app` 正常；H743 的 debug 构建待换板复测；实时性已实测。
+> - 真实芯片：**STM32F407**（Cortex-M4F，HSI 16 MHz）**release 40/40、debug 40/40 实机通过**（2026-12-20 04:07–04:11 复测，含 FPU/tickless/每任务护栏/K13/KI-032/K17 断言）；**STM32H743**（Cortex-M7，HSI 64 MHz）**release 37/37 通过**（当时断言数；debug 与 `--neg usage-fault` 待换板复测，`NOT VERIFIED`）。原始日志在 `docs/evidence/`；**当前状态唯一入口见 [STATUS.md](STATUS.md)**（测试结果绑定日期/构建/平台/命令/日志；历史数字是历史值）。H743 复测时发现并修复了 KI-033（MPU 区域属性原为 Strongly-ordered → M7 上 `core::fmt` 的非对齐字读触发 UsageFault 升级 HardFault）。**`debug` 构建的实机停滞（KI-031）已缓解**：`[profile.dev] opt-level=1`（2026-12-20，K13）后单次节拍处理从 32185 周期降到 ≤4426 周期（< 16000 周期预算），新增断言 `kernel.tick_load_measured` 把"每拍耗时 < 一拍预算"变成机器判据；**2026-12-20 04:07 复测：F407 release 与 debug 自测均 40/40 实机通过**（debug `tick_load max=5128 < budget=16000 overruns=0`），`./hw.sh --neg usage-fault` 实机负向通过（`FAIL-FAST: UsageFault…`、`CFSR=0x00010000`），`--app` 正常；H743 的 debug 构建待换板复测；实时性已实测。
 > - 硬实时是目标而非已证明结论：已测部分见 [实时性实测](#实时性实测f407-release)，未测部分见 `docs/realtime.md` §3。
 
 > **作者与贡献**：本项目绝大部分代码、测试与文档由 AI 编程代理 **dsh4.1f** 编写；人类作者负责提出需求、决定方向、审阅并验收每一次改动。
@@ -39,8 +39,8 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 | --- | --- | --- | --- | --- |
 | QEMU `mps2-an386`（Cortex-M4，默认） | `platform-qemu-mps2-an386` | ✅ 40/40（debug / release / 英文） | ✅ `./run.sh --app` | 仅功能证据（无周期计数器） |
 | QEMU `virt`（RISC-V RV32IMAC） | `platform-qemu-virt-riscv32` | ✅ 32/32（debug / release / 英文） | ✅ 同一份用户代码 | — |
-| **STM32F407**（Cortex-M4F，512K Flash / 128K SRAM / 64K CCM） | `platform-stm32f407` | ✅ release **38/38**、✅ debug **38/38**（2026-12-20 实机复测；K13 的 `opt-level=1` 解掉 KI-031 的 debug 停滞） | ✅ RTT 日志 | ✅ 第一批实测（见下表） |
-| **STM32H743**（Cortex-M7，1024K Flash / 512K AXI SRAM） | `platform-stm32h743` | ✅ release **37/37**（2026-12-20 实机复测，修 KI-033 后）；⚠️ debug 待换板复测（K13 预期同 F407） | ✅ RTT 日志 | — |
+| **STM32F407**（Cortex-M4F，512K Flash / 128K SRAM / 64K CCM） | `platform-stm32f407` | ✅ release **40/40**、✅ debug **40/40**（2026-12-20 实机复测；K13 的 `opt-level=1` 解掉 KI-031 的 debug 停滞） | ✅ RTT 日志 | ✅ 第一批实测（见下表） |
+| **STM32H743**（Cortex-M7，1024K Flash / 512K AXI SRAM） | `platform-stm32h743` | ✅ release **37/37**（2026-12-20 实机复测，修 KI-033 后；当时断言数，T38–T40 实机 `NOT VERIFIED`）；⚠️ debug 与 `--neg usage-fault` 待换板复测（K13 预期同 F407） | ✅ RTT 日志 | — |
 
 负向测试（违约必须 `FAIL-FAST` 停机）：`recursive`、`unlock-not-owner`、`mpu-guard`（ARM MPU / RISC-V PMP）、`unpriv`（仅 ARM）、`stack-overflow`（K3：运行时栈溢出检测，双 ISA）全部通过。
 
@@ -81,7 +81,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 
 ```bash
 ./hw.sh --app                     # 默认 STM32F407（release）：编译 user/ → 烧录 → 复位 → 抓约 3 s RTT 日志
-./hw.sh --selftest                # release 自测：等结论行并判定通过/失败（F407/H743 应 38/38）；--debug 加 `--debug` 也能跑完（K13）
+./hw.sh --selftest                # release 自测：等结论行并判定通过/失败（脚本不写死数字；当前 F407 应为 40/40，H743 上次 37/37）；--debug 加 `--debug` 也能跑完（K13）
 ./hw.sh --realtime                # 实时性探针（DWT CYCCNT），打印 [RT] 统计行
 ./hw.sh --timeout 4               # 演示固件
 ./hw.sh --chip h743 --app         # 换 STM32H743（芯片名 STM32H743ZI；F407 是 STM32F407VE）
@@ -229,7 +229,7 @@ hw.sh                    实机入口（构建 + 烧录 + 复位 + RTT 日志 + 
 | `docs/app-writing-guide.md` | FreeRTOS 风格 API 对照表、GPIO 写法、硬边界、示例 |
 | **`docs/known-issues.md`** | **缺陷与设计风险登记册（🟥 OPEN / 🟨 MITIGATED / 🟩 FIXED，goto 锚点 + 修复方案）——改代码前先读** |
 | `docs/architecture.md` | 架构、图层、调度不变量、同步原语、端口契约、状态矩阵 |
-| `docs/stm32f407-port-log.md` | STM32F407 实机端口：硬件身份、链接布局（CCM 放启动栈与 RTT 缓冲）、release/debug 自测 38/38（2026-12-20 实机）、KI-031 取证、工具现象 |
+| `docs/stm32f407-port-log.md` | STM32F407 实机端口：硬件身份、链接布局（CCM 放启动栈与 RTT 缓冲）、release/debug 自测 40/40（2026-12-20 实机，§9）、KI-031 取证、SWD 恢复（§8）、工具现象 |
 | **`docs/ki-031-reproduction.md`** | **KI-031 复现与取证**：F407 debug 自测停滞的可重复步骤、SWD 原始读数、与 release 的对照、修复方向 |
 | `docs/evidence/` | 实机原始 RTT 日志（2026-12-20 F407/H743 的 release 37/37 与 debug 停滞；H743 修 KI-033 前的 HardFault 停滞日志） |
 | **`docs/kernel-completion-plan.md`** | **内核补全计划（K1–K12）**：把内核机制补齐到 1.0 的清单、验收标准与进度日志（K1–K11 已完成；K12 部分：每任务栈底护栏已落地，通用非特权任务创建 API / RISC-V PMP 按任务区域未做） |

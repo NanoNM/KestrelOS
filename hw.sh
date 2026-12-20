@@ -7,7 +7,7 @@
 # 用法：
 #   ./hw.sh                        # 默认：F407 + release 演示固件，烧录复位后抓 3 s RTT 日志
 #   ./hw.sh --app                  # 构建并烧录用户应用固件（user/ 目录），抓 3 s RTT 日志
-#   ./hw.sh --selftest             # 构建并烧录 release 自测固件，等结论行并判定通过/失败（F407/H743 应 38/38）
+#   ./hw.sh --selftest             # 构建并烧录 release 自测固件，等结论行并判定通过/失败（脚本不写死数字；当前 F407 应 40/40，H743 上次 release 37/37、debug 待复测）
 #   ./hw.sh --realtime             # 构建并烧录实时性探针（realtime feature），等探针跑完并打印 [RT] 行
 #   ./hw.sh --neg usage-fault      # 构建并烧录负向测试固件（需恰好一个用例名），期望 FAIL-FAST 后停机
 #   ./hw.sh --chip h743 --app      # 换 STM32H743（--chip f407|h743，默认 f407）

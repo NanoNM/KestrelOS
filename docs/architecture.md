@@ -1,4 +1,4 @@
-# Kestrel 架构说明（截至 M6）
+# Kestrel 架构说明（§1–§10 设计主体写于 M6；后续能力 K1–K17、实机端口、保护域与当前状态以 `STATUS.md`、`docs/known-issues.md` 为准）
 
 > 配套阅读：`KestrelOS_handover.md`（需求与历史）、`docs/m5-m6-log.md`（实施记录与实测输出）、
 > `docs/architecture.md`（本文）、`docs/ipc.md`、`docs/realtime.md`、`docs/porting-guide.md`。

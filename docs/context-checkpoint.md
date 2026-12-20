@@ -11,6 +11,14 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第二十五轮（最新，2026-12-20）—— 按外部技术分析报告调整后续任务大纲（**只改文档，未执行任何任务**）
+
+- 输入：ChatGPT 静态分析报告《KestrelOS 项目技术分析报告》（基线 `d60ef01`，未构建/未连硬件）。结论：内核基础已具备向飞控底座演进条件，但**不再横向加架构/内核特性**，应以 STM32F407/H743 实机为主线补齐 时钟 → SPI/DMA/IMU → PWM/RC → 安全与实时性证据 → 应用层；RISC-V 只做共享内核回归。
+- 调整后的优先级（写入 `docs/flight-controller-roadmap.md` 顶部与 `STATUS.md` §3）：**P0** 保住硬件基线（F407 40/40 证据已在库；H743 换板后 release/debug/`--neg usage-fault` 复测；SWD 恢复手册）→ **P1 M9 时钟**（F407 HSE/PLL/Flash WS，实测频率而非外推；需先确认板载 HSE）→ **P2 M10 SPI→DMA→IMU**（IMU 型号/接线需用户确认）→ **P3 M11 PWM→RC**（DShot 后续）→ **P4 M12 实时性证据（中断延迟/最长关中断/临界区/WCET/H743）+ M13 Watchdog/failsafe/参数存储** → **P5 M14 飞控应用层**（先仿真/台架→无桨→受控系留）。内核遗留项（KI-001 余项、KI-002/KI-004/KI-013、K15 再优化）**降为按需**；KI-035（QEMU 偶发）归档不修。
+- 新增根目录 **`STATUS.md`** 作为唯一当前状态入口（测试基线证据表 + 后续任务大纲 P0–P5 + 开放缺陷/归档项 + 一次验证命令）；README、roadmap、known-issues §1 顶部、handover 顶部均指向它。规则：测试结果绑定日期/构建/平台/命令/日志；历史数字是历史值；未验证写 `NOT VERIFIED`。
+- 修正文档漂移：README 状态矩阵 F407 release/debug 38/38 → **40/40**，H743 标注"37/37 为当时断言数，T38–T40 实机 `NOT VERIFIED`"；README 验证范围与 `hw.sh` 用法注释旧数字同步；roadmap §1 基线 F407 行与 debug 行（F407 debug 40/40 已通过、H743 待复测）；`docs/architecture.md` 标题注明以 STATUS 为准；roadmap §3 回归纪律改为「**每个自测项目跑一次即可**」（用户约定）。
+- **未执行**：没有构建、烧录、跑测试或改代码（`hw.sh` 仅注释改动）；goal 保持 paused。
+
 ### 第二十四轮（最新，2026-12-20）—— 定位 QEMU ARM release 偶发失败（KI-035 🟥 OPEN，未修复，用户指示「QEMU 不关键、结束任务」）
 
 - **背景**：第十八轮记录过 1 次 ARM release 37/38（无失败行名）。本轮用只跑 QEMU 的压力脚本（`qemu-system-arm … -kernel target/thumbv7em-none-eabihf/release/KestrelOS`，约 2.5 s/次，日志 `/tmp/kstress/rel/*.log`）连跑 40 次 release 自测，**复现 2 次失败并抓到断言名**：

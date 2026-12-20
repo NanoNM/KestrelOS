@@ -4,8 +4,10 @@
 > 固化成一份可逐项推进的清单；每完成一项：改勾选框 + 在 §8 进度日志追加一行 + 更新
 > `docs/known-issues.md` §3。未完成项一律不得在 README/对外口径里写成"已支持"。
 >
-> **当前开发优先级（2026-12-20 用户指示）**：**暂停 RISC-V 方向的新功能投入，集中加速 ARM（ARMv7-M：STM32F407 / STM32H743 实机 + QEMU mps2-an386）**。
-> 共享内核改动仍需保证 RISC-V 现有 32 条自测不回归（它继续充当"内核抽象是否正确"的第二 ISA 证据），但不为其新增能力。
+> **当前开发优先级（2026-12-20 用户指示 + 外部技术分析报告调整）**：**暂停 RISC-V 新功能投入，集中 ARM 实机（STM32F407 / STM32H743）；不再横向加内核特性，转向飞控底座**。
+> 调整后的顺序（详见 `STATUS.md` §3）：**P0** 保住硬件基线（H743 换板后 release/debug/`--neg usage-fault` 复测；SWD 恢复手册）→ **P1** M9 时钟（F407 HSE/PLL/Flash WS，实测频率）→ **P2** M10 SPI+DMA+IMU → **P3** M11 PWM+RC（DShot 后续）→ **P4** M12 实时性证据（中断延迟/关中断/临界区/WCET/H743）+ M13 Watchdog/failsafe/参数存储 → **P5** M14 飞控应用层。
+> RISC-V 只做共享内核回归（32/32）；内核遗留项（KI-001 余项、KI-002/KI-004/KI-013 死锁/继承/天花板、K15 再减负）**降为按需**；KI-035（QEMU 偶发）归档不修。
+> 工作约定：**系统为硬件设计**，只有可能影响硬件设备的错误才是有效错误；**每个自测项目跑一次即可**；尽量节省 token。
 >
 > 定位：**实验 / 学习 / 研究级飞控**。不是适航/量产级飞控（没有冗余通道、没有安全认证、没有
 > 经过飞行小时验证），不要直接上无系绳真机。
@@ -14,10 +16,10 @@
 
 | 项 | 状态 | 证据 |
 | --- | --- | --- |
-| 真实硬件端口 | ✅ STM32F407（Cortex-M4F，HSI 16 MHz，512K Flash / 128K SRAM / 64K CCM，**release 38/38、debug 38/38（2026-12-20 实机复测，含 FPU/tickless/护栏 + K13 节拍负载断言）**；KI-031 已缓解——`opt-level=1` 后单次节拍处理 32185→≤4426 周期，debug 实机自测可跑完）；STM32H743（Cortex-M7，HSI 64 MHz，**release 自测 37/37（2026-12-20 实机复测，修 KI-033 后）**；debug 预期同 F407 但**待换板复测**） | `docs/stm32f407-port-log.md`、`docs/stm32h743-port-log.md`、`docs/ki-031-reproduction.md` |
+| 真实硬件端口 | ✅ STM32F407（Cortex-M4F，HSI 16 MHz，512K Flash / 128K SRAM / 64K CCM，**release 40/40（04:11）、debug 40/40（04:07）（2026-12-20 实机复测，含 FPU/tickless/护栏 + K13 节拍负载断言 + KI-032/K17 新断言，日志 `docs/evidence/f407-{release,debug}-selftest-40-2026-12-20.log`）；`--neg usage-fault` 实机通过**；KI-031 已缓解——`opt-level=1` 后单次节拍处理 32185→≤4426 周期（debug 实测 `max=5128 < budget=16000 overruns=0`），debug 实机自测可跑完）；STM32H743（Cortex-M7，HSI 64 MHz，**release 自测 37/37（2026-12-20 实机复测，修 KI-033 后）**；debug 预期同 F407 但**待换板复测**） | `docs/stm32f407-port-log.md`、`docs/stm32h743-port-log.md`、`docs/ki-031-reproduction.md` |
 | 节拍确定性（F407 release） | ✅ 唤醒间隔抖动 **12 周期 = 750 ns**；1000 拍累计 **+1~+2 ppm**（相对 CPU 时钟） | `docs/realtime-measurements-f407.md` |
 | 调度开销（F407 release，空载） | ⚠️ 单次切换估计 **≈45 µs（720 周期）**，最坏 ≈59.6 µs；IPC 唤醒+抢占 avg **110.6 µs**、max 139.7 µs | 同上 |
-| debug 构建 | ❌ 节拍循环被拉长到 1.137 ms（F407）、停滞时 `TICK_COUNT` 仅 ≈572 拍/s（F407）/ ≈820–842 拍/s（H743）——**不能**做实时性结论；两块板子的 debug 自测都停滞（每拍内核开销超 1 ms 周期，KI-031） | 同上；`docs/ki-031-reproduction.md` |
+| debug 构建 | ⚠️ 历史：debug 节拍循环曾拉长到 1.137 ms（F407）、停滞时 `TICK_COUNT` 仅 ≈572 拍/s（F407）/ ≈820–842 拍/s（H743）——**不能**做实时性结论（KI-031）。**2026-12-20 K13 后：F407 debug 自测 40/40 实机通过**（`tick_load max=5128 < 16000 overruns=0`）；H743 debug 待换板复测（KI-031 🟨） | `docs/ki-031-reproduction.md`、`docs/evidence/f407-debug-selftest-40-2026-12-20.log` |
 | 任务编写 API | ✅ `task_create`/`delay_ms`/`ticks`/`start_scheduler`/`task_delete_self`/`task_enable_stack_guard`、`Queue/Semaphore/Mutex/RecursiveMutex`、`Timer`（软件定时器）、任务通知；静态栈池 7 块三尺寸类（256×2 / 512×2 / 1024×3）；MAX_TASKS=19 | `docs/writing-a-task.md`、`docs/app-writing-guide.md`、`docs/kernel-completion-plan.md` |
 | GPIO | ✅ 平台 `resolve` 引脚映射（F407：GPIOA…GPIOI）+ `platform::gpio` 驱动 | `docs/app-writing-guide.md` §3 |
 | 控制台 | ✅ SEGGER RTT（独立模块 `src/rtt.rs`；F407 的 8 KiB 缓冲在 CCM） | 端口日志 §3 |
@@ -49,8 +51,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 ```
 
 - ~~建议先做 M8 或 M9~~ → **M8 已完成**（QEMU 双 ISA 回归 + F407/H743 构建通过；实机复测待补）；下一步先做 **M9**；M10–M11 依赖 M9 的时序基础；M12 可以随时穿插。
-- 每个阶段结束时：`./run.sh --check --selftest`（ARM 40/40）、`./run.sh --arch riscv --selftest`（32/32）、负向 `./run.sh --check --neg <case>`（ARM 6 条 + RISC-V 2 条）、
-  F407 release 实机自测、`realtime` 探针数字，全部复跑并记录；出现新缺陷按规则登记 KI。
+- 每个阶段结束时**各跑一次**对应回归（用户约定：自测项目跑一次即可，不做重复连跑）：共享内核改动 → `./run.sh --check --selftest`（ARM 40/40）+ `./run.sh --arch riscv --selftest`（32/32）；涉及锁/MPU/故障 → `--neg <case>` 一次；平台/时钟/驱动改动 → `./hw.sh --selftest`（F407，一次）与 `realtime` 探针；把数字写进文档。出现新缺陷按规则登记 KI。只有可能影响硬件设备的错误才记为有效错误。
 - 内核机制类工作统一记在 **`docs/kernel-completion-plan.md`**（K1–K12）。
 
 ## 4. 阶段明细（勾选框即进度，`[x]` = 已实测完成）
@@ -126,8 +127,8 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 ## 6. 新会话如何继续（给下一位 Agent / 自己）
 
 1. 读 `docs/known-issues.md`（🔴 OPEN 项）、`docs/realtime-measurements-f407.md`、`docs/stm32f407-port-log.md`。
-2. 从 §4 里挑**第一个未勾选的阶段**，按该阶段的验收标准执行；改动只在对应层（FPU/时钟在 arch+platform，驱动在 platform，示例在 `user/`）。
-3. 收尾三件事：跑回归（ARM/RISC-V QEMU 自测 + F407 release 自测 + `realtime`）、把数字写进文档、在本文件 §8 追加一行进度并在 `docs/known-issues.md` §3 追加变更记录。
+2. 先看 `STATUS.md` §3 的优先级（P0→P5），从 §4 里挑**第一个未勾选的阶段**按验收标准执行；改动只在对应层（时钟在 arch+platform，驱动在 platform，示例在 `user/`）。内核保护域/死锁/天花板等遗留项**降为按需**，不要优先做。
+3. 收尾三件事：跑**一次**对应回归（见 §3 说明，不重复连跑）、把数字写进文档（绑定日期/commit/构建/平台/命令/日志）、在本文件 §8 追加一行并在 `docs/known-issues.md` §3 追加变更记录。
 4. 实机操作：优先用 `./hw.sh --app|--selftest|--realtime`（见 `./hw.sh --help`）。踩过的坑：F407 芯片名 `STM32F407VE`；运行中 `probe-rs read` 结果不可靠（halt 后读才准）；download 偶报 `Target device did not respond` → 先 `reset` 重试；板子上的 LED 属用户声明（`user/` 由用户编辑，不要改）；debug 构建不代表实时性能。
 
 ## 7. 关键文件索引
@@ -158,3 +159,4 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 | 2026-12-20 | **K16：终止任意其它任务（KI-032）** | `kernel::waitreg` + `sched::terminate` + `tasks::task_terminate`；断言 `api.task_terminate_other`（T39，仅 ARM）通过 → ARM QEMU **39/39**（debug ×5、release ×5）、RISC-V 32/32、负向 7 条全过。实机 39/39 待 F407 复位后复测。 |
 | 2026-12-20 | **K17：非特权应用创建 API + 每任务数据区（KI-001 切片）** | `tasks::task_create_unprivileged` + `UserStack1024`/`UserData256` + `TaskStack::prepare_raw` + MPU 区域 4（栈）/5（数据区）按任务装撤；断言 `m7.unprivileged_app_api`（T40）通过 → ARM QEMU **40/40**（debug ×3、release ×3）、RISC-V 32/32、负向 8 项全过。实机待复位复测；KI-001 仍 OPEN（余项见登记册）。 |
 | 2026-12-20 | **F407 复位后实机全量复测：release/debug 40/40、`--neg usage-fault` 通过** | `./hw.sh --selftest` 40/40、`--debug --selftest` 40/40（`tick_load measured=true samples=150 last=2165 max=5128 budget=16000 overruns=0`；`task_terminate … idle_idx=1 idle_protected=true`；`unpriv_app … magic=0x5a5aa5a5 … ok=true`）；`--neg usage-fault` → `FAIL-FAST: UsageFault…` + `CFSR=0x00010000`，停机后 SWD 仍可读；`--app` 正常。日志 `docs/evidence/f407-*-40-2026-12-20.log`。KI-034 实机闭环；KI-031 F407 侧再次确认（H743 待换板）。 |
+| 2026-12-20 | **任务大纲调整（按外部技术分析报告；只改文档，未执行）** | 新增根目录 `STATUS.md` 作为唯一当前状态入口（基线证据表 + P0–P5 任务大纲 + 归档项）；路线图顶部优先级改为 P0 硬件基线 → P1 M9 时钟 → P2 M10 SPI/DMA/IMU → P3 M11 PWM/RC → P4 M12 实时性证据 + M13 安全 → P5 M14 飞控应用；RISC-V 只做回归、内核遗留项降为按需、KI-035 归档不修；**修正文档漂移**：F407 实机 38/38→40/40（release/debug）、roadmap 基线与 debug 行、README 状态矩阵/`hw.sh` 用法注释的旧数字；回归纪律改为"每项跑一次"。 |
