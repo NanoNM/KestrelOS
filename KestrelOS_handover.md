@@ -10,7 +10,7 @@
 >
 > **HAL 抽象层（2026-12-20 用户定案选型 A，未实现）**：方案见 `STATUS.md` §6 —— `embedded-hal` 1.0 trait 门面（`src/hal/`）+ 平台寄存器实现 + QEMU mock，驱动放 `src/drivers/`；内核/arch 不依赖 HAL。**范围：SPI、I2C、UART 都要实现；飞控相关（PWM/DShot/RC/IMU 业务/姿态解算）本轮先不实现（M11/M14 暂缓）**。
 >
-> **SSOT 第二步（2026-12-20 第三十一轮，已实现）**：`scripts/status.sh`（`--check` 门禁 / `--write` 重写 STATUS AUTOGEN / `--record` 追加 `docs/evidence/results.jsonl` 并刷新 AUTOGEN / `--aggregate`）；`run.sh` 与 `scripts/hw.sh` 每次判定后自动 `--record`（`KESTREL_NO_RECORD=1` 关闭）；CI `.github/workflows/ci.yml` 跑 `status.sh --check` + QEMU ARM/RISC-V 自测各一次（未在 Actions 实跑）；历史日志迁移到 `docs/logs/`（m4-log、m5-m6-log、m7-protection-log、m7-sync-log），原始证据全在 `docs/evidence/`（含 `results.jsonl`）。
+> **SSOT 第二步（2026-12-20 第三十一轮，已实现）**：`scripts/status.sh`（`--check` 门禁 / `--write` 重写 STATUS AUTOGEN / `--record` 追加 `docs/evidence/results.jsonl` 并刷新 AUTOGEN / `--aggregate`）；`run.sh` 与 `scripts/hw.sh` 每次判定后自动 `--record`（`KESTREL_NO_RECORD=1` 关闭）；CI 模板 `ci/github-actions.yml`（跑 `status.sh --check` + QEMU ARM/RISC-V 自测各一次，未在 Actions 实跑；因 PAT 无 workflow scope 未放 `.github/workflows/`）；历史日志迁移到 `docs/logs/`（m4-log、m5-m6-log、m7-protection-log、m7-sync-log），原始证据全在 `docs/evidence/`（含 `results.jsonl`）。
 >
 > **SSOT 文档体系（2026-12-20 第三十轮）**：`STATUS.md` 唯一权威状态（固定 12 节，每行绑定 commit/日期/证据；规则 NOT VERIFIED／历史≠当前／QEMU≠实机／不重复维护统计）；`README.md` 只做介绍+入口；`CHANGELOG.md` 正式版本变更；`docs/development-roadmap.md`（原 flight-controller-roadmap，旧路径留指针）未来计划；`docs/testing.md` 测试规范；`docs/hardware-validation.md` 实机证据；`docs/known-issues.md` 缺陷；实机脚本在 `scripts/hw.sh`（根 `hw.sh` 为兼容垫片，`./hw.sh ...` 仍可用）。下一步（第二步自动化）：`scripts/status.sh` 校验/生成 STATUS AUTOGEN 区 + `hw.sh` 结果回填 + CI。
 >

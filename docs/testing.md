@@ -56,6 +56,6 @@
   - `--record k=v …`：追加一条机器结果到 `docs/evidence/results.jsonl`（字段 `platform/build/mode/result/commit/date/log/note`），并自动刷新 AUTOGEN。`commit` 默认取当前 `git rev-parse --short HEAD`。
   - `--aggregate` 打印各 (platform,build,mode) 最近结果；`--candidates` 只列陈旧数字候选；`--strict` 同 `--check`。
 - **`run.sh` 与 `scripts/hw.sh` 自动记录**：每次自测/负向/实时性判定后调用 `scripts/status.sh --record`（QEMU：`platform=qemu-arm|qemu-riscv`；实机：`platform=f407|h743`；`mode=selftest|neg:<case>|realtime|app`；`result` 取自日志的 `自测结果 N/N` 或判定结果）。设 `KESTREL_NO_RECORD=1` 可关闭（CI 已设）。根 `hw.sh` 垫片转发到 `scripts/hw.sh`，同样生效。
-- **CI**：`.github/workflows/ci.yml`（push `main` / PR）：`scripts/status.sh --check` → `./run.sh --check --selftest` → `./run.sh --arch riscv --selftest`，各一次。实机结果由 `scripts/hw.sh` 在本机自动记录后人工确认 `STATUS.md`（CI 不连硬件）。
+- **CI**：工作流模板在 `ci/github-actions.yml`（push `main` / PR）：`scripts/status.sh --check` → `./run.sh --check --selftest` → `./run.sh --arch riscv --selftest`，各一次。（**注意**：仓库当前使用的 PAT 无 `workflow` 权限，GitHub 拒绝直接推送 `.github/workflows/`；因此工作流以模板形式保存在 `ci/github-actions.yml`。启用方式：把该文件复制为 `.github/workflows/ci.yml` 后用带 `workflow` scope 的 token 推送，或在 GitHub 网页上创建。）实机结果由 `scripts/hw.sh` 在本机自动记录后人工确认 `STATUS.md`（CI 不连硬件）。
 - **快照约定**：AUTOGEN 记录生成时 HEAD（提交哈希不可能写进自身）；被测源码 commit 单独记录在 §1/§3–§6 的 `commit` 列与 results.jsonl 里；docs/脚本-only 提交不改变被测源码 commit。
 - **人工仍需做的**：`STATUS.md` §3–§6 的表格行（证据/诊断摘要）与 §9/§10/§11 的阶段判断；跑完测试后核对 `scripts/status.sh --check` 通过再提交。
