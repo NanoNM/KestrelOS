@@ -4,12 +4,20 @@
 > 详细内容按需下钻到各专题文档；本页只保留"现在在哪、什么是真的、下一步做什么"。
 >
 > **先读 `docs/known-issues.md`（缺陷登记册，未修复项以 🟥 标记，含 goto 锚点与修复方案）；
-> 保护域见 `docs/m7-protection-log.md`。**
+> 保护域见 `docs/logs/m7-protection-log.md`。**
 
 > **工作约定（2026-12-20 用户指示，优先级高于下文其它约定）**：
 > 1. **系统为硬件设计**：只有**可能影响硬件设备**的错误才被记录为「有效错误」并作为修复对象；其它**虚拟机（QEMU）偶发错误可以归档，但不是修复第一要务**（如 KI-035 即归档项，不得为它挤占硬件/实机工作）。
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
+
+### 第三十一轮（最新，2026-12-20）—— SSOT 第二步（自动同步机制）+ 目录清理
+
+- **`scripts/status.sh`**（已实测）：`--check`（默认）四项门禁——AUTOGEN 快照新鲜度（快照后仅 docs/脚本提交放行，涉 `src/Cargo/build.rs/user/link*` 要求 `--write`）、当前文档不得写死测试数量（启发式：N/N 且同行含 自测/断言/通过/passed；历史行带「当时/历史」放行；排除进度日志行）、README/STATUS/testing/roadmap/hardware-validation 的相对链接 + STATUS 引用的 `docs/evidence/...` 存在（支持通配）、`docs/evidence/results.jsonl` 每条数字结果（commit + N/N）能在 STATUS.md 找到。`--write` 重写 AUTOGEN（时间/分支/HEAD/版本/最近结果一览）；`--record k=v` 追加 JSONL 并自动刷新 AUTOGEN；`--aggregate`/`--candidates`/`--strict`。
+- **脚本挂钩**：`run.sh`（QEMU 自测/负向/实时性）与 `scripts/hw.sh`（实机 selftest/neg/realtime/app）每次判定后自动 `scripts/status.sh --record`（`KESTREL_NO_RECORD=1` 关闭）；实跑 `./run.sh --check --selftest` → 通过并自动记录 `{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"40/40","commit":"e0c2e3a",...}`，`status.sh --check` 通过。
+- **CI**：新增 `.github/workflows/ci.yml`（push main/PR：`status.sh --check` → ARM `run.sh --check --selftest` → RISC-V `run.sh --arch riscv --selftest` 各一次；`KESTREL_NO_RECORD=1`）。**未在 GitHub 实际运行验证**（本机无 Actions）。
+- **清理目录**：`docs/m4-log/`、`docs/m5-m6-log.md`、`docs/m7-protection-log.md`、`docs/m7-sync-log.md` → `docs/logs/…`（全局更新引用 17 个文件）；根目录 stray `f407-neg-usage-fault.log` → `docs/evidence/f407-neg-usage-fault-early-2026-12-20.log`；删除 `.DS_Store`；修 README 两处陈旧数字（旧已知问题摘要 22/25、文件树 37/32）、roadmap §3 写死计数、testing.md「39/40 条断言」、architecture.md 历史行加「当时」、`scripts/hw.sh` 注释不再写死数量；全库 markdown 相对链接检查 0 失效（修 `docs/how-rtos-works.md` 指向 `src/bin/arm.rs`、m4-log 两处相对路径）。
+- 文档更新：`docs/testing.md` §6 改为「已实现」并写用法；STATUS 文档职责表加 `scripts/status.sh`/`results.jsonl`/CI；本文件与 handover。未改内核代码。
 
 ### 第三十轮（最新，2026-12-20）—— 建立 SSOT 统一权威状态入口（第一步：文档/目录治理；**无内核代码改动，未跑测试**）
 
@@ -409,7 +417,7 @@
 - 新命令：`./run.sh --neg recursive | unlock-not-owner | mpu-guard`（可选 `--release` / `--arch riscv` /
   `--lang en`；`mpu-guard` 仅 ARM）。判定：日志含 `FAIL-FAST` + 用例名、且不含 `NEG_NOT_DETECTED`。
 - 新文件：`src/negative.rs`（负向固件）、`src/arch/armv7m/mpu.rs`（MPU 驱动 + 32 B 无访问护栏 +
-  `MemoryManagement` handler）、`docs/m7-protection-log.md`。Cargo feature：`negative`、`neg-recursive`、
+  `MemoryManagement` handler）、`docs/logs/m7-protection-log.md`。Cargo feature：`negative`、`neg-recursive`、
   `neg-unlock-not-owner`、`neg-mpu-guard`。
 - 实测：ARM `--check --selftest` **22/22**（MPU 开启，debug/release/英文）；RISC-V selftest **22/22**（debug/release）；
   `--neg recursive` ARM debug/release + RISC-V debug/release + 英文全部通过；`--neg unlock-not-owner` 通过；
@@ -481,11 +489,11 @@
 
 | 项 | 状态 | 证据 |
 | --- | --- | --- |
-| ARM Cortex-M4 / QEMU mps2-an386 | M1–M7同步已验证；自测 22/22（debug/release/英文），退出码 0 | `docs/m5-m6-log.md`、`docs/m7-sync-log.md` |
-| RISC-V RV32IMAC / QEMU virt | 同一内核 + 同一自测 22/22（debug/release/英文） | `docs/riscv-port-log.md`、`docs/m7-sync-log.md` |
+| ARM Cortex-M4 / QEMU mps2-an386 | M1–M7同步已验证；自测 22/22（debug/release/英文），退出码 0 | `docs/logs/m5-m6-log.md`、`docs/logs/m7-sync-log.md` |
+| RISC-V RV32IMAC / QEMU virt | 同一内核 + 同一自测 22/22（debug/release/英文） | `docs/riscv-port-log.md`、`docs/logs/m7-sync-log.md` |
 | 内核纯度 | `./run.sh --check` 无架构/平台符号 | `run.sh` |
 | 构建 warning | ARM（default/selftest/lang-en/selftest）与 RISC-V 均 0 warning | 2026-12-18 实测 |
-| M7 保护域切片 | ARM：MPU 已启用（8 区域），栈护栏 + MemManage 负向实测通过；RISC-V：PMP 锁定条目 + access fault 负向实测通过（16 条）；**两端口任务仍特权/M 模式，无任务间隔离** | `docs/m7-protection-log.md` §3/§8、`docs/known-issues.md` KI-001 |
+| M7 保护域切片 | ARM：MPU 已启用（8 区域），栈护栏 + MemManage 负向实测通过；RISC-V：PMP 锁定条目 + access fault 负向实测通过（16 条）；**两端口任务仍特权/M 模式，无任务间隔离** | `docs/logs/m7-protection-log.md` §3/§8、`docs/known-issues.md` KI-001 |
 | 真实硬件 / FPU / MMU / x86 等 | **未实现或未验证** | `docs/architecture.md` §8 |
 
 常用命令：`./run.sh --check --selftest`（ARM）、`./run.sh --arch riscv --selftest`（RISC-V）、
@@ -530,7 +538,7 @@
 
 1. ~~同步原语~~ **已完成（2026-12-18 第二轮）**：`Semaphore` + 优先级继承 `Mutex` + 定向移交 +
    有效优先级不动点重算（含链式继承 A→B→C 用例与变异判别）；修复嵌套临界区/丢唤醒/移交误判三个真实缺陷；
-   ARM 栈升到 1024 字。详见 `docs/m7-sync-log.md`。限制：非递归、无超时/天花板/死锁检测、
+   ARM 栈升到 1024 字。详见 `docs/logs/m7-sync-log.md`。限制：非递归、无超时/天花板/死锁检测、
    继承只沿互斥锁等待链、仅单层继承有用例、O(N²) 重算。
 2. **M7 保护域**：评估 Cortex-M4 MPU（QEMU mps2-an386 是否实现 MPU 需实测）或 RISC-V PMP；
    非特权任务 + 系统调用或至少负向隔离测试（非法访问触发 MemManage/预期异常并被内核处理）。

@@ -106,7 +106,7 @@ pub fn switch_count() -> u32 {
 /// 链接层面：`cortex-m-rt` 的 `link.x` 写的是
 /// `PROVIDE(PendSV = DefaultHandler)`，`PROVIDE` 只在本符号**未定义**时才生效。
 /// 我们提供了一个强符号 `PendSV`，因此会覆盖那个弱定义。这一点在 M4 落地时
-/// 用 `llvm-nm`/`llvm-objdump` 实测确认过（见 `docs/m4-log/03-pendsv-single.md`）。
+/// 用 `llvm-nm`/`llvm-objdump` 实测确认过（见 `docs/logs/m4-log/03-pendsv-single.md`）。
 ///
 /// # 汇编逐条
 ///

@@ -828,7 +828,7 @@ extern "C" fn sem_taker_entry() -> ! {
 ///
 /// 编排者据此断言：最后一次上报 == `0x51A8`、退出码 == `0xE417`、任务最终 `Dormant`。
 /// 若它其实以特权级运行，这个用例仍然会通过 —— 特权级是否真实生效由负向用例
-/// `./run.sh --neg unpriv` 独立证明（见 `docs/m7-protection-log.md` §9/§10）。
+/// `./run.sh --neg unpriv` 独立证明（见 `docs/logs/m7-protection-log.md` §9/§10）。
 #[cfg(feature = "arch-armv7m")]
 extern "C" fn unpriv_entry() -> ! {
     use crate::arch::armv7m::syscall as sys;

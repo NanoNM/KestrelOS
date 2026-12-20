@@ -18,7 +18,7 @@
 //! - `pmpaddr0` 写入 `0x2000_0000` 后读回一致（寄存器可写可读）→ PMP 存在；
 //! - 本模块的 `arm_no_access_guard` + `neg-mpu-guard` 负向实测：对护栏区域的存储
 //!   触发 `mcause = 7`（store/AMO access fault）、`mtval = 出错地址`，
-//!   内核打印 `FAIL-FAST: …PMP…` 后停机。证据见 `docs/m7-protection-log.md` §2/§8。
+//!   内核打印 `FAIL-FAST: …PMP…` 后停机。证据见 `docs/logs/m7-protection-log.md` §2/§8。
 //!
 //! # 编码速查
 //!

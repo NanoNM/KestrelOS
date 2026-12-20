@@ -1,7 +1,7 @@
 # M7 保护域第一切片：MPU 实测、栈护栏与负向测试 —— 实施与实测记录
 
 > 日期：2026-12-18（第三轮）。配套文件：`docs/known-issues.md`（缺陷登记册，权威状态）、
-> `docs/m7-sync-log.md`（上一轮同步原语）、`src/arch/armv7m/mpu.rs`、`src/negative.rs`、`run.sh --neg`。
+> `docs/logs/m7-sync-log.md`（上一轮同步原语）、`src/arch/armv7m/mpu.rs`、`src/negative.rs`、`run.sh --neg`。
 
 ## 1. 结论先行（一句话）
 

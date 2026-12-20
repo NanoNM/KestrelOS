@@ -62,7 +62,7 @@ unlock（仅 owner；非 owner 被忽略并 debug_assert）:
 
 > 2026-12-18 第三轮补充：以上缺陷与后续新缺陷统一迁入 **`docs/known-issues.md`**（KI-019…KI-022），
 > 并由第三轮新增的 `--neg` 负向测试骨架守护（`./run.sh --neg recursive` 等）。其中"递归加锁在 release
-> 下静默成功"的新发现与修复见该册 KI-003；`docs/m7-protection-log.md` 记录 M7 保护域第一切片。
+> 下静默成功"的新发现与修复见该册 KI-003；`docs/logs/m7-protection-log.md` 记录 M7 保护域第一切片。
 
 ### 4.1 嵌套临界区提前开中断（`src/kernel/port.rs`）
 

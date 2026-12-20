@@ -10,6 +10,8 @@
 >
 > **HAL 抽象层（2026-12-20 用户定案选型 A，未实现）**：方案见 `STATUS.md` §6 —— `embedded-hal` 1.0 trait 门面（`src/hal/`）+ 平台寄存器实现 + QEMU mock，驱动放 `src/drivers/`；内核/arch 不依赖 HAL。**范围：SPI、I2C、UART 都要实现；飞控相关（PWM/DShot/RC/IMU 业务/姿态解算）本轮先不实现（M11/M14 暂缓）**。
 >
+> **SSOT 第二步（2026-12-20 第三十一轮，已实现）**：`scripts/status.sh`（`--check` 门禁 / `--write` 重写 STATUS AUTOGEN / `--record` 追加 `docs/evidence/results.jsonl` 并刷新 AUTOGEN / `--aggregate`）；`run.sh` 与 `scripts/hw.sh` 每次判定后自动 `--record`（`KESTREL_NO_RECORD=1` 关闭）；CI `.github/workflows/ci.yml` 跑 `status.sh --check` + QEMU ARM/RISC-V 自测各一次（未在 Actions 实跑）；历史日志迁移到 `docs/logs/`（m4-log、m5-m6-log、m7-protection-log、m7-sync-log），原始证据全在 `docs/evidence/`（含 `results.jsonl`）。
+>
 > **SSOT 文档体系（2026-12-20 第三十轮）**：`STATUS.md` 唯一权威状态（固定 12 节，每行绑定 commit/日期/证据；规则 NOT VERIFIED／历史≠当前／QEMU≠实机／不重复维护统计）；`README.md` 只做介绍+入口；`CHANGELOG.md` 正式版本变更；`docs/development-roadmap.md`（原 flight-controller-roadmap，旧路径留指针）未来计划；`docs/testing.md` 测试规范；`docs/hardware-validation.md` 实机证据；`docs/known-issues.md` 缺陷；实机脚本在 `scripts/hw.sh`（根 `hw.sh` 为兼容垫片，`./hw.sh ...` 仍可用）。下一步（第二步自动化）：`scripts/status.sh` 校验/生成 STATUS AUTOGEN 区 + `hw.sh` 结果回填 + CI。
 >
 > **当前状态唯一入口：根目录 `STATUS.md`**（测试基线证据表 + P0–P5 后续任务大纲 + 归档项；2026-12-20 按外部技术分析报告调整：暂停内核横向加特性，实机主线 时钟→SPI/DMA/IMU→PWM/RC→安全与实时性证据→飞控应用）。
@@ -1329,7 +1331,7 @@ Cortex-M 可使用 PendSV 作为切换机制，但通用内核只请求“重新
 
 ### 14.1 实际完成并验证的能力
 
-- **M4（此前已完成，保留）**：PendSV 保存/恢复 R4–R11、多任务轮转；记录在 `docs/m4-log/`。
+- **M4（此前已完成，保留）**：PendSV 保存/恢复 R4–R11、多任务轮转；记录在 `docs/logs/m4-log/`。
 - **M5 固定优先级抢占调度器**（`src/kernel/sched.rs`、`src/kernel/task.rs`）：
   - 单核、固定优先级（数值越大越高）、`u32` 就绪位图、`MAX_TASKS = 12`；
   - 阻塞/唤醒（`block_current`、`wake`、`wake_highest_waiter`、`wake_all`）、
@@ -1373,7 +1375,7 @@ src/text/{mod,zh,en}.rs
 src/kernel/{mod,time,task,sched,ipc,port}.rs
 src/arch/{mod.rs,armv7m/{mod,switch,task}.rs,riscv32/...}
 src/platform/{mod.rs,qemu_mps2_an386.rs,qemu_virt_riscv32.rs}
-docs/architecture.md docs/ipc.md docs/realtime.md docs/porting-guide.md docs/m5-m6-log.md docs/riscv-port-log.md
+docs/architecture.md docs/ipc.md docs/realtime.md docs/porting-guide.md docs/logs/m5-m6-log.md docs/riscv-port-log.md
 ```
 
 原来的 `src/main.rs` 已拆分/迁入 `src/lib.rs`、`src/runtime.rs`、`src/demo.rs`；`src/bin/arm.rs` 为薄入口。
@@ -1395,7 +1397,7 @@ RISC-V syscon test-finisher 0x5555），失败时 `exit(1)`。`--selftest` 有 3
 
 **Cortex-M4 实测（2026-12-18）**：debug、release、英文三种配置均通过、QEMU 退出码 0：
 当天第一轮为 `14/14`（M5/M6），第二轮加入同步原语后为 `20/20`（见 §15）。
-逐条输出摘录见 `docs/m5-m6-log.md` §7。演示输出可见 M3/M4 基线（PSP、局部变量在栈内、
+逐条输出摘录见 `docs/logs/m5-m6-log.md` §7。演示输出可见 M3/M4 基线（PSP、局部变量在栈内、
 R4–R11 已恢复、双栈分离均为真）以及异步日志/心跳。
 
 已知现象：M2 计时自检在宿主高负载（并行构建等）时偶发偏差 >2% 被判"可疑"，空闲时通过；
@@ -1433,17 +1435,17 @@ R4–R11 已恢复、双栈分离均为真）以及异步日志/心跳。
 | M1 启动基线 | 已完成 |
 | M2 时钟抽象与重调度请求 | 已完成 |
 | M3 静态任务/首次切换 | 已完成（含 M4 记录） |
-| M4 固定优先级抢占调度（原文编号） | **已完成**（本仓库 M5；见 `docs/m5-m6-log.md`） |
+| M4 固定优先级抢占调度（原文编号） | **已完成**（本仓库 M5；见 `docs/logs/m5-m6-log.md`） |
 | M5 有界异步 IPC（原文编号） | **已完成第一版**（非阻塞 + 阻塞/超时/关闭/通知计数未做；见 `docs/ipc.md` §9） |
 | M6 第二 ISA 验证抽象 | **已完成对 RV32/QEMU virt 的验证**（同一套通用调度器/IPC 测试在 Cortex-M4 与 RISC-V 均通过；详见端口记录）；其它 ISA 未开始 |
-| 同步原语（§13.4 要求） | **已完成**：计数信号量 + 优先级继承互斥锁（`docs/m7-sync-log.md`） |
+| 同步原语（§13.4 要求） | **已完成**：计数信号量 + 优先级继承互斥锁（`docs/logs/m7-sync-log.md`） |
 | M7 驱动服务与保护域 | **完成雏形**：异步日志服务任务 + 有界队列 + 设备独占；MPU/MMU、系统调用、独立用户态服务、负向隔离测试未做 |
 | 后续：STM32F405/H743/雅特力 | 未开始（路线见 `docs/porting-guide.md` §4） |
 | 后续：x86-64/LoongArch/MIPS | 未开始 |
 
 ### 14.7 建议下一位 Agent 的起点
 
-1. 先读 `README.md`、`docs/architecture.md`、`docs/m5-m6-log.md`、`docs/riscv-port-log.md`，
+1. 先读 `README.md`、`docs/architecture.md`、`docs/logs/m5-m6-log.md`、`docs/riscv-port-log.md`，
    运行 `./run.sh --check --selftest` 与 `./run.sh --arch riscv --selftest` 复核基线；
 2. 想增强内核：优先级继承互斥锁 / 通知计数 / 超时测试 / 任务 `Suspended` 与退出——每次只加一类，
    在 `src/selftest.rs` 加确定性断言并在两个端口跑；
@@ -1457,7 +1459,7 @@ R4–R11 已恢复、双栈分离均为真）以及异步日志/心跳。
 
 ## 15. 2026-12-18 第二轮：同步原语与优先级继承（M7 起点）
 
-> 详细实施与实测输出：`docs/m7-sync-log.md`。本节只给状态与结论。
+> 详细实施与实测输出：`docs/logs/m7-sync-log.md`。本节只给状态与结论。
 
 ### 15.1 新增能力
 
@@ -1502,11 +1504,11 @@ R4–R11 已恢复、双栈分离均为真）以及异步日志/心跳。
 
 ### 15.4 新增/更新的文档
 
-- 新增 `docs/m7-sync-log.md`（设计、协议、缺陷记录、逐条实测、限制）
+- 新增 `docs/logs/m7-sync-log.md`（设计、协议、缺陷记录、逐条实测、限制）
 - 新增 `docs/context-checkpoint.md`（后续 Agent 接手用的压缩上下文）
 - 更新 `docs/architecture.md`（同步原语与继承、TCB 字段、状态矩阵）、`docs/ipc.md`（原子登记模式
   修正说明）、`docs/realtime.md`（反转缓解的边界）、`docs/porting-guide.md`（20/20 与栈大小）、
-  `README.md`、`docs/m5-m6-log.md`（历史标注）、`docs/how-rtos-works.md`（状态提示）
+  `README.md`、`docs/logs/m5-m6-log.md`（历史标注）、`docs/how-rtos-works.md`（状态提示）
 
 ### 15.5 同步原语的已知限制（不要外推）
 
@@ -1533,7 +1535,7 @@ R4–R11 已恢复、双栈分离均为真）以及异步日志/心跳。
 
 ## 16. 2026-12-18 第三轮：缺陷登记册、始终生效的 fail_fast、负向测试骨架、M7 保护域第一切片
 
-> 详细记录：新增 `docs/known-issues.md`（**缺陷/设计风险权威登记册**）与 `docs/m7-protection-log.md`。
+> 详细记录：新增 `docs/known-issues.md`（**缺陷/设计风险权威登记册**）与 `docs/logs/m7-protection-log.md`。
 > 本节只给结论与下一步。**新增的硬性要求：出现严重 bug 或设计缺陷必须登记到 `docs/known-issues.md`，
 > 携带 goto 锚点；未修复项着重标记；修复项简单说明修复方案并保留回归证据。**
 
@@ -1680,7 +1682,7 @@ x86-64/LoongArch/MIPS 端口顺延（见 §16.4）。
 - 回归：`--neg unpriv`、`--neg mpu-guard`（ARM/RISC-V）、`--neg recursive`、`--neg unlock-not-owner` 全部通过；
   warning 0。
 - 仍未做（KI-001 OPEN）：任务本身未降权（无 `Task::unprivileged`、PendSV/初始入口不切 `CONTROL.nPRIV`）、
-  无 `SVC` syscall 门、无按任务 MPU 区域、捕获后仍停机（KI-024）。实现顺序见 `docs/m7-protection-log.md` §9.5。
+  无 `SVC` syscall 门、无按任务 MPU 区域、捕获后仍停机（KI-024）。实现顺序见 `docs/logs/m7-protection-log.md` §9.5。
 
 ### 16.8 2026-12-18 第三轮续 4：ARM 非特权任务 + SVC 系统调用门（KI-001 实质推进）
 
@@ -1703,7 +1705,7 @@ x86-64/LoongArch/MIPS 端口顺延（见 §16.4）。
   本轮改动前的 22 条基线上，也出现过一次 23 条时）；断言不打印进度值，根因未定位。疑似 `delay(2)` 时序窗口 /
   tick 合并；建议改为状态轮询并打印诊断。**不要把它当成"一直稳定通过"。**
 - 仍 OPEN（KI-001）：按任务动态 MPU 区域、带指针校验的 syscall（write/lock/unlock）、`SYS_EXIT` 资源清理、
-  违规访问终止任务（KI-024）、RISC-V U 模式。详见 `docs/m7-protection-log.md` §10.5。
+  违规访问终止任务（KI-024）、RISC-V U 模式。详见 `docs/logs/m7-protection-log.md` §10.5。
 
 ### 16.9 2026-12-18 第三轮续 5：修复 KI-027（偶发自测失败 `sync.pi_prevents_inversion`）
 

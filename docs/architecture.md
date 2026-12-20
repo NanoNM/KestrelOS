@@ -1,6 +1,6 @@
 # Kestrel 架构说明（§1–§10 设计主体写于 M6；后续能力 K1–K17、实机端口、保护域与当前状态以 `STATUS.md`、`docs/known-issues.md` 为准）
 
-> 配套阅读：`KestrelOS_handover.md`（需求与历史）、`docs/m5-m6-log.md`（实施记录与实测输出）、
+> 配套阅读：`KestrelOS_handover.md`（需求与历史）、`docs/logs/m5-m6-log.md`（实施记录与实测输出）、
 > `docs/architecture.md`（本文）、`docs/ipc.md`、`docs/realtime.md`、`docs/porting-guide.md`。
 
 ## 1. 目标与边界（一句话版）
@@ -146,7 +146,7 @@ bin ─▶ runtime ─▶ platform ─▶ arch ─▶ kernel ─▶ text
 - **统一的无丢失唤醒模式**：队列、信号量、互斥锁都把"检查条件 + 登记等待位图 + 进入阻塞"
   放在**同一个 `port::critical`** 内；嵌套临界区只在最外层保存/恢复中断并提交挂起切换。
 - 已知限制：`Mutex` 非递归（递归请用 `RecursiveMutex`）；仍**无**优先级天花板/死锁检测（KI-002 剩余；超时与递归已在 K8 落地）；继承只沿互斥锁等待链传播（不沿队列等待）；
-  详见 `docs/m7-sync-log.md` §7。
+  详见 `docs/logs/m7-sync-log.md` §7。
 
 ## 5. 内核 ↔ 端口契约（`kernel::port`）
 
@@ -192,14 +192,14 @@ kernel::port::install(switch: fn(), irq_save: fn() -> u32, irq_restore: fn(u32))
 | 裸机启动 + 控制台输出 | 已验证（M1） | 已验证（M1 等价；UART16550 + syscon 退出） |
 | 节拍源 + 内核时间语义 | 已验证（M2，200 Hz；宿主时钟交叉校验） | 已验证（200 Hz，CLINT `mtime` 10 MHz；无宿主参考时钟，跳过数值比对） |
 | 静态任务栈/PSP/R4–R11 基线 | 已验证（M3/M4） | 已验证（静态栈 + 陷阱帧初始上下文 + `mret` 进入任务；无 PSP/R4–R11 概念） |
-| 固定优先级抢占、阻塞/唤醒、延时/超时、同优先级时间片 | 已验证（`docs/m5-m6-log.md`，14/14） | **已验证**（同一份 `src/selftest.rs`，debug + release 均 14/14，退出码 0；见 `docs/riscv-port-log.md`） |
+| 固定优先级抢占、阻塞/唤醒、延时/超时、同优先级时间片 | 已验证（`docs/logs/m5-m6-log.md`，14/14） | **已验证**（同一份 `src/selftest.rs`，debug + release 均 14/14，退出码 0；见 `docs/riscv-port-log.md`） |
 | 有界异步 IPC（try/阻塞/超时/close/ISR 节拍事件/优先级唤醒） | 已验证（同上） | **已验证**（同上，同一套断言） |
 | 异步日志服务（驱动任务雏形） | 演示固件已验证可运行 | 演示固件已验证可运行（见端口记录） |
-| 同步原语（计数信号量、优先级继承互斥锁、定向移交、有效优先级重算、**链式继承 A→B→C**） | **已验证**（`docs/m7-sync-log.md`；链式用例 `sync.mutex_chained_*`；现 25/25） | **已验证**（同一套断言 23/23，debug/release/英文均通过） |
-| 真实硬件（STM32H743 / STM32F407 已实现；STM32F405、雅特力、真实 RISC-V 板未实现） | **部分验证**：两块板的应用/演示固件实机跑通；**STM32F407 release 自测 25/25**；实机 debug 自测停滞（KI-031）；见 `docs/stm32h743-port-log.md`、`docs/stm32f407-port-log.md` | **未验证**（RISC-V 只在 QEMU） |
+| 同步原语（计数信号量、优先级继承互斥锁、定向移交、有效优先级重算、**链式继承 A→B→C**） | **已验证**（`docs/logs/m7-sync-log.md`；链式用例 `sync.mutex_chained_*`；当时 25/25） | **已验证**（当时：同一套断言 23/23，debug/release/英文均通过） |
+| 真实硬件（STM32H743 / STM32F407 已实现；STM32F405、雅特力、真实 RISC-V 板未实现） | **部分验证**（当时 M6 时点）：两块板的应用/演示固件实机跑通；STM32F407 release 自测 25/25；实机 debug 自测停滞（KI-031）；当前见 `STATUS.md`；见 `docs/stm32h743-port-log.md`、`docs/stm32f407-port-log.md` | **未验证**（RISC-V 只在 QEMU） |
 | FPU 上下文 | 未实现（目标未开 FPU；任务不得用浮点） | 未实现（无 F 扩展目标） |
 | MPU / PMP（硬件护栏 + 越权捕获） | **部分实现**：实测 8 个区域（`MPU_TYPE=0x800`），MPU 默认开启（`PRIVDEFENA`），`arm_no_access_guard` + `MemoryManagement` 已负向实测（`./run.sh --neg mpu-guard`）；**非特权任务违规 → 终止该任务、调度器继续**（`m7.fault_terminates_unprivileged_task`）；特权/内核故障仍停机 | **部分实现**：`arch::riscv32::pmp` 的**锁定** NAPOT 条目（16 条，QEMU virt）+ `access fault` 分类（`mcause∈{1,5,7}`、`mtval`）已负向实测；**全程 M 模式、锁定不可撤、无按任务区域** |
-| 用户态（ARM `nPRIV` / RISC-V U 模式）、系统调用门、权限句柄、按任务隔离 | **部分实现**：`Task::unprivileged` + PendSV 切 `CONTROL.nPRIV` + `SVCall` 门（`SYS_YIELD/SYS_EXIT/SYS_REPORT`，无指针参数）；自测 `m7.unprivileged_task_syscalls` 23/23、变异可判别；**无按任务动态区域、无通用 syscall、退出不清锁、故障仍停机**（KI-001） | 未实现（仅 M 模式，KI-001） |
+| 用户态（ARM `nPRIV` / RISC-V U 模式）、系统调用门、权限句柄、按任务隔离 | **部分实现**：`Task::unprivileged` + PendSV 切 `CONTROL.nPRIV` + `SVCall` 门（`SYS_YIELD/SYS_EXIT/SYS_REPORT`，无指针参数）；自测 `m7.unprivileged_task_syscalls`（当时 23/23）、变异可判别；**无按任务动态区域、无通用 syscall、退出不清锁、故障仍停机**（KI-001） | 未实现（仅 M 模式，KI-001） |
 | x86-64 / LoongArch / MIPS 端口 | 未实现 | 未实现 |
 | 多核 SMP、动态加载、POSIX | 明确不在当前范围 | 同左 |
 

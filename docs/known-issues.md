@@ -19,7 +19,7 @@
 4. **修复流程**：改代码 + 加/改回归用例 → 把条目从 §A 移到 §B → 补"修复方案（一句话 + 关键文件）"
    → 在 §C 追加一行日期记录。**不得直接删除条目**。
 5. **未实测不算修复**：修复方案必须给出可复现命令与输出（`./run.sh --check --selftest` 等）。
-6. 本册子只放"问题与状态"；设计理由、协议细节仍写在 `docs/m7-sync-log.md`、`docs/architecture.md` 等。
+6. 本册子只放"问题与状态"；设计理由、协议细节仍写在 `docs/logs/m7-sync-log.md`、`docs/architecture.md` 等。
 7. **（2026-12-20 用户指示，优先级最高）系统为硬件设计**：只有可能影响硬件设备的错误才算「有效错误」、值得优先修复；**虚拟机（QEMU）偶发错误可归档，不是修复第一要务**（KI-035 属归档项）。**自测项目跑一次即可**，不做重复连跑/压测（除用户明确要求）；尽量节省 token。
 
 ## 1. 未修复 / 部分缓解 —— 请重点阅读 🟥
@@ -62,7 +62,7 @@
   `TASKS`、`Mutex`、其他任务栈、端口寄存器。`Mutex` 的 owner 只是约定，没有硬件强制；
   `./run.sh --check` 的"内核纯度"只是源码字符串检查，不是隔离。**对外必须描述为"协作式多任务内核，
   尚无任务间内存保护"。**
-- **本轮已实测/已落地（写进 `docs/m7-protection-log.md`）**：
+- **本轮已实测/已落地（写进 `docs/logs/m7-protection-log.md`）**：
   1. QEMU 11.1.0 `mps2-an386` / `cortex-m4` 的 `MPU_TYPE = 0x0000_0800` → **8 个 MPU 区域**，MPU 真实可用
      （常见"QEMU 不实现 MPU"的说法在这个 machine 上不成立）；
   2. `armv7m::mpu::init()` 已默认打开 MPU（`ENABLE|PRIVDEFENA`）与 `SHCSR.MEMFAULTENA`；
@@ -87,7 +87,7 @@
      内核真的从 `0x2000_0000` 拷走 4 字节、退出码 `0xE405`、断言失败、`22/23`、退出码 1。自测新增任务 `unpriv`（槽位 16、优先级 2、栈按 8 KiB
      对齐）与断言 `m7.unprivileged_task_syscalls`（ARM 专属，共 **23 条**）。任务在入口读 `CONTROL`
      自证 `nPRIV=1`（退出码 0xE417 表示成功；读到特权则 0xE4FF）。变异（PendSV 不置 nPRIV）→ 退出码
-     0xE4FF → 断言失败、`run.sh` 退出码 1。详见 `docs/m7-protection-log.md` §10。
+     0xE4FF → 断言失败、`run.sh` 退出码 1。详见 `docs/logs/m7-protection-log.md` §10。
 
   8. **用户态信号量 `SYS_SEM_TAKE/SYS_SEM_GIVE`（第三轮续 11）**：内核静态拥有 4 个计数信号量
      `USER_SEMS`（初值 0）。`SYS_SEM_GIVE(id)`：计数加一（饱和）并唤醒最高有效优先级等待者，非法 id → -1。
@@ -147,7 +147,7 @@
   - 违规访问仍是"整机停机"（KI-024），不是终止违规任务。
   - RISC-V 无 U 模式任务/`ecall` 服务分派（其 `ecall` 目前仍是"请求切换"）；无 `MPRV`、无中断委托。
   - 因此：**ARM 上已有"一个真实的非特权任务经 SVC 与内核交互"，但还不是通用的任务间隔离。**
-- **修复方向**：见 `docs/m7-protection-log.md` §6（按任务 MPU 区域规划、`CONTROL.nPRIV`、SVC 门、故障终止任务）。
+- **修复方向**：见 `docs/logs/m7-protection-log.md` §6（按任务 MPU 区域规划、`CONTROL.nPRIV`、SVC 门、故障终止任务）。
 
 
 - **2026-12-20 第二十二轮追加（K17：通用非特权应用创建 API + 每任务数据区，ARM）**：
@@ -471,7 +471,7 @@
 
 ### KI-018（历史记录：已完成探测，现行条目见 §2）
 - **状态**：🟩 **已修复（FIXED，见 §2）** ｜ 严重度：中 ｜ 登记：2026-12-18 第三轮
-- **goto**：`docs/m7-sync-log.md` §4、`docs/architecture.md` 状态矩阵
+- **goto**：`docs/logs/m7-sync-log.md` §4、`docs/architecture.md` 状态矩阵
 - **问题**：M7 保护域尚未落地。本轮先做的是"探测 + 计划"。
 - **缓解**：自测已覆盖调度与同步原语；保护域仍标"未实现"。
 
@@ -531,12 +531,12 @@
 | [KI-025](#ki-025) | 🟩 FIXED（第三轮） | **ARM 自测失败时 QEMU 仍以退出码 0 结束**，`run.sh` 打印 `OK: 自测通过` → 验证链路红灯报绿灯 | `src/console.rs`（`exit`） |
 | [KI-003](#ki-003) | 🟩 FIXED（第三轮） | release 下递归加锁"静默成功"破坏互斥 → 改为始终生效的 `fail_fast` + 负向回归 | `src/lib.rs`（`fail_fast`）、`src/kernel/sync.rs` |
 | [KI-017](#ki-017) | 🟩 FIXED（第三轮） | `sched.rs` 注释"`MAX_TASKS` 取 8"漂移 → 改为 12 | `src/kernel/sched.rs:13` |
-| [KI-018](#ki-018) | 🟩 FIXED（第三轮，探测完成） | MPU 存在性定论：QEMU `mps2-an386` 有 8 个 MPU 区域；RISC-V `pmpaddr0` 可读写 | `docs/m7-protection-log.md` §2 |
+| [KI-018](#ki-018) | 🟩 FIXED（第三轮，探测完成） | MPU 存在性定论：QEMU `mps2-an386` 有 8 个 MPU 区域；RISC-V `pmpaddr0` 可读写 | `docs/logs/m7-protection-log.md` §2 |
 | [KI-019](#ki-019) | 🟩 FIXED | ARM 自测编排者栈溢出（`TASK_STACK_WORDS` 512 → 1024） | `src/arch/armv7m/task.rs:61` |
 | [KI-020](#ki-020) | 🟩 FIXED | 嵌套临界区内层退出提前开中断（破坏调度不变式） | `src/kernel/port.rs:127`（`critical`） |
 | [KI-021](#ki-021) | 🟩 FIXED | IPC `send`/`receive` 的"登记等待者"与"进入阻塞"分两次临界区 → 丢唤醒 | `src/kernel/ipc.rs:288` / `:334` |
 | [KI-022](#ki-022) | 🟩 FIXED | 互斥锁定向移交唤醒者被误判为递归加锁 → 断言停机 | `src/kernel/sync.rs:289`（`lock` 唤醒后路径） |
-| [KI-023](#ki-023) | 🟩 FIXED（历史，M4） | 初始任务帧 `xPSR.T = 0` → 一启动就 HardFault | `docs/m4-log/02-frame-r4-r11.md:71` |
+| [KI-023](#ki-023) | 🟩 FIXED（历史，M4） | 初始任务帧 `xPSR.T = 0` → 一启动就 HardFault | `docs/logs/m4-log/02-frame-r4-r11.md:71` |
 
 
 - **2026-12-20 04:09 实机验证（F407，`./hw.sh --neg usage-fault --speed 1000`）**：**通过**。RTT：
@@ -658,7 +658,7 @@
 - **回归护栏（负向测试）**：`./run.sh --neg recursive` 与 `./run.sh --neg unlock-not-owner`（可加 `--release`、
   `--arch riscv`、`--lang en`）——固件触发违约，期望日志出现 `FAIL-FAST:` 与用例标记、且**不**出现
   `NEG_NOT_DETECTED` 才判通过（判定逻辑在 `run.sh`；用例在 `src/negative.rs`；编译期由 `neg-*` feature 单选）。
-  实测矩阵见 `docs/m7-protection-log.md` §4；变异测试：把 `try_lock` 改回 `debug_assert` 后同一命令输出
+  实测矩阵见 `docs/logs/m7-protection-log.md` §4；变异测试：把 `try_lock` 改回 `debug_assert` 后同一命令输出
   `NEG_NOT_DETECTED !!! 未触发快速失败…` 且 `run.sh` 退出码 1，证明护栏不是空转。
 
 ### KI-017
@@ -668,7 +668,7 @@
 
 ### KI-018
 - **状态**：🟩 **已修复（探测完成）** ｜ 严重度：中
-- **goto**：`docs/m7-protection-log.md` §2（探针输出原文）、`src/arch/armv7m/mpu.rs`（读 `MPU_TYPE`）
+- **goto**：`docs/logs/m7-protection-log.md` §2（探针输出原文）、`src/arch/armv7m/mpu.rs`（读 `MPU_TYPE`）
 - **结论**：QEMU 11.1.0 `mps2-an386 -cpu cortex-m4`：`MPU_TYPE=0x00000800`（`DREGION=8`）、`CPUID=0x410fc240`，
   MPU 可用；RISC-V `virt`：`pmpaddr0` 写入 `0x20000000` 读回一致，寄存器可写，但 M 模式强制语义未验证。
   保护域的**落地**仍归 KI-001（OPEN）。
@@ -711,7 +711,7 @@
 
 ### KI-023
 - **状态**：🟩 FIXED（历史 M4） ｜ 严重度：高（启动即崩溃）
-- **goto**：`docs/m4-log/02-frame-r4-r11.md:71`
+- **goto**：`docs/logs/m4-log/02-frame-r4-r11.md:71`
 - **症状**：一启动就 HardFault，栈内容看起来完全正确。
 - **根因**：初始任务帧的 `xPSR.T`（Thumb 位）为 0；异常返回时 CPU 以 ARM 状态取指立即故障。
 - **修复方案**：构造初始帧时把 `xPSR` 置 `T=1`（`0x0100_0000`）。回归：M4 起所有自测。
@@ -723,7 +723,7 @@
 | 日期 | 轮次 | 变更 |
 | --- | --- | --- |
 | 2026-12-18 | 第三轮 | 建立本登记册；迁入历史已修复缺陷 KI-019…KI-023；登记本轮代码审计新发现的未修复缺陷 KI-001…KI-018（其中 KI-003 为 release 构建新发现的真实互斥破坏路径，KI-005 为"有算法无实测"）。 |
-| 2026-12-18 | 第三轮（续） | KI-003 修复（`fail_fast` + `--neg recursive/unlock-not-owner` 负向回归，含变异测试）；KI-017 注释修正；KI-018 MPU/PMP 探测完成；新增 KI-024（MemManage 只能停机）；KI-016 降为部分缓解；新增 `docs/m7-protection-log.md`。 |
+| 2026-12-18 | 第三轮（续） | KI-003 修复（`fail_fast` + `--neg recursive/unlock-not-owner` 负向回归，含变异测试）；KI-017 注释修正；KI-018 MPU/PMP 探测完成；新增 KI-024（MemManage 只能停机）；KI-016 降为部分缓解；新增 `docs/logs/m7-protection-log.md`。 |
 | 2026-12-18 | 第三轮（续 2） | KI-005 修复：新增链式继承 4 任务 + 2 条断言（20 → 22），`MAX_TASKS` 12 → 16，变异测试判别；**发现并修复 KI-025**（ARM 自测失败仍退出码 0 → 改为 0x20023 传播非零）。 |
 | 2026-12-18 | 第三轮（续 3） | RISC-V PMP 护栏落地：`src/arch/riscv32/pmp.rs`（锁定 NAPOT 条目 + `access fault` 分类 + `mtval/mcause` 报告），`--arch riscv --neg mpu-guard` 实测通过并做变异（`L=0` → 退出码 1）；KI-001 状态更新为"两端口均有最小护栏，仍非任务间隔离"。 |
 | 2026-12-18 | 第三轮（续 4） | KI-001 新增实证：`--neg unpriv`（ARM `CONTROL.nPRIV=1` 非特权线程读未授权 RAM → `MMFAR=0x20000000`、`CFSR=0x82`；变异跳过降权 → 失败）；**发现并修复 KI-026**（负向判定误把提示行里的 `FAIL-FAST` 当作故障输出 → 改为行首 `^FAIL-FAST:` 匹配，提示文案去 token）。 |

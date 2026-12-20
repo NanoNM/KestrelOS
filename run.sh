@@ -112,6 +112,16 @@ else
 fi
 FEATURES_CSV="$(IFS=,; echo "${FEATURE_LIST[*]:-}")"
 
+# SSOT 第二步：把本次结果追加到 docs/evidence/results.jsonl（机器记录）；设 KESTREL_NO_RECORD=1 关闭。
+status_record() {
+    # $1=mode $2=result [$3=log]
+    [[ "${KESTREL_NO_RECORD:-0}" == "1" ]] && return 0
+    local sh; sh="$(dirname "$0")/scripts/status.sh"
+    [[ -x "$sh" ]] || return 0
+    "$sh" --record platform="qemu-$ARCH" build="$PROFILE" mode="$1" result="$2" log="${3:--}" note="run.sh" >/dev/null 2>&1 || true
+}
+
+
 ELF="target/$TARGET/$PROFILE/$BIN_NAME"
 
 if [[ "$DO_CHECK" -eq 1 ]]; then
@@ -204,6 +214,7 @@ if [[ "$MODE" == "neg" ]]; then
     # 于是固件静默自旋（没触发故障也没打印 NEG_NOT_DETECTED）会被误判为通过。
     if ! grep -aqE '^FAIL-FAST:' "$NEG_LOG"; then
         echo "!! 负向测试失败：日志里没有行首 FAIL-FAST:（固件未触发预期路径或提前退出，QEMU 退出码 $STATUS）" >&2
+        status_record "neg:$NEG_CASE" "FAIL"
         exit 1
     fi
     case "$NEG_CASE" in
@@ -217,10 +228,12 @@ if [[ "$MODE" == "neg" ]]; then
     esac
     if ! grep -aq "$NEG_TOKEN" "$NEG_LOG"; then
         echo "!! 负向测试失败：日志里没有用例标记 $NEG_TOKEN" >&2
+        status_record "neg:$NEG_CASE" "FAIL"
         exit 1
     fi
     echo "== 负向测试（$NEG_CASE）结束：已触发 FAIL-FAST 并停机 =="
     echo "OK: 负向测试通过"
+    status_record "neg:$NEG_CASE" "FAIL-FAST ok"
     exit 0
 fi
 
@@ -257,23 +270,29 @@ if [[ "$MODE" == "selftest" || "$MODE" == "realtime" ]]; then
     echo
     if [[ "$TIMED_OUT" -eq 1 ]]; then
         echo "!! 自测超时（${LIMIT}s）：固件没有自行退出 —— 可能死锁/未启动完成/未调用 console::exit" >&2
+        status_record "$MODE" "TIMEOUT"
         exit 124
     fi
     if [[ "$MODE" == "realtime" ]]; then
         echo "== 实时性探针结束：QEMU 退出码 $STATUS =="
         if [[ "$STATUS" -ne 0 ]]; then
             echo "!! 实时性探针失败（退出码 $STATUS）" >&2
+            status_record "realtime" "FAIL"
             exit "$STATUS"
         fi
         echo "OK: realtime 探针结束（QEMU 无周期计数器，不做测量；实机测量见 docs/realtime.md）"
+        status_record "realtime" "completed"
         exit 0
     fi
     echo "== 自测结束：QEMU 退出码 $STATUS =="
+    SELFTEST_RESULT="$(grep -a "自测结果" "$LOG" 2>/dev/null | tr -d '\r' | sed -n 's/.*: *\([0-9]*\/[0-9]*\).*/\1/p' | tail -1)"
     if [[ "$STATUS" -ne 0 ]]; then
         echo "!! 自测存在失败项（退出码 $STATUS）" >&2
+        status_record "selftest" "FAIL${SELFTEST_RESULT:+($SELFTEST_RESULT)}"
         exit "$STATUS"
     fi
     echo "OK: 自测通过"
+    status_record "selftest" "${SELFTEST_RESULT:-passed}"
     exit 0
 fi
 

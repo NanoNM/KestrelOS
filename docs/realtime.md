@@ -24,7 +24,7 @@
 
 ## 2. 已观测的功能性时序证据（QEMU，200 Hz 节拍）
 
-来自 `src/selftest.rs` 的实测（两个 ISA 共用同一套断言，见 `docs/m5-m6-log.md` 与
+来自 `src/selftest.rs` 的实测（两个 ISA 共用同一套断言，见 `docs/logs/m5-m6-log.md` 与
 `docs/riscv-port-log.md`）：
 
 - `delay(5)` 实际经过 5 tick（允许 5..=6）；

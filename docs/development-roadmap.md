@@ -39,7 +39,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 ```
 
 - ~~建议先做 M8 或 M9~~ → **M8 已完成**；下一步先做 **M9**；M10（HAL + SPI/I2C/UART）依赖 M9 的时钟分频基础；**M11/M14（飞控相关）暂缓**（用户 2026-12-20）；M12 可在 HAL 稳定后穿插。
-- 每个阶段结束时**各跑一次**对应回归（用户约定：自测项目跑一次即可，不做重复连跑）：共享内核改动 → `./run.sh --check --selftest`（ARM 40/40）+ `./run.sh --arch riscv --selftest`（32/32）；涉及锁/MPU/故障 → `--neg <case>` 一次；平台/时钟/驱动改动 → `./scripts/hw.sh --selftest`（F407，一次）与 `realtime` 探针；把数字写进文档。出现新缺陷按规则登记 KI。只有可能影响硬件设备的错误才记为有效错误。
+- 每个阶段结束时**各跑一次**对应回归（用户约定：自测项目跑一次即可，不做重复连跑）：共享内核改动 → `./run.sh --check --selftest`（ARM）+ `./run.sh --arch riscv --selftest`（RISC-V），结果记入 `STATUS.md`；涉及锁/MPU/故障 → `--neg <case>` 一次；平台/时钟/驱动改动 → `./scripts/hw.sh --selftest`（F407，一次）与 `realtime` 探针；把数字写进文档。出现新缺陷按规则登记 KI。只有可能影响硬件设备的错误才记为有效错误。
 - 内核机制类工作统一记在 **`docs/kernel-completion-plan.md`**（K1–K12）。
 
 ## 4. 阶段明细（勾选框即进度，`[x]` = 已实测完成）
@@ -55,7 +55,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
   另修掉启动 `svc` 与 SysTick 尾链（`start_first_task` 临时关 SysTick + 清 PENDST，`SVCall` 里恢复）。
 - [x] 自测新增 `api.fpu_context_saved_on_switch`（ARM 专属）：两个同优先级浮点任务各 6 轮 `x = black_box(x)*1.5`
   且每轮 `delay`，结果与 `seed*1.5^6` 逐位相等；diag debug `fpu_frame_saves=20 ctrl_readback=0x6 a_switches=11 b_switches=7`。
-  现有断言不回归（ARM 38/38、RISC-V 32/32）。
+  （当时）现有断言不回归（ARM、RISC-V 自测全过；当前计数见 `STATUS.md`）。
 - **验收（当时，2026-12-19 M8 完成时）**：QEMU ARM 38/38（debug/release/英文）满足"任务内浮点不再 UsageFault、结果逐位正确"（当前计数见 STATUS.md）；
   **F407 与 H743 的 release 实机均通过（37/37 时点；F407 现为 38/38，2026-12-20）**，FPU 断言 diag `fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6`；`realtime` 探针数字未在启用 FPU 后重测。
 - **边界**：S0–S15/FPSCR 由逐位结果直接验证；S16–S31 已实现且对称，但自测未单独构造"s16–s31 跨切换"断言；浮点任务每异常帧多 104 B。

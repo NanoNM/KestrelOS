@@ -145,7 +145,7 @@ pub mod cpu {
 - I/D-Cache、TCM（ITCM/DTCM）、AXI SRAM、外部 RAM 与 DMA 一致性：属于平台/驱动层，不得进入内核；
   DMA 缓冲需按 MPU/cache 属性做 clean/invalidate 或配置非缓存区域。
 - MPU 区域保护（栈溢出隔离、用户态）：**ARM 已落第一切片**（MPU 默认开启 + `arm_no_access_guard` +
-  `MemoryManagement` 捕获；见 `docs/m7-protection-log.md`，负向用例 `./run.sh --neg mpu-guard`）；
+  `MemoryManagement` 捕获；见 `docs/logs/m7-protection-log.md`，负向用例 `./run.sh --neg mpu-guard`）；
   完整任务隔离仍**未实现**（`docs/known-issues.md` KI-001）。
   **RISC-V 侧也已实现并负向实测**（`src/arch/riscv32/pmp.rs`：锁定 NAPOT 条目、access fault 分类、
   `mtval`/`mcause` 报告；M 模式下必须 `L=1`，且锁定后到复位不可撤除）。

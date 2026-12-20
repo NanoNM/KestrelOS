@@ -5,7 +5,7 @@
 //! 2026-12-18 在 QEMU 11.1.0 `mps2-an386` / `-cpu cortex-m4` 上读 `MPU_TYPE`
 //! （`0xE000_ED90`）得到 **`0x0000_0800` → `DREGION = 8` 个区域**，`CPUID = 0x410F_C240`。
 //! 所以"QEMU 不实现 MPU"的常见说法在这个 machine 上**不成立**：可以写真实硬件隔离。
-//! 证据与探针记录见 `docs/m7-protection-log.md`。
+//! 证据与探针记录见 `docs/logs/m7-protection-log.md`。
 //!
 //! # 本轮做到哪一步（诚实边界）
 //!

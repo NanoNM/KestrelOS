@@ -1,9 +1,9 @@
 # Kestrel IPC 设计说明（M6 第一版）
 
-> 实现：`src/kernel/ipc.rs`；实测：`docs/m5-m6-log.md` 与 `docs/riscv-port-log.md`。
+> 实现：`src/kernel/ipc.rs`；实测：`docs/logs/m5-m6-log.md` 与 `docs/riscv-port-log.md`。
 > 2026-12-18 第二轮补充：阻塞 `send/receive` 已改为"检查 + 登记 + 阻塞"整体位于**同一个临界区**
 > （修复了原先两步之间的丢唤醒窗口）；信号量与优先级继承互斥锁见 `src/kernel/sync.rs` 与
-> `docs/m7-sync-log.md`。自测套件已由 14 条扩展到 20 条，本文引用的 IPC 断言全部保留通过。
+> `docs/logs/m7-sync-log.md`。自测套件已由 14 条扩展到 20 条，本文引用的 IPC 断言全部保留通过。
 
 ## 1. 定位
 

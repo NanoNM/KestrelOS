@@ -16,11 +16,18 @@
 7. 本文件顶部的 `STATUS:AUTOGEN` 区块由 `scripts/status.sh --write` 生成（第二步自动化）；其余字段人工维护，改动时改 §12 时间。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-20 16:35 (Asia/Shanghai)
+- 状态生成时间：2026-12-20 16:46 (Asia/Shanghai)
 - 分支：`main`
-- Commit（区块生成时的 HEAD，快照）：`137f92e`（`137f92e020ddd3dd9f810bdd7c1c3de6932f25df`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
-- 版本：`0.1.0`（无 git tag；真正发布版本时在 `CHANGELOG.md` 建条目并打 tag）
+- Commit（区块生成时的 HEAD 快照）：`e0c2e3a`（`e0c2e3a040fc565596355dbacc9a9b9b620d868a`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
+- 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
+    - f407 / release / selftest：40/40（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-release-selftest-40-2026-12-20.log`）
+    - f407 / debug / selftest：40/40（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-debug-selftest-40-2026-12-20.log`）
+    - f407 / release / neg:usage-fault：FAIL-FAST ok (usage-fault)（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-neg-usage-fault-2026-12-20.log`）
+    - f407 / release / app：ran（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-app-2026-12-20.log`）
+    - h743 / release / selftest：37/37（commit pending，2026-12-20，日志 `docs/evidence/h743-release-selftest-2026-12-20.log`）
+    - qemu-arm / debug / selftest：40/40（commit e0c2e3a，2026-12-20，日志 `-`）
 <!-- STATUS:AUTOGEN:END -->
 
 ## 1. 当前版本、分支、Commit
@@ -162,6 +169,7 @@
 | `docs/architecture.md` | 架构设计（写于 M6，当前状态以 STATUS 为准） |
 | `docs/evidence/` | 原始日志（只追加，不改写） |
 | `docs/stm32f407-port-log.md`、`docs/stm32h743-port-log.md`、`docs/riscv-port-log.md`、`docs/kernel-completion-plan.md`、`docs/context-checkpoint.md`、`KestrelOS_handover.md` | 过程记录 / 交接（历史值标注「当时」） |
-| `scripts/hw.sh`（根 `hw.sh` 为兼容垫片）、`run.sh` | 实机 / QEMU 执行脚本 |
+| `scripts/hw.sh`（根 `hw.sh` 为兼容垫片）、`run.sh` | 实机 / QEMU 执行脚本（每次判定后自动 `scripts/status.sh --record`） |
+| `scripts/status.sh`、`docs/evidence/results.jsonl`、`.github/workflows/ci.yml` | SSOT 自动化：`--check` 校验 / `--write` 重写 AUTOGEN / `--record` 机器记录；CI 跑 QEMU 双 ISA 各一次 + 状态检查 |
 
-**如何更新本文件**：改代码并跑完一次对应回归后，只改 STATUS 对应行（结果、commit、日期、证据）+ §12 时间；再按需在 `CHANGELOG.md` `[Unreleased]`、`known-issues.md` §3、路线图 §8 追加记录。第二步自动化（`scripts/status.sh` 校验/生成 AUTOGEN 区、`hw.sh --update-status` 记录结果）见 `docs/testing.md` §6。
+**如何更新本文件**：改代码并跑完一次对应回归后，只改 STATUS 对应行（结果、commit、日期、证据）+ §12 时间；再按需在 `CHANGELOG.md` `[Unreleased]`、`known-issues.md` §3、路线图 §8 追加记录。**第二步自动化已实现**（`docs/testing.md` §6）：`run.sh` / `scripts/hw.sh` 每次判定后自动 `scripts/status.sh --record` 追加到 `docs/evidence/results.jsonl` 并刷新本文件顶部 AUTOGEN；`./scripts/status.sh --check` 为 CI 门禁（校验快照新鲜度、当前文档不得写死测试数量、链接与证据存在、每条数字结果能在本文件找到）。

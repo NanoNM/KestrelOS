@@ -7,7 +7,7 @@
 | 层次 | 测什么 | 命令 | 判定 |
 | --- | --- | --- | --- |
 | 内核纯度检查 | `src/kernel/` 不含架构/平台专名 | `./run.sh --check` | 输出 `OK: kernel 无架构/平台依赖` |
-| QEMU ARM 自测 | 39/40 条断言（调度/IPC/同步/定时器/FPU/tickless/统计/护栏/故障/终止/非特权） | `./run.sh --check --selftest`（debug；`--release`、`--lang en` 可选） | 退出码 0 + `自测结果 N/N 通过` + `自测结论：全部通过` |
+| QEMU ARM 自测 | 全部断言（调度/IPC/同步/定时器/FPU/tickless/统计/护栏/故障/终止/非特权；计数见 `STATUS.md`） | `./run.sh --check --selftest`（debug；`--release`、`--lang en` 可选） | 退出码 0 + `自测结果 N/N 通过` + `自测结论：全部通过` |
 | QEMU RISC-V 自测 | 共享内核回归（32 条，T38–T40 为 ARM 专属） | `./run.sh --arch riscv --selftest`（可 `--release`） | 同上 |
 | 负向测试 | 违约必须 `FAIL-FAST` 停机而非静默放过 | `./run.sh --check --neg <case>`；实机 `./scripts/hw.sh --neg <case>` | 日志有 `FAIL-FAST` 且无 `NEG_NOT_DETECTED`；QEMU 退出码 1 也是预期（停机） |
 | 实时性探针 | DWT 周期数（仅真实芯片有计数器） | `./scripts/hw.sh --realtime` | 打印 `[RT]` 统计行；QEMU 不伪造数据 |
@@ -48,9 +48,14 @@
 3. 改 §12 最近更新时间；
 4. 在 `CHANGELOG.md` `[Unreleased]`、`docs/known-issues.md` §3（如有缺陷变化）、`docs/development-roadmap.md` §8 追加记录——**不要**在其它文档再抄一份测试数量。
 
-## 6. 自动同步机制（第二步，计划）
+## 6. 自动同步机制（第二步，**已实现**）
 
-- `scripts/status.sh`：校验 `STATUS.md` 的 AUTOGEN 区块、检测其它文档里的旧测试数字/陈旧引用（CI 门禁：`./scripts/status.sh --check`）。约定：AUTOGEN 记录的是生成时的 HEAD 快照（提交自身哈希不可能写入自身）；被测源码 commit 单独记录在 §1/§3–§6 的 `commit` 列，docs-only 提交不改变它。
-- `scripts/hw.sh` / `run.sh` 增加 `--update-status`（或写 `docs/evidence/last-result.json`）：测试脚本把「日期/commit/构建/平台/结果/日志路径」交给 `scripts/status.sh` 生成/更新 `STATUS.md` AUTOGEN 区，避免手抄漂移。
-- CI（GitHub Actions）：QEMU ARM + RISC-V 自测各一次 + `status.sh --check`；实机结果由人工脚本回填。
-- 在此之前：`scripts/hw.sh` 的注释与提示只写「见 STATUS.md」，不写死断言数字（已做）。
+- **`scripts/status.sh`**（唯一状态工具）：
+  - `--check`（默认，CI 门禁）：① `STATUS.md` 的 AUTOGEN 快照是否落后（快照之后的提交若只涉及文档/脚本则放行，涉及 `src/ Cargo.* build.rs user link*` 则要求 `--write`）；② 当前文档（README、development-roadmap、testing、architecture、hardware-validation、hw.sh、run.sh、scripts/hw.sh）不得写死测试数量（历史行需带「当时/历史」或改指向 STATUS）；③ README/STATUS/testing/roadmap/hardware-validation 的相对链接与 STATUS 引用的 `docs/evidence/...` 证据存在（支持通配）；④ `docs/evidence/results.jsonl` 里每条数字结果（commit + N/N）必须能在 STATUS.md 找到。
+  - `--write`：重新生成 `STATUS.md` 顶部 AUTOGEN 区块（时间、分支、HEAD 短/全哈希、Cargo 版本、最近结果一览）。
+  - `--record k=v …`：追加一条机器结果到 `docs/evidence/results.jsonl`（字段 `platform/build/mode/result/commit/date/log/note`），并自动刷新 AUTOGEN。`commit` 默认取当前 `git rev-parse --short HEAD`。
+  - `--aggregate` 打印各 (platform,build,mode) 最近结果；`--candidates` 只列陈旧数字候选；`--strict` 同 `--check`。
+- **`run.sh` 与 `scripts/hw.sh` 自动记录**：每次自测/负向/实时性判定后调用 `scripts/status.sh --record`（QEMU：`platform=qemu-arm|qemu-riscv`；实机：`platform=f407|h743`；`mode=selftest|neg:<case>|realtime|app`；`result` 取自日志的 `自测结果 N/N` 或判定结果）。设 `KESTREL_NO_RECORD=1` 可关闭（CI 已设）。根 `hw.sh` 垫片转发到 `scripts/hw.sh`，同样生效。
+- **CI**：`.github/workflows/ci.yml`（push `main` / PR）：`scripts/status.sh --check` → `./run.sh --check --selftest` → `./run.sh --arch riscv --selftest`，各一次。实机结果由 `scripts/hw.sh` 在本机自动记录后人工确认 `STATUS.md`（CI 不连硬件）。
+- **快照约定**：AUTOGEN 记录生成时 HEAD（提交哈希不可能写进自身）；被测源码 commit 单独记录在 §1/§3–§6 的 `commit` 列与 results.jsonl 里；docs/脚本-only 提交不改变被测源码 commit。
+- **人工仍需做的**：`STATUS.md` §3–§6 的表格行（证据/诊断摘要）与 §9/§10/§11 的阶段判断；跑完测试后核对 `scripts/status.sh --check` 通过再提交。

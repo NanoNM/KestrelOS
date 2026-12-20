@@ -3,7 +3,7 @@
 > **2026-12-18 状态注记**：本文写成时项目完成到 M3（M4 尚为设计）。此后 M4（PendSV 切换）、
 > M5（固定优先级抢占）、M6（有界 IPC）均已在 Cortex-M4/QEMU 上验证，RISC-V RV32/QEMU virt
 > 第二 ISA 端口也已用同一份内核与自测源码通过；2026-12-18 第二轮加入同步原语后为 20/20，第三轮加入链式继承用例后为 **22/22**。阅读本文时请把 §4/§5 当作"原理讲解"，
-> 实际 API/行为/状态以 `docs/architecture.md`、`docs/m5-m6-log.md`、`docs/ipc.md`、
+> 实际 API/行为/状态以 `docs/architecture.md`、`docs/logs/m5-m6-log.md`、`docs/ipc.md`、
 > `docs/riscv-port-log.md` 与源码注释为准；§10 已更新为当前边界。
 
 > 目的：让你在**读自己的代码**时能回答"此刻 CPU 在干什么、栈上有哪些字、下一条指令为什么是它"。
@@ -119,7 +119,7 @@ isb
 
 ## 2. 从复位到 task0 跑起来 —— 逐帧慢放
 
-这一节把 [src/main.rs](../src/main.rs) 的启动路径按 CPU 视角重播一遍。每一步都标了
+这一节把 [src/main.rs](../src/bin/arm.rs) 的启动路径按 CPU 视角重播一遍。每一步都标了
 "此刻 SP 指向哪、CONTROL 是什么值"。
 
 ### 2.1 上电：硬件只做两件事
@@ -524,7 +524,7 @@ llvm-objdump -d --no-show-raw-insn target/thumbv7em-none-eabi/debug/KestrelOS \
 > 历史说明：本文 §4、§5 成文于 M4 之前，那时 PendSV 切换与调度器还是【设计】。现在它们
 > **已经实现并通过 QEMU 自测**（M4 轮转 → M5 固定优先级抢占 + 阻塞/超时/时间片 →
 > M6 有界异步 IPC → 第二 ISA RISC-V 端口）。下文描述的原理仍然成立，具体实现以源码与
-> `docs/architecture.md`、`docs/m5-m6-log.md`、`docs/ipc.md`、`docs/riscv-port-log.md` 为准。
+> `docs/architecture.md`、`docs/logs/m5-m6-log.md`、`docs/ipc.md`、`docs/riscv-port-log.md` 为准。
 
 **已验证（QEMU 仿真）**
 
@@ -532,7 +532,7 @@ llvm-objdump -d --no-show-raw-insn target/thumbv7em-none-eabi/debug/KestrelOS \
   静态任务栈与 PSP 双栈（M3）、PendSV 保存/恢复 R4–R11 与多任务轮转（M4）；
 - Cortex-M4：固定优先级抢占调度、阻塞/唤醒、延时与超时、同优先级时间片轮转（M5，自测通过）；
 - Cortex-M4：固定容量异步消息队列、try/阻塞/超时/close、ISR 节拍事件、优先级唤醒（M6，同上）；
-- 两个 ISA：计数信号量与带优先级继承的互斥锁（M7 同步原语；含链式继承用例，现 22/22，见 `docs/m7-sync-log.md`）；
+- 两个 ISA：计数信号量与带优先级继承的互斥锁（M7 同步原语；含链式继承用例，现 22/22，见 `docs/logs/m7-sync-log.md`）；
 - RISC-V RV32IMAC / QEMU virt：同一份内核与同一套自测的结果见 `docs/riscv-port-log.md`。
 
 **仍未实现 / 未验证**

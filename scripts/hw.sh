@@ -9,7 +9,7 @@
 # 用法：
 #   ./scripts/hw.sh                        # 默认：F407 + release 演示固件，烧录复位后抓 3 s RTT 日志
 #   ./scripts/hw.sh --app                  # 构建并烧录用户应用固件（user/ 目录），抓 3 s RTT 日志
-#   ./scripts/hw.sh --selftest             # 构建并烧录 release 自测固件，等结论行并判定通过/失败（脚本不写死数字；当前 F407 应 40/40，H743 上次 release 37/37、debug 待复测）
+#   ./scripts/hw.sh --selftest             # 构建并烧录 release 自测固件，等结论行并判定通过/失败（脚本不写死数字；当前结果只看 STATUS.md）
 #   ./scripts/hw.sh --realtime             # 构建并烧录实时性探针（realtime feature），等探针跑完并打印 [RT] 行
 #   ./scripts/hw.sh --neg usage-fault      # 构建并烧录负向测试固件（需恰好一个用例名），期望 FAIL-FAST 后停机
 #   ./scripts/hw.sh --chip h743 --app      # 换 STM32H743（--chip f407|h743，默认 f407）
@@ -26,7 +26,8 @@
 # 说明：
 # - 芯片名：F407 用 STM32F407VE（实测 DEV_ID 0x413、512 KiB Flash）；H743 用 STM32H743ZI。
 # - F407 运行中 `probe-rs read` 常返回垃圾值（halt 后才准），所以本脚本不读寄存器，只用 RTT 日志判定。
-# - 实机没有退出码：selftest 的通过/失败由日志里的「自测结论」行判定，脚本据此返回 0/1。
+# - 实机没有退出码：selftest 的通过/失败由日志里的「自测结论」行判定，脚本据此返回成功/失败码。
+# - 每次判定后自动调用 scripts/status.sh --record 追加一条机器记录到 docs/evidence/results.jsonl（设 KESTREL_NO_RECORD=1 可关闭）。
 # - 抓日志时 probe-rs attach 会占住探针；脚本结束会结束 attach 进程。
 
 set -u
@@ -227,7 +228,7 @@ echo
 STATUS=0
 if [[ "$MODE" == "selftest" ]]; then
     if grep -aq "全部通过\|all checks passed" "$LOG" && ! grep -aq "存在失败项\|\[失败\]\|\[FAIL\]" "$LOG"; then
-        echo "OK: 实机自测通过（ARM 应显示 40/40；debug 构建自 2026-12-20 K13/opt-level=1 起也可在实机跑完，见 known-issues KI-031）"
+        echo "OK: 实机自测通过（计数见 STATUS.md；debug 构建自 2026-12-20 K13/opt-level=1 起也可在实机跑完，见 known-issues KI-031）"
     else
         echo "!! 实机自测未通过或没有结论行（看上面日志；exit 1）" >&2
         STATUS=1
@@ -251,5 +252,19 @@ elif [[ "$MODE" == "realtime" ]]; then
     fi
 else
     echo "OK: 已烧录并复位（日志见上）"
+fi
+
+# ---- 6) 状态自动记录（SSOT 第二步）：追加一条机器记录到 docs/evidence/results.jsonl ----
+if [[ "${KESTREL_NO_RECORD:-0}" != "1" && -x "$(dirname "$0")/status.sh" ]]; then
+    REC_RESULT="runner"
+    case "$MODE" in
+        selftest) REC_RESULT="$(grep -a "自测结果" "$LOG" 2>/dev/null | tr -d '\r' | sed -n 's/.*: *\([0-9]*\/[0-9]*\).*/\1/p' | tail -1)"; [[ "$STATUS" -ne 0 || -z "$REC_RESULT" ]] && REC_RESULT="FAIL" ;;
+        neg)      [[ "$STATUS" -eq 0 ]] && REC_RESULT="FAIL-FAST ok (${NEG_CASE})" || REC_RESULT="FAIL" ;;
+        realtime) [[ "$STATUS" -eq 0 ]] && REC_RESULT="completed" || REC_RESULT="FAIL" ;;
+        app)      REC_RESULT="ran" ;;
+    esac
+    REC_LOG="${LOG_FILE:-}"
+    [[ -z "$REC_LOG" ]] && REC_LOG="(临时日志，未保存)"
+    "$(dirname "$0")/status.sh" --record platform="$CHIP" build="$PROFILE" mode="$MODE" result="$REC_RESULT" log="$REC_LOG" note="hw.sh" >/dev/null 2>&1 || true
 fi
 exit "$STATUS"

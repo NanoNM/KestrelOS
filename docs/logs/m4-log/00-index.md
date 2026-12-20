@@ -35,10 +35,10 @@ debug 与 release 的链接布局不同，写死地址的断言在下一次构�
 
 ## 本目录之外的相关文档
 
-- M5/M6（固定优先级调度 + 有界异步 IPC）实施记录：`docs/m5-m6-log.md`
+- M5/M6（固定优先级调度 + 有界异步 IPC）实施记录：`docs/logs/m5-m6-log.md`
 - 第二 ISA（RISC-V RV32IMAC / QEMU virt）端口记录：`docs/riscv-port-log.md`
 - 当前整体架构与端口契约：`docs/architecture.md`
 - IPC 语义、实时性说明、移植指南：`docs/ipc.md`、`docs/realtime.md`、`docs/porting-guide.md`
 
-- [../how-rtos-works.md](../how-rtos-works.md)：RTOS 运行原理通读指南（含 M4/M5 设计）
-- [../../KestrelOS_handover.md](../../KestrelOS_handover.md)：项目交接文档（里程碑总表）
+- [how-rtos-works.md](../../how-rtos-works.md)：RTOS 运行原理通读指南（含 M4/M5 设计）
+- [../../KestrelOS_handover.md](../../../KestrelOS_handover.md)：项目交接文档（里程碑总表）

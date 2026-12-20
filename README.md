@@ -187,7 +187,7 @@ RTT 协议、控制台分发各自独立；LED/引脚声明与任务逻辑在 `u
 - **互斥锁**：`sync::Mutex` 非递归（重复加锁 `fail_fast`）但可 `lock_timeout(Timeout)`；`sync::RecursiveMutex` 可递归（上限 8 层）。**仍无**死锁检测/优先级天花板（KI-002 剩余部分）。
 - **保护域**（KI-001）：每任务**栈底护栏**已可按任务开启（K12 部分）；仍无通用非特权应用创建 API、每任务数据/只读区域、RISC-V U 模式/PMP 按任务区域。
 - 信号量 `give` 饱和静默、无关闭语义（KI-012）等其余边界见登记册。
-- **实机 debug 自测停滞 / H743 release 自测 22/25**（KI-031，根因未查明，已排除 MPU）。
+- **实机 debug 自测停滞**（KI-031：根因=debug 构建每拍内核开销超 1 ms 周期，K13 已缓解；当前各平台结果见 `STATUS.md`）。
 - 完整登记册（带 goto 锚点与状态标记）：**`docs/known-issues.md`**。
 
 ## 路线图
@@ -213,7 +213,7 @@ src/
 ├── realtime.rs          实时性实测探针（realtime feature）
 ├── runtime.rs           启动、自检、调度器启动
 ├── tasks.rs             FreeRTOS 风格任务 API
-├── selftest.rs          37/32 条自测断言       negative.rs  负向测试固件       demo.rs  常驻演示
+├── selftest.rs          自测断言（计数见 STATUS.md）  negative.rs  负向测试固件       demo.rs  常驻演示
 └── text/                中英文文本
 user/                    用户应用代码（只改这里写任务；user/mod.rs 入口）
 docs/                    架构、端口日志、实测记录、缺陷登记册、路线图
@@ -232,7 +232,7 @@ hw.sh                    实机入口（构建 + 烧录 + 复位 + RTT 日志 + 
 | `docs/architecture.md` | 架构、图层、调度不变量、同步原语、端口契约、状态矩阵 |
 | `docs/stm32f407-port-log.md` | STM32F407 实机端口：硬件身份、链接布局（CCM 放启动栈与 RTT 缓冲）、KI-031 取证、SWD 恢复（§8）、全量复测（§9）、工具现象 |
 | **`docs/ki-031-reproduction.md`** | **KI-031 复现与取证**：F407 debug 自测停滞的可重复步骤、SWD 原始读数、与 release 的对照、修复方向 |
-| `docs/evidence/` | 实机原始 RTT 日志（2026-12-20 F407 全量复测 40/40、负向、应用固件；H743 各时点 release 自测与修 KI-033 前的 HardFault 停滞日志；QEMU 偶发摘录） |
+| `docs/evidence/` | 原始日志（实机 RTT：F407 全量复测 release/debug、负向、应用固件；H743 各时点 release 自测与修 KI-033 前的 HardFault 停滞日志；QEMU 偶发摘录；`results.jsonl` 机器记录） |
 | **`docs/kernel-completion-plan.md`** | **内核补全计划（K1–K12）**：把内核机制补齐到 1.0 的清单、验收标准与进度日志（K1–K11 已完成；K12 部分：每任务栈底护栏已落地，通用非特权任务创建 API / RISC-V PMP 按任务区域未做） |
 | `docs/stm32h743-port-log.md` | STM32H743 实机端口：硬件/工具链事实、RTT、链接布局、LED 与 GPIO 分工、已验证与未验证清单 |
 | `docs/realtime-measurements-f407.md` | F407 实机实时性实测：方法、原始 RTT 日志、release/debug 对照、边界 |
@@ -241,9 +241,9 @@ hw.sh                    实机入口（构建 + 烧录 + 复位 + RTT 日志 + 
 | `docs/ipc.md` | 有界异步 IPC 的精确语义、阻塞协议、ISR 规则 |
 | `docs/porting-guide.md` | 新增 ISA 端口 / 芯片平台的契约、检查清单、故障速查 |
 | `docs/riscv-port-log.md` | RISC-V 端口实现、陷阱帧、实测输出、限制 |
-| `docs/m5-m6-log.md` | M5 调度器与 M6 IPC 实施记录与 QEMU 实测输出 |
-| `docs/m7-sync-log.md` | M7 同步原语（信号量 + 优先级继承互斥锁）实施、缺陷修复与双 ISA 实测 |
-| `docs/m7-protection-log.md` | M7 保护域第一切片：MPU/PMP 探测原始证据、栈护栏、负向测试矩阵 |
+| `docs/logs/m5-m6-log.md` | M5 调度器与 M6 IPC 实施记录与 QEMU 实测输出 |
+| `docs/logs/m7-sync-log.md` | M7 同步原语（信号量 + 优先级继承互斥锁）实施、缺陷修复与双 ISA 实测 |
+| `docs/logs/m7-protection-log.md` | M7 保护域第一切片：MPU/PMP 探测原始证据、栈护栏、负向测试矩阵 |
 | `docs/how-rtos-works.md` | 面向新人的原理通读 |
 | `KestrelOS_handover.md` | 需求、历史、约束、各轮进展与最新路线（§18） |
 | `docs/context-checkpoint.md` | 后续接手用的上下文检查点 |
