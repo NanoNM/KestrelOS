@@ -11,7 +11,17 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
-### 第四十一轮（最新，2026-12-20）—— 阶段 1 **H9 DMA 完成**（DMA2 内存到内存，F405 **46/46**）；H6 环回改为可选 feature（PA9–PA10 短接失效）
+### 第四十二轮（最新，2026-12-20）—— 阶段 1 **H10 IWDG + H11 复位原因完成**（F405 release 实机全部断言通过）；**阶段 1 H1–H11 全部完成**；实测纠正 `RCC_CSR.RMVF = bit24`
+
+- 新 `src/platform/stm32f4/iwdg.rs`：IWDG 基址 `0x40003000`（KR/PR/RLR/SR）；`Prescaler::{Div4..Div256}`（code 0..6）、`LSI_HZ=32_000`、`timeout_ms(pr,reload)`；`start(pr,reload) -> Result<(), IwdgError>`（`KR=0xCCCC` 启动 → `KR=0x5555` 解锁 → 写 PR/RLR → 等 `SR.PVU/RVU=0` → `KR=0xAAAA` 重载）；`reload()`（0xAAAA）、`status()/reload_value()/prescaler_code()`。
+- H11：`RCC_CSR=0x40023874`；`ResetCause::{IndependentWatchdog,WindowWatchdog,Software,LowPower,BrownOut,Pin,PowerOn,Unknown}`；`reset_flags()`（`& 0xFE00_0000`）、`reset_cause()`（优先级 IWDG>WWDG>SFT>LPWR>BOR>PIN>POR）、`clear_reset_flags() -> bool`（写 `CSR_RMVF` 后短自旋再读 `reset_flags()==0`）、`raw_csr()`、`software_reset() -> !`（`SCB_AIRCR=0x05FA_0004`，**未烧录验证 → NOT VERIFIED**）。
+- **实测发现（重要）**：STM32F4 的 `RCC_CSR.RMVF` 实际在 **bit24（`0x0100_0000`）**，不是常见参考资料的 bit2。候选位探测：写 bit2/8/16 后 `RCC_CSR` 仍为 `0x3E00_0000`（标志清不掉），写 bit24 后读回 `0x0000_0000`。代码按 bit24 实现；此前一次 46/47 即因按 bit2 写导致 `flags_after` 非零。调试用候选位探测函数已删除，只保留 `raw_csr()` 诊断。
+- 新断言 `m7.iwdg_reset_and_cause`（仅 `platform-stm32f405`，位于 `check_dma_mem2mem` 之后）：`#[unsafe(link_section = ".uninit")] static IWDG_MARKER: AtomicU32`（魔数 `0x4957_4447`）跨复位保留。**一次自测 = 两次启动**：第一次（marker≠魔数）写魔数 → `iwdg::start(Div32, 100)`（约 101 ms）→ 读回 RLR/PR/SR → 用 DWT 忙等喂狗 5 次、每次约 40 ms（总约 200 ms > 超时，`reload()` 无效早就复位）→ `[diag] iwdg boot=first …` → 停止喂狗自旋 → IWDG 超时把芯片复位（本次不打印结论）；第二次（marker==魔数）断言 `reset_cause()==IndependentWatchdog` 且 `IWDGRSTF`(bit29) 置位 → 清魔数、`clear_reset_flags()` → 读回 0 → 其余断言照常 → 结论行通过。**注意：此后每次 `hw.sh --selftest` 都会经历「boot1 部分日志 → 复位 → boot2 完整结论」两段，属正常；`--timeout` 建议 40。**
+- **F405 实机（一次）**：`./scripts/hw.sh --chip f405 --selftest --speed 1000 --timeout 40 --log docs/evidence/f405-release-selftest-47-iwdg-2026-12-20.log` → `[diag] iwdg boot=after_reset cause=IndependentWatchdog csr_flags=0x34000000 cause_ok=true flags_after=0x00000000 flags_cleared=true ok=true`，结论行全部通过（46 条原有 + `m7.iwdg_reset_and_cause`）。`csr_flags=0x34000000` = PIN|SFT|IWDG 累积（更早调试轮次见过 `0x3e000000` 含 BOR/POR）。QEMU 仅 `cargo build --features selftest` 与 F405 release 编译检查通过（用户指示不频繁跑 QEMU）。
+- 边界（`NOT VERIFIED`）：`software_reset()` 软复位、I2C `write/read` 数据、UART/SPI 环回自收（需跳线）、USART/SPI+DMA 外设方向；F405 的 debug 自测/`--neg`/`--app` 未跑。
+- 文档：STATUS §5.1（H10/H11 ✅ 行、release 行）、§8、§9、§11（阶段 1 完成 → 下一步可选补测 / HAL 阶段）、§12；roadmap §8.5 勾 H10/H11 + §8 行；hardware-validation §3.5；results.jsonl（调试期 FAIL/46/47 旧记录标 superseded）；handover、CHANGELOG。**下一步：可选补测（需接线/器件）→ 阶段 2 HAL 抽象层（选型 A）。**
+
+### 第四十一轮（2026-12-20）—— 阶段 1 **H9 DMA 完成**（DMA2 内存到内存，F405 **46/46**）；H6 环回改为可选 feature（PA9–PA10 短接失效）
 
 - 新 `src/platform/stm32f4/dma.rs`：`Controller::{Dma1,Dma2}`（DMA1 0x40026000 / DMA2 0x40026400；RCC_AHB1ENR bit21/22）；`Stream::new(ctrl, 0..=7)`；标志位组 6 位（FE/DME/TE/HT/TC；stream 0–3 在 LISR/LIFCR，4–7 在 HISR/HIFCR）；`configure(dir, pinc, minc, items, par, m0ar, channel)`（32 位 PSIZE/MSIZE、PL 高、TCIE、FCR=0 直接模式）；`enable/disable/clear_flags/flags/wait_done(spin)`；`mem_copy_words(stream,src,dst,words)` —— **只有 DMA2 支持 MEM2MEM**（DIR=10、PAR=源、M0AR=目的），DMA1 请求返回 `Err(Config)`；`in_ccm(addr)` 诊断（CCM 不可 DMA）。
 - 新断言 `m7.dma_mem2mem`（F4）：`[diag] dma in_sram=true copy_ok=true equal=true ndtr=0 en_off=true dma1_rejected=true cr=0x00025690 par=0x2001b40c m0ar=0x2001b3ec ok=true`。测试缓冲 `static mut DMA_SRC/DMA_DST: [u32; 8]` 放 SRAM；**16 字时 F405 SRAM 溢出 28 B**（128 KiB 已接近用满）→ 取 8 字。临时发现 Rust 2024 `static_mut_refs`：用 `&raw const` 取地址。

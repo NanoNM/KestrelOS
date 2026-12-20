@@ -36,6 +36,7 @@
 pub mod clock;
 pub mod dma;
 pub mod i2c;
+pub mod iwdg;
 pub mod spi;
 pub mod uart;
 

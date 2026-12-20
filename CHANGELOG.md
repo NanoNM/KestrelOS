@@ -16,6 +16,7 @@
 - 内核机制 K1–K17：固定优先级抢占调度/时间片、静态栈池与槽位复用、有界 IPC 队列、信号量/互斥锁（优先级继承、定向移交、限时、递归）、软件定时器、任务通知、tickless idle（ARM）、FPU 上下文保存恢复（ARM）、每任务 CPU 统计、节拍负载计量（`tickstat`）、终止任意任务（`task_terminate`）、每任务栈底护栏、非特权应用创建 API 与每任务栈/数据 MPU 区域（KI-001 切片）。
 - ARM 故障诊断处理器（`arch/armv7m/fault.rs`：UsageFault/BusFault/HardFault → `FAIL-FAST` + `CFSR/HFSR/DFSR/MMFAR/BFAR`）与实机负向用例 `--neg usage-fault`；`console::halt()` 调试器感知忙等。
 - 文档体系：`STATUS.md`（SSOT 唯一状态入口）、`docs/testing.md`、`docs/hardware-validation.md`、`docs/development-roadmap.md`、`CHANGELOG.md`；`scripts/hw.sh`（根 `hw.sh` 兼容垫片）。
+- **阶段 1 硬件基础设施 H10/H11（STM32F405）**：`platform::stm32f4::iwdg` 独立看门狗（LSI 32 kHz、`Prescaler::{Div4..Div256}`、`timeout_ms`、`start(pr,reload)`、`reload()`、`status/reload_value/prescaler_code`）与硬件复位原因（`RCC_CSR` 标志、`ResetCause` 枚举、`reset_flags/reset_cause/clear_reset_flags/raw_csr/software_reset`）；断言 `m7.iwdg_reset_and_cause`（一次自测两次启动：喂狗存活约 200 ms > 超时约 101 ms → 停止喂狗被真实复位 → 复位后 `IndependentWatchdog`、`IWDGRSTF` 置位、清标志后读回 0）。**阶段 1 H1–H11 全部完成**（F405 release 实机 47 条断言全过）。
 - **阶段 1 硬件基础设施 H9（STM32F405）**：`platform::stm32f4::dma` DMA1/DMA2 流驱动（LISR/HISR 标志、`configure`、`wait_done`、`mem_copy_words` 仅 DMA2 MEM2MEM）；断言 `m7.dma_mem2mem`（8 字拷贝、NDTR=0、EN=0、DMA1 拒绝 MEM2MEM）。
 - **阶段 1 硬件基础设施 H8（STM32F405）**：`platform::stm32f4::i2c` I2C1/2/3 主机驱动（100 kHz 标准 / 400 kHz 快速时序 `timing`、AF4 开漏+上拉、`probe`（START/ADDR/AF/STOP 状态机）、`write/read`）；断言 `m7.i2c_bus_probe`（无器件 → NoAck 路径、寄存器读回、空闲高电平）。`write/read` 数据收发未接器件 → NOT VERIFIED。
 - **阶段 1 硬件基础设施 H7（STM32F405，发送通路实机验证）**：`platform::stm32f4::spi` SPI1/2/3 主机驱动（AF5 复用、BR 分频、`transfer_byte/wait_idle`）；断言 `m7.spi_config`（无接线可判）与可选 `m7.spi_loopback`（`feature spi-loopback-wired`，需 PA7–PA6 短接）。
@@ -32,6 +33,8 @@
 - `tasks::task_terminate` 拒绝终止空闲任务；`sched::on_tick` 用最早截止缓存（K15）跳过无谓全表扫描。
 
 ### Fixed
+
+- H11 复位原因清除：STM32F4 的 `RCC_CSR.RMVF` 实际位于 **bit24（`0x0100_0000`）** 而非常见文档的 bit2；按 bit2 写标志清不掉（实机候选位探测确认 bit2/8/16 无效、bit24 清零），`clear_reset_flags()` 已改为写 bit24 并读回校验。
 
 - **KI-036**：tickless 批量到期后未立即重装 SysTick → 若批量唤醒后高优先级任务长期占 CPU，节拍会长期按拉长周期走（F405 实测 336000 周期/拍 = 500 Hz、`ticks()` 慢一倍）→ 批量分支补记后立刻 `cpu::tick_rearm()`。
 - **KI-033**：MPU 区域内存属性改为 Normal 不可缓存（`TEX=0b001`），修复 Cortex-M7 上 `core::fmt` 非对齐读触发 UsageFault → HardFault 停滞（H743 release 自测 37/37）。

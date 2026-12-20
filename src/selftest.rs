@@ -2053,6 +2053,93 @@ fn check_tick_load(tally: &mut Tally) {
 /// 禁用态下软件挂起 → `is_pending=true` → 清零 → `false`；`enable` → `is_enabled=true` →
 /// `disable` → `false`；`set_priority(0x80)` → 读回 0x80（高 4 位有效），最后恢复 0。
 /// 全程该 IRQ 未被使能地挂着 → 不会进入 handler，不影响调度。
+/// H10/H11 跨复位标记：放在 `.uninit`（NOLOAD、启动不清零），系统复位后保留，用来识别"上一轮
+/// 是 IWDG 超时复位"。只有冷上电时才可能是随机值 → 用 32 位魔数精确匹配。
+#[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
+#[unsafe(link_section = ".uninit")]
+static IWDG_MARKER: AtomicU32 = AtomicU32::new(0);
+
+/// H10（IWDG 启动/喂狗/超时复位）+ H11（RCC_CSR 复位原因）—— 仅 F405，需要一次真实复位。
+///
+/// 一次自测 = 两次启动：
+/// - **第一次**（`IWDG_MARKER != 魔数`）：写魔数 → `iwdg::start(Div32, 100)`（约 101 ms）→
+///   喂狗 5 次、每次忙等约 40 ms（总约 200 ms > 超时；若 `reload()` 不生效早就复位了）→
+///   停止喂狗并自旋 → IWDG 超时把芯片复位（本次运行到此中断，不会打印结论）；
+/// - **第二次**（复位后 `IWDG_MARKER == 魔数`）：断言 `reset_cause() == IndependentWatchdog`、
+///   `RCC_CSR.IWDGRSTF` 置位 → 清魔数、`clear_reset_flags()` → 读回复位标志为 0 →
+///   本次运行其余断言照常执行并打印 `47/47`。
+#[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
+fn check_iwdg(tally: &mut Tally) {
+    use crate::platform::stm32f4::iwdg;
+    use core::sync::atomic::Ordering;
+    const MAGIC: u32 = 0x4957_4447; // "IWDG"
+
+    let flags = iwdg::reset_flags();
+    let cause = iwdg::reset_cause();
+    if IWDG_MARKER.load(Ordering::Acquire) == MAGIC {
+        // ---- 第二次启动：刚被 IWDG 复位过 ----
+        let cause_ok = cause == iwdg::ResetCause::IndependentWatchdog && flags & (1 << 29) != 0;
+        IWDG_MARKER.store(0, Ordering::Release);
+        let cleared = iwdg::clear_reset_flags() && iwdg::reset_flags() == 0;
+        let ok = cause_ok && cleared;
+        crate::kprintln!(
+            "  [diag] iwdg boot=after_reset cause={:?} csr_flags={:#010x} cause_ok={} flags_after={:#010x} flags_cleared={} ok={}",
+            cause,
+            flags,
+            cause_ok,
+            iwdg::reset_flags(),
+            cleared,
+            ok
+        );
+        tally.check("m7.iwdg_reset_and_cause", ok);
+        return;
+    }
+
+    // ---- 第一次启动：启动、喂狗若干次、然后放它超时 ----
+    IWDG_MARKER.store(MAGIC, Ordering::Release);
+    let pr = iwdg::Prescaler::Div32;
+    let rlr = 100u16;
+    let expect_ms = iwdg::timeout_ms(pr, rlr);
+    let started = iwdg::start(pr, rlr);
+    let rlr_rb = iwdg::reload_value();
+    let pr_rb = iwdg::prescaler_code();
+    let sr = iwdg::status();
+    // 喂狗 5 次、每次忙等 ~40 ms（用 DWT：168 MHz × 40 ms = 6_720_000 周期）。
+    let c0 = crate::arch::armv7m::cpu::cycles();
+    let mut fed = 0u32;
+    let mut guard = 0u32;
+    'feed: loop {
+        iwdg::reload();
+        fed += 1;
+        let d0 = crate::arch::armv7m::cpu::cycles();
+        while crate::arch::armv7m::cpu::cycles().wrapping_sub(d0) < 6_720_000 {
+            guard = guard.wrapping_add(1);
+            if guard > 50_000_000 {
+                break 'feed;
+            }
+            core::hint::spin_loop();
+        }
+        if fed >= 5 {
+            break;
+        }
+    }
+    let survived_ms = crate::arch::armv7m::cpu::cycles().wrapping_sub(c0) / 168_000;
+    crate::kprintln!(
+        "  [diag] iwdg boot=first started={} expect_timeout_ms~{} rlr_rb={} pr_rb={} sr={:#06x} fed={} survived_ms={} → 停止喂狗，等待 IWDG 复位（下一次启动校验复位原因）",
+        started.is_ok(),
+        expect_ms,
+        rlr_rb,
+        pr_rb,
+        sr,
+        fed,
+        survived_ms
+    );
+    // 不再喂狗：自旋等 IWDG 超时复位（不会返回）。
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
 /// H9（STM32F4 实机）：DMA2 内存到内存拷贝（不依赖任何外设）。
 ///
 /// 判据：
@@ -3478,6 +3565,9 @@ extern "C" fn orch_entry() -> ! {
     // H9（STM32F4）：DMA2 内存到内存拷贝。
     #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
     check_dma_mem2mem(&mut tally);
+    // H10/H11（仅 F405）：IWDG 启动→喂狗→超时复位→复位原因校验（一次自测 = 两次启动）。
+    #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
+    check_iwdg(&mut tally);
 
     // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
     #[cfg(feature = "arch-armv7m")]
