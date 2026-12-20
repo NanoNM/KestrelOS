@@ -51,7 +51,7 @@ pub mod selftest;
 /// SEGGER RTT 调试传输（独立的协议实现，不属于平台层；见模块文档）。
 /// 目前由 `platform-stm32h743` 与 `platform-stm32f407` 选作控制台后端
 /// （平台只声明 [`platform::ConsoleBackend::Rtt`]）。
-#[cfg(any(feature = "platform-stm32h743", feature = "platform-stm32f407"))]
+#[cfg(any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405"))]
 pub mod rtt;
 
 /// FreeRTOS 风格的任务编写门面（`task_create` / `delay_ms` / `start_scheduler`…）。

@@ -10,6 +10,8 @@
 >
 > **HAL 抽象层（2026-12-20 用户定案选型 A，未实现）**：方案见 `STATUS.md` §6 —— `embedded-hal` 1.0 trait 门面（`src/hal/`）+ 平台寄存器实现 + QEMU mock，驱动放 `src/drivers/`；内核/arch 不依赖 HAL。**范围：SPI、I2C、UART 都要实现；飞控相关（PWM/DShot/RC/IMU 业务/姿态解算）本轮先不实现（M11/M14 暂缓）**。
 >
+> **阶段 1 硬件基础设施（2026-12-20 起，最高优先级；清单见路线图 §8.5 H1–H11）**：当前板 **STM32F405**（F407 已拆除）。已新增 `platform-stm32f405`（与 F407 共享 `src/platform/stm32f4.rs`，Flash 1024K/RAM 128K/CCM 64K，`hw.sh --chip f405`，probe-rs `STM32F405RG`）；F405 release 自测 **40/40** 实机通过（HSI 16 MHz，`docs/evidence/f405-release-selftest-40-2026-12-20.log`）。下一步 H1 时钟树（待确认 F405 板载 HSE 频率）→ H2 超时回退 → H3 DWT 校准 → H4–H11 GPIO/NVIC/UART/SPI/I2C/DMA/IWDG/复位原因。
+>
 > **H743 P0 复测完成（2026-12-20 17:08–17:09，各一次）**：release 40/40、debug 40/40（`tick_load max=10714 < budget=64000 overruns=0`）、`--neg usage-fault` 通过（`CFSR=0x00010000`）、`--realtime` 首次数据（tick spread 33 cy/515 ns；drift +7015~+7403 ppm 相对 CPU 时钟；单次切换估计 avg 33.95 µs）；**KI-031 🟩 FIXED**。F407 已拆除（用户告知）→ M9/HAL 的 F407 实机验证待板子接回。详见 `STATUS.md` §6、`docs/hardware-validation.md` §3、checkpoint 第三十三轮。
 >
 > **H743 接入（2026-12-20 17:04 用户告知）**：H743 板已接入；板载 **25 MHz HSE + 32.768 kHz LSE**（当前仍 HSI 64 MHz 未切 PLL；H743 PLL 方案待 M9 F407 之后立项）。P0 复测待做（各一次）：`./scripts/hw.sh --chip h743 --selftest`、`--debug --selftest`、`--neg usage-fault`、`--realtime`。

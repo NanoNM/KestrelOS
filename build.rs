@@ -9,7 +9,8 @@ fn main() {
     // 每个平台一份 memory.x，放在 `link/<platform>/memory.x`：
     //   - `link/qemu_mps2_an386/memory.x`：QEMU，Flash 0x0000_0000 / RAM 4 MiB；
     //   - `link/stm32h743/memory.x`：实机，Flash 0x0800_0000 1024 KiB / AXI SRAM 0x2400_0000 512 KiB；
-    //   - `link/stm32f407/memory.x`：实机，Flash 0x0800_0000 512 KiB / SRAM 0x2000_0000 128 KiB / CCM 64 KiB（启动栈）。
+    //   - `link/stm32f407/memory.x`：实机，Flash 0x0800_0000 512 KiB / SRAM 0x2000_0000 128 KiB / CCM 64 KiB（启动栈）；
+    //   - `link/stm32f405/memory.x`：实机，Flash 0x0800_0000 1024 KiB / SRAM 128 KiB / CCM 64 KiB（其余同 F407）。
     //
     // 关键：**不能**把 memory.x 留在工程根目录 —— 实测 rust-lld 解析 `INCLUDE memory.x`
     // 时先看当前目录，根目录的 QEMU 版本会盖过 `-L` 里指定的实机版本（症状：H743 镜像
@@ -19,6 +20,8 @@ fn main() {
         ("stm32h743", "link/stm32h743/memory.x")
     } else if env::var("CARGO_FEATURE_PLATFORM_STM32F407").is_ok() {
         ("stm32f407", "link/stm32f407/memory.x")
+    } else if env::var("CARGO_FEATURE_PLATFORM_STM32F405").is_ok() {
+        ("stm32f405", "link/stm32f405/memory.x")
     } else if env::var("CARGO_FEATURE_PLATFORM_QEMU_VIRT_RISCV32").is_ok() {
         // RISC-V 用自有链接脚本 link-riscv32.x（-T 指定），不会 INCLUDE memory.x；
         // 这里仍指向 QEMU 的 memory.x 只为保持路径逻辑统一（不会被用到）。

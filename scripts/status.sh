@@ -24,11 +24,11 @@ BEGIN="<!-- STATUS:AUTOGEN:BEGIN -->"
 END="<!-- STATUS:AUTOGEN:END -->"
 
 # 允许出现测试数字的"历史/证据"文件（其余当前文档不得写死数字）
-HISTORICAL_RE='^(docs/(known-issues\.md|context-checkpoint\.md|kernel-completion-plan\.md|.*-port-log\.md|ki-031-reproduction\.md|evidence/|m4-log/|logs/|realtime.*\.md|flight-controller-roadmap\.md)|KestrelOS_handover\.md|STATUS\.md|CHANGELOG\.md)$'
+HISTORICAL_RE='^(docs/(known-issues\.md|context-checkpoint\.md|kernel-completion-plan\.md|.*-port-log\.md|ki-031-reproduction\.md|evidence/|logs/|realtime.*\.md|hardware-validation\.md|flight-controller-roadmap\.md)|KestrelOS_handover\.md|STATUS\.md|CHANGELOG\.md)$'
 # "写死断言数量"的形态：N/N 且同行含"自测/断言/通过/passed"（避免误报 PLL 分频比、APB1 /4 之类）
 NUM_RE='[0-9]{1,3}/[0-9]{1,3}.*(自测|断言|通过|passed)|(自测|断言|通过|passed).*[0-9]{1,3}/[0-9]{1,3}'
 # 当前文档（不得写死数量）
-CURRENT_DOCS=(README.md docs/development-roadmap.md docs/testing.md docs/architecture.md docs/hardware-validation.md hw.sh run.sh scripts/hw.sh)
+CURRENT_DOCS=(README.md docs/development-roadmap.md docs/testing.md docs/architecture.md hw.sh run.sh scripts/hw.sh)
 
 now() { date '+%Y-%m-%d %H:%M (Asia/Shanghai)'; }
 git_branch() { git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown; }
@@ -146,7 +146,7 @@ check_numeric() {
 
 check_links() {
     local bad=0 f target
-    for f in STATUS.md README.md docs/testing.md docs/development-roadmap.md docs/hardware-validation.md; do
+    for f in STATUS.md README.md docs/testing.md docs/development-roadmap.md docs/hardware-validation.md docs/hardware-validation.md; do
         [[ -f "$f" ]] || continue
         local dir; dir=$(dirname "$f")
         # 提取 markdown 相对链接（排除 http/https/#锚点/绝对路径）

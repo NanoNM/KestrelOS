@@ -52,8 +52,9 @@
 | Flash size / UID 寄存器 | `0x1FFF7A20/22` 读回 0（运行中读取不可靠；`0x1FFF7A14..1C` 有非零 UID）→ 型号与容量待用户看芯片丝印确认 | SWD 读取 |
 | 芯片型号（待确认） | 用户称 F405；需芯片丝印，例：`STM32F405RGT6`（1 MB Flash / 192 KB RAM：128 KB SRAM + 64 KB CCM） | — |
 | 板载晶振（待确认） | HSE 频率（典型 8 MHz；F405 HSE 范围 4–26 MHz）、是否有 32.768 kHz LSE | — |
-| 平台支持 | **尚未新增 `platform-stm32f405`**（当前代码只有 stm32f407/h743）；计划与 F407 共享 F4 平台代码，仅 memory.x（FLASH 1024K / RAM 128K / CCMRAM 64K）与芯片名不同 | — |
-| 实机测试 | 全部 `NOT VERIFIED`（新板尚未烧录过本仓库固件） | — |
+| 平台支持 | ✅ `platform-stm32f405`（2026-12-20 新增）：与 F407 共享 `src/platform/stm32f4.rs`（F407/F405 模块为薄包装），差异仅 memory.x（FLASH **1024K** / RAM 128K / CCMRAM 64K）与 `FLASH_MPU_BYTES=1 MiB`；`scripts/hw.sh --chip f405`（probe-rs 芯片名 `STM32F405RG`） | 代码 + `docs/evidence/f405-release-selftest-40-2026-12-20.log` |
+| 实机测试（release，HSI 16 MHz 复位默认时钟，未切 PLL） | ✅ **40/40**（首次烧录本仓库固件；`自测结果 40/40 通过`、`自测结论：全部通过`） | `docs/evidence/f405-release-selftest-40-2026-12-20.log`（2026-12-20 18:47，commit adb1cda + 本提交源码） |
+| debug / 负向 / 实时性 / `--app` | `NOT VERIFIED`（F405 上未跑） | — |
 
 ## 4. 实机边界（不得越过）
 

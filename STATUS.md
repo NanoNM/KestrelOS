@@ -16,9 +16,9 @@
 7. 本文件顶部的 `STATUS:AUTOGEN` 区块由 `scripts/status.sh --write` 生成（第二步自动化）；其余字段人工维护，改动时改 §12 时间。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-20 18:28 (Asia/Shanghai)
+- 状态生成时间：2026-12-20 18:48 (Asia/Shanghai)
 - 分支：`main`
-- Commit（区块生成时的 HEAD 快照）：`1ebe894`（`1ebe894f640c456fe9e6d9f2ab6eac917fc2c7e4`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`adb1cda`（`adb1cdae78678df7e9fb08f6199e3f491374a914`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
@@ -27,10 +27,11 @@
     - f407 / release / neg:usage-fault：FAIL-FAST ok (usage-fault)（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-neg-usage-fault-2026-12-20.log`）
     - f407 / release / app：ran（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-app-2026-12-20.log`）
     - h743 / release / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-release-selftest-40-2026-12-20.log`）
-    - qemu-arm / debug / selftest：40/40（commit e0c2e3a，2026-12-20，日志 `-`）
+    - qemu-arm / debug / selftest：40/40（commit adb1cda，2026-12-20，日志 `-`）
     - h743 / debug / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-debug-selftest-40-2026-12-20.log`）
     - h743 / release / neg：FAIL-FAST ok (usage-fault)（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-neg-usage-fault-2026-12-20.log`）
     - h743 / release / realtime：completed（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-realtime-2026-12-20.log`）
+    - f405 / release / selftest：40/40（commit adb1cda，2026-12-20，日志 `docs/evidence/f405-release-selftest-40-2026-12-20.log`）
 <!-- STATUS:AUTOGEN:END -->
 
 ## 1. 当前版本、分支、Commit
@@ -55,7 +56,7 @@
 
 | 构建 | 结果 | commit | 日期 | 命令 / 证据 |
 | --- | --- | --- | --- | --- |
-| debug（默认） | ✅ **40/40** + 内核纯度检查 OK | 3ceb818（源码）+ docs-only 后续 | 2026-12-20 | `./run.sh --check --selftest` |
+| debug（默认） | ✅ **40/40** + 内核纯度检查 OK | adb1cda（共享 F4 平台重构后）／更早 3ceb818 | 2026-12-20 18:4x | `./run.sh --check --selftest` |
 | release | ✅ **40/40** | 3ceb818 | 2026-12-20 | `./run.sh --release --selftest` |
 | debug 英文（`--lang en`） | ✅ all checks passed（usage-fault 负向亦过） | 3ceb818 | 2026-12-20 | `./run.sh --lang en --selftest` |
 | 负向 6 条（recursive / unlock-not-owner / mpu-guard / unpriv / stack-overflow / usage-fault） | ✅ 全过 | 3ceb818 | 2026-12-20 | `./run.sh --check --neg <case>` |
@@ -85,6 +86,16 @@
 
 - 边界：F407 上 `UserStack1024`/自测 `UAPP_STACK` 放 CCM（不受 MPU 检查），因此 F407 的 T40 只证明**数据区**（SRAM，区域 5）受控；栈隔离由 QEMU/H743 证明。
 - 端口日志：[stm32f407-port-log.md](docs/stm32f407-port-log.md)（含 §8 SWD `WAIT` 恢复手册、§9 全量复测）。
+
+### 5.1 STM32F405（**当前接入板**，2026-12-20 18:26 起；与 F407 共享 `stm32f4` 平台实现）
+
+| 项 | 结果 | commit | 日期 | 证据 |
+| --- | --- | --- | --- | --- |
+| release 自测（HSI 16 MHz 复位默认时钟） | ✅ **40/40**（首次烧录本仓库固件） | adb1cda（+ F405 平台源码提交） | 2026-12-20 18:47 | `docs/evidence/f405-release-selftest-40-2026-12-20.log` |
+| 平台支持 | ✅ `platform-stm32f405`（`scripts/hw.sh --chip f405`，probe-rs 芯片名 `STM32F405RG`；Flash 1024 KiB / RAM 128 KiB / CCM 64 KiB） | — | 2026-12-20 | `src/platform/stm32f4.rs`、`src/platform/stm32f405.rs`、`link/stm32f405/memory.x` |
+| debug / 负向 / `--app` / 实时性 | `NOT VERIFIED` | — | — | 路线图 §8.5 H1–H11 推进时各跑一次 |
+| 时钟（HSE/PLL/AHB/APB） | `NOT VERIFIED`（仍 HSI 16 MHz，HSE 未开：`RCC_CR=0x1F2E`）；**H1/H2 未实现** | — | — | 路线图 §8.5 |
+| 外设（GPIO 复用/NVIC/UART/SPI/I2C/DMA/IWDG/复位原因） | `NOT VERIFIED`（H4–H11 未实现） | — | — | 路线图 §8.5 |
 
 ## 6. STM32H743 实机状态（H743IIT6，Cortex-M7，HSI 64 MHz）
 
@@ -134,7 +145,7 @@
 
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
-| （无正在进行中的代码工作） | — | 上一轮为文档/流程整理 |
+| **阶段 1 · H1/H2 时钟树**（HSI/HSE/PLL/AHB/APB + 初始化超时回退） | 进行中：F405 平台支持与 HSI 16 MHz 基线已落（release 40/40 实机） | 下一步：时钟管理模块（HSE 频率待用户确认；失败回退 HSI） |
 | P1 / M9 时钟系统（F407 HSE 8 MHz → PLL → 168 MHz） | **设计已定，未开始实现** | 参数：PLLM=8、PLLN=336、PLLP=2、PLLQ=7；FLASH 5 WS；AHB 168 / APB1 42 / APB2 84 MHz；`realtime` DWT 实测验收 |
 | P2 / M10 HAL 抽象层 + SPI / I2C / UART | **方案已定（选型 A），未开始实现** | `embedded-hal` 1.0 trait + F407 寄存器实现 + QEMU mock；不采用厂商 HAL crate；计划见路线图 M10 |
 
@@ -143,7 +154,7 @@
 | 阻塞 | 影响 | 需要什么 | 参考 |
 | --- | --- | --- | --- |
 | ~~H743 待复测~~ → **已解除**（2026-12-20 17:08–17:09 实机完成 release/debug 40/40、负向、实时性） | — | — | `docs/hardware-validation.md` §3 |
-| 当前板为 STM32F405（用户 2026-12-20 18:26 告知） | 尚无 `platform-stm32f405` 平台支持；F405 从未烧录过本仓库固件，实机基线 `NOT VERIFIED`；F407 已拆除 → M9/HAL 的 F407 实机验收暂缓 | 确认 F405 丝印型号（probe-rs 芯片名、Flash/RAM）与 HSE 晶振频率 → 新增共享 F4 平台 + memory.x | 路线图 §8.5、`docs/hardware-validation.md` §3.5 |
+| ~~当前板 F405 无平台支持~~ → **已解除**：`platform-stm32f405` 已加，release 实机 **40/40**（2026-12-20 18:47）。F407 已拆除 → M9/HAL 的 F407 实机验收暂缓 | 需确认 **F405 板载 HSE 频率**（PLL/UART 波特率依据；默认按 8 MHz 假设未启用）与精确型号丝印 | 用户确认后做 H1 时钟树（HSE→PLL→168 MHz） | 路线图 §8.5、`docs/hardware-validation.md` §3.5 |
 | HAL 外设引脚/实例未确认 | SPI/I2C/UART 无法写死平台映射与实机自检 | 用户确认引脚/实例/回环方式 | STATUS 历史讨论、路线图 M10 |
 | 无其他硬件相关有效错误 | — | — | KI-035 为 QEMU 偶发，**归档**不修 |
 

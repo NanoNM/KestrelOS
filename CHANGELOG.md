@@ -11,6 +11,7 @@
 
 ### Added
 
+- 真实芯片端口 **STM32F405**（Cortex-M4F，1 MB Flash / 128 KB SRAM + 64 KB CCM；与 F407 共享 `stm32f4` 平台实现，`hw.sh --chip f405`）。
 - 真实芯片端口 **STM32F407**（Cortex-M4F，HSI 16 MHz，RTT 控制台、DWT 周期计数器、CCM 链接布局）与 **STM32H743**（Cortex-M7，HSI 64 MHz）。
 - 内核机制 K1–K17：固定优先级抢占调度/时间片、静态栈池与槽位复用、有界 IPC 队列、信号量/互斥锁（优先级继承、定向移交、限时、递归）、软件定时器、任务通知、tickless idle（ARM）、FPU 上下文保存恢复（ARM）、每任务 CPU 统计、节拍负载计量（`tickstat`）、终止任意任务（`task_terminate`）、每任务栈底护栏、非特权应用创建 API 与每任务栈/数据 MPU 区域（KI-001 切片）。
 - ARM 故障诊断处理器（`arch/armv7m/fault.rs`：UsageFault/BusFault/HardFault → `FAIL-FAST` + `CFSR/HFSR/DFSR/MMFAR/BFAR`）与实机负向用例 `--neg usage-fault`；`console::halt()` 调试器感知忙等。

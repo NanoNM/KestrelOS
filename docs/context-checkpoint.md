@@ -11,6 +11,13 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 
+### 第三十四轮（最新，2026-12-20）—— 阶段 1 起步：新增 `platform-stm32f405`（共享 `stm32f4` 平台）+ F405 实机基线 **40/40**
+
+- 用户 18:26 告知当前板为 **STM32F405**（F407 已拆除）；SWD 实测 CPUID `0x410FC241`、IDCODE `0x10076413`(DEV_ID 0x413)、RCC_CR `0x1F2E`（HSI 16 MHz，HSE 未开）。型号丝印与 HSE 频率用户未答，按 F405xG（1 MB Flash）与 `STM32F405RG` 处理（probe-rs chip 名）。
+- 代码：`src/platform/stm32f4.rs`（原 stm32f407 实现参数化：`FLASH_MPU_BYTES=1 MiB`/`ARCH_DESCRIPTION` 等按 feature 区分）；`stm32f407.rs`、`stm32f405.rs` 变薄 `pub use`；`link/stm32f405/memory.x`（FLASH 1024K / RAM 128K / CCM 64K，与 F407 唯一差异 Flash）；`Cargo.toml` `platform-stm32f405 = ["arch-armv7m"]`；`build.rs` 分支；`platform/mod.rs` 互斥检查 + `pub mod stm32f4`；`lib.rs`/`console.rs`/`rtt.rs`/`selftest.rs` 的 `any(...)` 列表与 `.ccmram` 属性加 F405；`scripts/hw.sh` 支持 `--chip f405`（PROBE_CHIP=STM32F405RG、PLATFORM_FEATURE=platform-stm32f405，`CHIP` 默认可用 `KESTREL_CHIP` 覆盖，默认仍 f407）。
+- 验证（各一次）：`./scripts/hw.sh --chip f405 --selftest --speed 1000 --timeout 30` → **release 40/40** 实机通过（`docs/evidence/f405-release-selftest-40-2026-12-20.log`，18:47，HSI 16 MHz 未切 PLL）；F407 release 构建通过（共享重构无回归）；`./run.sh --check --selftest` ARM QEMU 40/40。F405 的 debug/负向/实时性/`--app` 仍 `NOT VERIFIED`。
+- 文档：STATUS 新增 §5.1（F405 行）、§9/§10 更新；hardware-validation §3.5 更新；roadmap §8 行；handover。**H1（时钟树 HSE→PLL→168 MHz）是下一步**，需要用户确认 F405 板载 HSE 频率（假设 8 MHz；F405 范围 4–26 MHz）。
+
 ### 第三十三轮（最新，2026-12-20）—— H743 实机 P0 复测完成（各一次）：release/debug **40/40**、`--neg usage-fault` 通过、`--realtime` 首次实测；**KI-031 → 🟩 FIXED**
 
 - 条件：用户 17:0x 拆除 F407、接入 H743（板载 25 MHz HSE + 32.768 kHz LSE；仍 HSI 64 MHz）。被测源码 commit `cc26aef`（仅文档变更自 3ceb818，行为等价）；证据日志经 `--log` 落盘，`hw.sh` 自动 `status.sh --record` 四条记录。

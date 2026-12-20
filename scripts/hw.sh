@@ -12,7 +12,7 @@
 #   ./scripts/hw.sh --selftest             # 构建并烧录 release 自测固件，等结论行并判定通过/失败（脚本不写死数字；当前结果只看 STATUS.md）
 #   ./scripts/hw.sh --realtime             # 构建并烧录实时性探针（realtime feature），等探针跑完并打印 [RT] 行
 #   ./scripts/hw.sh --neg usage-fault      # 构建并烧录负向测试固件（需恰好一个用例名），期望 FAIL-FAST 后停机
-#   ./scripts/hw.sh --chip h743 --app      # 换 STM32H743（--chip f407|h743，默认 f407）
+#   ./scripts/hw.sh --chip h743 --app      # 换 STM32H743（--chip f405|f407|h743）
 #   ./scripts/hw.sh --debug --app          # 用 debug 构建（默认 release；debug 自测在实机上会停住，见 KI-031）
 #   ./scripts/hw.sh --timeout 5 --app      # 抓 RTT 的秒数（selftest/realtime 默认等到结论/完成，最多 15 s）
 #   ./scripts/hw.sh --log f407-app.log     # 同时把 RTT 日志另存到文件
@@ -24,7 +24,8 @@
 #   ./scripts/hw.sh --help
 #
 # 说明：
-# - 芯片名：F407 用 STM32F407VE（实测 DEV_ID 0x413、512 KiB Flash）；H743 用 STM32H743ZI。
+# - 芯片名：F405 用 STM32F405RG（DEV_ID 0x413、1024 KiB Flash）；F407 用 STM32F407VE（512 KiB）；H743 用 STM32H743ZI。
+# - 默认 chip 仍是 f407；当前接入的板子是 F405 时请显式给 --chip f405。
 # - F407 运行中 `probe-rs read` 常返回垃圾值（halt 后才准），所以本脚本不读寄存器，只用 RTT 日志判定。
 # - 实机没有退出码：selftest 的通过/失败由日志里的「自测结论」行判定，脚本据此返回成功/失败码。
 # - 每次判定后自动调用 scripts/status.sh --record 追加一条机器记录到 docs/evidence/results.jsonl（设 KESTREL_NO_RECORD=1 可关闭）。
@@ -33,7 +34,7 @@
 set -u
 cd "$(dirname "$0")/.."
 
-CHIP=f407
+CHIP=${KESTREL_CHIP:-f407}
 MODE=demo
 NEG_CASE=""
 PROFILE=release
@@ -51,9 +52,10 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --chip)
             case "${2:-}" in
+                f405|stm32f405) CHIP=f405 ;;
                 f407|stm32f407) CHIP=f407 ;;
                 h743|stm32h743) CHIP=h743 ;;
-                *) echo "--chip 只支持 f407 或 h743" >&2; exit 2 ;;
+                *) echo "--chip 只支持 f405、f407 或 h743" >&2; exit 2 ;;
             esac
             shift ;;
         --app)      MODE=app ;;
@@ -83,7 +85,10 @@ done
 MODE_BUILD_ONLY="${MODE_BUILD_ONLY:-0}"
 
 # ---- 芯片 → probe-rs 芯片名 / Cargo feature ----
-if [[ "$CHIP" == "f407" ]]; then
+if [[ "$CHIP" == "f405" ]]; then
+    PROBE_CHIP="STM32F405RG"
+    PLATFORM_FEATURE="platform-stm32f405"
+elif [[ "$CHIP" == "f407" ]]; then
     PROBE_CHIP="STM32F407VE"
     PLATFORM_FEATURE="platform-stm32f407"
 else

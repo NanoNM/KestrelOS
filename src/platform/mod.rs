@@ -22,6 +22,7 @@
 //! | `platform-qemu-virt-riscv32` | QEMU `virt` | RISC-V RV32 | 见 `docs/` 里程碑记录 |
 //! | `platform-stm32h743` | 真实 STM32H743IIT6 核心板（J-Link/HSI 64 MHz） | Cortex-M7 | 见 `docs/stm32h743-port-log.md`（如实记录已验证范围） |
 //! | `platform-stm32f407` | 真实 STM32F407（J-Link/HSI 16 MHz） | Cortex-M4F | 见 `docs/stm32f407-port-log.md`（如实记录已验证范围） |
+//! | `platform-stm32f405` | 真实 STM32F405（J-Link/HSI 16 MHz，当前接入板） | Cortex-M4F | 与 F407 共享 `stm32f4` 实现；证据见 `docs/hardware-validation.md` §3.5 |
 //!
 //! 前两者是**仿真平台**；`platform-stm32h743` 与 `platform-stm32f407` 是真实芯片平台
 //! （STM32F405 / 雅特力等仍未实现）。
@@ -33,6 +34,10 @@
     all(feature = "platform-qemu-virt-riscv32", feature = "platform-stm32h743"),
     all(feature = "platform-qemu-virt-riscv32", feature = "platform-stm32f407"),
     all(feature = "platform-stm32h743", feature = "platform-stm32f407"),
+    all(feature = "platform-qemu-mps2-an386", feature = "platform-stm32f405"),
+    all(feature = "platform-qemu-virt-riscv32", feature = "platform-stm32f405"),
+    all(feature = "platform-stm32h743", feature = "platform-stm32f405"),
+    all(feature = "platform-stm32f407", feature = "platform-stm32f405"),
 ))]
 compile_error!("platform feature 互斥：每次构建只能选择一个平台");
 
@@ -46,10 +51,18 @@ pub mod stm32h743;
 #[cfg(feature = "platform-stm32h743")]
 pub use stm32h743 as current;
 
+#[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
+pub mod stm32f4;
+
 #[cfg(feature = "platform-stm32f407")]
 pub mod stm32f407;
 #[cfg(feature = "platform-stm32f407")]
 pub use stm32f407 as current;
+
+#[cfg(feature = "platform-stm32f405")]
+pub mod stm32f405;
+#[cfg(feature = "platform-stm32f405")]
+pub use stm32f405 as current;
 
 #[cfg(feature = "platform-qemu-virt-riscv32")]
 pub mod qemu_virt_riscv32;
