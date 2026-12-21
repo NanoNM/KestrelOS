@@ -1,4 +1,6 @@
-# Kestrel 移植指南（新增 ISA 端口 / 新增芯片平台）
+# Kestrel 移植指南（新增 ISA 端口 / 新增芯片平台 / 新增 Board）
+
+> **架构重构 M1（2026-12-22）**：新增/改板的分层步骤见 [`architecture/board-design.md`](architecture/board-design.md) §3（Board）、[`architecture/platform-design.md`](architecture/platform-design.md) §5（Platform/HAL Adapter）、[`architecture/driver-design.md`](architecture/driver-design.md) §4（Driver）；分层规范见 [`architecture/architecture-spec.md`](architecture/architecture-spec.md)。下方 §0–§? 是原 ISA/平台移植手册，仍然有效。
 
 > 目标：让"同一份内核 + 同一套自测"在一个新端口上原样跑通。凡是端口相关的知识都留在
 > `src/arch/<isa>/` 与 `src/platform/<platform>.rs`，不得渗入 `src/kernel/`。

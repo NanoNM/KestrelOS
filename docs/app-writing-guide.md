@@ -1,11 +1,17 @@
 # 应用代码编写指南（FreeRTOS 风格）
 
+> **架构重构 M1（2026-12-22）迁移说明（先读）**
+> - 应用源码目录已从 `applications/` 迁到 **`applications/`**：入口是 `applications/mod.rs`，默认示例是 `applications/examples/my_led.rs`（原 `applications/examples/my_led.rs`，已改为从 **Board** 取资源），可选示例 `applications/examples/example.rs`。
+> - 入口签名现在是 `pub fn main(board: Board) -> !`（`Board` 由 `runtime::boot()` 在平台初始化后传入；示例里各任务用 `Board::take()` 取同一份板级资源）。
+> - **新应用推荐写法**：引脚来自 Board（`boards/kestrel_f405/pins.rs`），GPIO 操作用 HAL trait（`board.led_output(board.leds.led1)` 得到 `GpioPin`，再 `OutputPin::set_high/toggle` 等），不要直接写 `Pin::new(...)` 或调 `platform::gpio::*`。本文下方仍保留旧 `platform::gpio` 写法（旧 API 未被删除、继续兼容，供既有代码与 H743/QEMU 无 HAL 构建参考），新代码请对照 [`architecture/application-development.md`](architecture/application-development.md) 与 `applications/examples/my_led.rs`。
+> - 分层规范与各层职责见 [`architecture/architecture-spec.md`](architecture/architecture-spec.md) / [`architecture/board-design.md`](architecture/board-design.md)。
+
 > 目标：让"写任务"像 FreeRTOS 一样简单 —— 只写任务函数 + 一次创建调用。
 > 现状与边界以本文件为准；缺陷与已知风险见 `docs/known-issues.md`（KI-030 记录本模块的边界）。
 
 ## 1. 三步写完一个应用
 
-编辑 **`user/`** 目录（与内核源码 `src/` 分开）：入口是 `user/mod.rs` 的 `main()`，文件尾部 `pub fn main() -> !`；自带的三个示例任务在 `user/example.rs`，可直接改成你自己的或删掉。然后运行 `./run.sh --app`：
+编辑 **`applications/`** 目录（与内核源码 `src/` 分开）：入口是 `applications/mod.rs` 的 `main()`，文件尾部 `pub fn main() -> !`；自带的三个示例任务在 `applications/examples/example.rs`，可直接改成你自己的或删掉。然后运行 `./run.sh --app`：
 
 ```rust
 use crate::kernel::ipc::{Queue, Timeout};
@@ -39,20 +45,20 @@ pub fn main() -> ! {
 }
 ```
 
-`user/` 目录结构：
+`applications/` 目录结构：
 
 ```text
-user/
+applications/
 ├── README.md     本目录说明（写任务三步走）
 ├── mod.rs        应用入口 main()：mod example; + 创建任务 + start_scheduler()
 └── example.rs    示例三任务（producer/consumer/heartbeat）
 ```
 
-新增文件（例如 `user/led.rs`）后在 `user/mod.rs` 顶部写 `mod led;` 即可。`src/lib.rs` 以
-`#[path = "../user/mod.rs"] pub mod application;`（仅 `app` feature）把本目录挂进 `kestrel` 库 —— 所以用户代码用
+新增文件（例如 `applications/examples/led.rs`）后在 `applications/mod.rs` 顶部写 `mod led;` 即可。`src/lib.rs` 以
+`#[path = "../applications/mod.rs"] pub mod application;`（仅 `app` feature）把本目录挂进 `kestrel` 库 —— 所以用户代码用
 `crate::...` 引用内核 API，**不是独立 crate**，也不需要在 `Cargo.toml` 增加 `[[bin]]`。内核 `src/` 不需要为写应用而改动。
 
-仓库里自带的示例（生产者/消费者/心跳三任务，`user/example.rs`）就是上面这段的完整版本，可直接跑：
+仓库里自带的示例（生产者/消费者/心跳三任务，`applications/examples/example.rs`）就是上面这段的完整版本，可直接跑：
 
 ```bash
 ./run.sh --app --timeout 3            # ARM Cortex-M4 / QEMU mps2-an386
@@ -62,7 +68,7 @@ user/
 实测输出（ARM，2026-12-18）：
 
 ```text
-用户代码目录：user/
+用户代码目录：applications/
 示例任务创建结果: producer=true consumer=true heartbeat=true；已注册 3 个任务（start_scheduler 会自动补 idle）
 [consumer@202] msg seq=1000 sent_at_tick=202 (name ptr=0xcbec)
 [heartbeat] id=1 tick=203 hz=200 tasks=4 state=RUNNING
@@ -110,7 +116,7 @@ let n = notify_take(true, Timeout::Ticks(10));       // 任务通知（K7）：�
 let bits = notify_wait_bits(0xFFFF_FFFF, 0b0011, Timeout::Forever); // 位掩码等待并清位
 ```
 
-## 3. 自己定义引脚（GPIO）——只改 `user/`，不动内核与平台
+## 3. 自己定义引脚（GPIO）——只改 `applications/`，不动内核与平台
 
 **规则**：用户代码里只写**抽象引脚标号** `Pin::new(Port::X, n)`（例如 `Pin::new(Port::C, 13)` 就是 PC13），
 由平台函数 `platform::resolve(pin)` 把它翻译成具体寄存器地址与位号（`PinMap`）。用户代码**不写任何寄存器地址**，
@@ -134,11 +140,11 @@ let bits = notify_wait_bits(0xFFFF_FFFF, 0b0011, Timeout::Forever); // 位掩码
 | `read(pin) -> Option<bool>` | 读引脚实际电平（IDR；QEMU 返回 `None`） |
 | `read_output(pin) -> Option<bool>` | 读输出锁存值（ODR） |
 
-写引脚时只用这几行；`user/led.rs` 是最小的真实例子（声明 PC13 + 调用上面 3 个函数）。
+写引脚时只用这几行；`applications/examples/led.rs` 是最小的真实例子（声明 PC13 + 调用上面 3 个函数）。
 
 ### 3.1 完整示例：自己声明两个引脚并各写一个任务
 
-新建 `user/my_app.rs`：
+新建 `applications/my_app.rs`：
 
 ```rust
 //! 用户自己的应用：一个引脚闪灯 + 一个引脚读按键。
@@ -179,7 +185,7 @@ pub fn start() -> bool {
 }
 ```
 
-然后在 `user/mod.rs` 里挂上它（只改用户目录）：
+然后在 `applications/mod.rs` 里挂上它（只改用户目录）：
 
 ```rust
 mod my_app;           // 在文件顶部，和 mod led; 并列
@@ -215,7 +221,7 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
 | 打印用 `crate::kprintln!(...)` | 只在任务上下文用；**不要**在中断处理里打印。单行输出占约 256 B 栈缓冲，任务栈 4 KiB 足够 |
 | 不要用浮点 | 内核不保存 FPU 上下文（KI-007） |
 | 无堆、无 `malloc`；结束任务是 `task_delete_self()` | 共享数据一律 `static`（`Queue<CAP, WORDS>`、`Semaphore`、`Mutex` 见 §2）；删除自己后槽位与栈块会被后续 `task_create` 复用（K5），但删除**其它**任务尚不提供 |
-| 别占用调试脚 | SWD 用 PA13(SWDIO)/PA14(SWCLK)、复位 NRST；调试期间把它们改成普通 GPIO 会让 J-Link 掉线。已知用户板 PC13 接 LED（`user/led.rs` 占用） |
+| 别占用调试脚 | SWD 用 PA13(SWDIO)/PA14(SWCLK)、复位 NRST；调试期间把它们改成普通 GPIO 会让 J-Link 掉线。已知用户板 PC13 接 LED（`applications/examples/led.rs` 占用） |
 | 只有实机平台有 GPIO | STM32F407：`Port::A`…`Port::I`；STM32H743：`Port::A`…`Port::K`。QEMU 平台 `resolve` 返回 `None`，所有 `platform::gpio::*` 自动空操作；同一份用户代码三边都能编译运行 |
 | GPIO 归平台管理 | 寄存器级操作在 `src/platform/gpio.rs` + 各平台 `resolve` 映射里；用户代码不写地址、不写 volatile |
 
@@ -232,7 +238,7 @@ cargo +stable build --release --no-default-features --features platform-stm32h74
    （`vTaskDelete(handle)`）尚未提供——被远程删除的任务若不处于运行态，其等待对象里的
    等待位没有统一回收路径。任务函数仍必须 `-> !`：正常结束方式是最后调用
    `task_delete_self()`（意外返回会进 `task_exit_trap` panic）。
-3. **单核、无堆、无动态加载**：没有 `malloc`，也没有 ELF 加载器；改 `user/` 里的应用代码要重新编译（`./run.sh --app` 会做）。
+3. **单核、无堆、无动态加载**：没有 `malloc`，也没有 ELF 加载器；改 `applications/` 里的应用代码要重新编译（`./run.sh --app` 会做）。
 4. **优先级是 0..=255 的数值**（越大越高），没有 `configMAX_PRIORITIES` 概念；
    同优先级才时间片轮转。
 5. **任务默认以特权线程模式运行**。非特权（用户态）任务目前只有 `src/selftest.rs` 的

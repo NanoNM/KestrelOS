@@ -1,5 +1,7 @@
 # Kestrel 架构说明（§1–§10 设计主体写于 M6；后续能力 K1–K17、实机端口、保护域与当前状态以 `STATUS.md`、`docs/known-issues.md` 为准）
 
+> **架构重构 M1（2026-12-22）更新**：硬件分层目标与落地状态见 [`docs/architecture/architecture-spec.md`](architecture/architecture-spec.md)（Application → Board / Driver → HAL → Platform → Hardware；Kernel/Arch 独立）；现状调查见 [`docs/architecture/current-architecture.md`](architecture/current-architecture.md)。**已落地**：Board 层 `boards/kestrel_f405`（+ 仅仿真的 `boards/qemu_mock`）、Application 迁到 `applications/`（`applications/examples/my_led.rs`）、Driver 层最小切片 `drivers/official/jedec_id.rs`、HAL 纯度与 Board/Driver/Application 纯度检查（`run.sh --check`）。**未落地**：Cargo Workspace 拆分、独立应用 Cargo 工程、H743 Board/HAL、中断驱动 I/O 等（均如实标 🕓/`NOT VERIFIED`）。本文 §1–§10 仍是内核/端口设计主体，与 M1 新文档互为补充。
+
 > 配套阅读：`KestrelOS_handover.md`（需求与历史）、`docs/logs/m5-m6-log.md`（实施记录与实测输出）、
 > `docs/architecture.md`（本文）、`docs/ipc.md`、`docs/realtime.md`、`docs/porting-guide.md`。
 

@@ -54,8 +54,8 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 ### QEMU（无需硬件）
 
 ```bash
-# 写自己的任务：只改 user/ 目录（user/mod.rs 是入口），然后运行
-./run.sh --app --timeout 3        # 应用固件：task_create + delay_ms + start_scheduler（ARM / RISC-V 同一份代码）
+# 写自己的任务：改 applications/ 目录（applications/mod.rs 是入口；引脚从 boards/ 的 Board 资源取），然后运行
+./run.sh --app --timeout 3        # 应用固件：Board(mock) + HAL + task_create；ARM / RISC-V 同一份应用代码
 
 # Cortex-M4 / QEMU mps2-an386
 ./run.sh --check --selftest       # 内核纯度检查 + 构建自测固件 + 运行；退出码 0 = 自测全过（计数见 STATUS.md）
@@ -81,7 +81,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 ### 真实芯片（J-Link + probe-rs）
 
 ```bash
-./scripts/hw.sh --app                     # 默认 STM32F407（release）：编译 user/ → 烧录 → 复位 → 抓约 3 s RTT 日志
+./scripts/hw.sh --app                     # 默认 STM32F407（release）：编译 applications/（board-kestrel-f405）→ 烧录 → 复位 → 抓约 3 s RTT 日志
 ./scripts/hw.sh --selftest                # release 自测：等结论行并判定通过/失败（脚本不写死数字；当前结果只看 STATUS.md）；--debug 加 `--debug` 也能跑完（K13）
 ./scripts/hw.sh --realtime                # 实时性探针（DWT CYCCNT），打印 [RT] 统计行
 ./scripts/hw.sh --timeout 4               # 演示固件
@@ -123,7 +123,7 @@ KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先�
 - **每任务栈底护栏**（K12 部分）：`tasks::task_enable_stack_guard(index)` 打开后，该任务运行期间 MPU 区域 0 被编程为它自己的栈底 32 B 无访问区（切出即撤）。
 - 余项（通用非特权应用创建 API、每任务数据/只读区域、RISC-V U 模式等）见 `docs/known-issues.md` KI-001。
 
-### 任务编写（FreeRTOS 风格，只改 `user/`）
+### 任务编写（FreeRTOS 风格，改 `applications/`；硬件资源从 `boards/` 的 Board 取）
 
 ```rust
 use crate::tasks::*;
@@ -135,7 +135,7 @@ extern "C" fn my_task(param: *mut u8) -> ! {        // 必须永不返回
     }
 }
 
-pub fn start() -> bool {                             // 在 user/mod.rs 的 main() 里调用
+pub fn start() -> bool {                             // 在 applications/mod.rs 的 main(board) 里调用
     task_create(my_task, "my_task", 512, core::ptr::null_mut(), 3)
 }
 ```
@@ -162,7 +162,7 @@ pub fn start() -> bool {                             // 在 user/mod.rs 的 main
 | 端口日志 | `docs/stm32f407-port-log.md` | `docs/stm32h743-port-log.md` |
 
 平台层只保存**硬件事实与抽象**（时钟常量、`resolve` 引脚映射、GPIO 驱动、控制台后端类型 `ConsoleBackend`）；
-RTT 协议、控制台分发各自独立；LED/引脚声明与任务逻辑在 `user/`（用户代码）。
+RTT 协议、控制台分发各自独立；LED/按键等板级引脚声明在 `boards/kestrel_f405/pins.rs`（Board 层），任务逻辑在 `applications/examples/my_led.rs`（Application 层）。
 
 ### 实时性实测（F407 release）
 
@@ -203,6 +203,7 @@ RTT 协议、控制台分发各自独立；LED/引脚声明与任务逻辑在 `u
 
 ```text
 src/
+├── hal/                 HAL 门面（embedded-hal 1.0 + 自研 serial/dma/irq + CsSpiDevice）+ stm32f4 Adapter + mock
 ├── arch/armv7m/         Cortex-M 端口：异常向量、PendSV 切换、任务栈、MPU、SVCall 系统调用门、DWT 周期计数器
 ├── arch/riscv32/        RISC-V 端口：启动、陷阱帧、PMP、UART 控制台
 ├── kernel/              与架构/平台无关的内核：sched、time、task、ipc、sync、timer、tickless、port、syscall
@@ -215,7 +216,11 @@ src/
 ├── tasks.rs             FreeRTOS 风格任务 API
 ├── selftest.rs          自测断言（计数见 STATUS.md）  negative.rs  负向测试固件       demo.rs  常驻演示
 └── text/                中英文文本
-user/                    用户应用代码（只改这里写任务；user/mod.rs 入口）
+applications/            应用层：mod.rs（入口，main(board)）+ examples/my_led.rs（默认示例，原 user/my_led.rs）
+boards/                  Board 层：kestrel_f405（真实 F405 板引脚/外设/能力声明，Board::take/led_output）+ qemu_mock（仅仿真）
+drivers/                 Driver 层：official/jedec_id.rs（只依赖 hal trait 的示例驱动；mock 验证，实机数据 NOT VERIFIED）
+src/hal/                 HAL：embedded-hal 1.0 门面 + 自研 serial/dma/irq + CsSpiDevice 组合层 + stm32f4 Adapter + mock
+docs/architecture/       架构规范、模块边界、Board/Platform/Driver/应用设计、当前架构调查、备份记录
 docs/                    架构、端口日志、实测记录、缺陷登记册、路线图
 link/                    链接脚本（stm32f407 / stm32h743 / qemu_mps2_an386）
 run.sh                   QEMU 入口（构建 + 运行 + 判定）
@@ -226,7 +231,9 @@ hw.sh                    实机入口（构建 + 烧录 + 复位 + RTT 日志 + 
 
 | 文档 | 内容 |
 | --- | --- |
-| **`docs/writing-a-task.md`** | **实战：只改 `user/` 写自己的任务**——声明引脚、任务函数、创建/启动、QEMU 与实机运行、验收标准、排错表 |
+| **`docs/architecture/architecture-spec.md`** | **架构规范（M1）**：目标分层（Application→Board/Driver→HAL→Platform→Hardware）、各层职责、M1 落地矩阵、机械检查 |
+| `docs/architecture/{current-architecture,module-boundaries,board-design,platform-design,driver-design,application-development,backup-record}.md` | 当前架构调查与迁移对照、模块边界、Board/Platform/Driver/应用开发指南、原始项目备份记录 |
+| **`docs/writing-a-task.md`** | 实战写任务（示例仍以旧 `user/` 路径书写；路径已迁到 `applications/`，见 `docs/architecture/application-development.md`） |
 | `docs/app-writing-guide.md` | FreeRTOS 风格 API 对照表、GPIO 写法、硬边界、示例 |
 | **`docs/known-issues.md`** | **缺陷与设计风险登记册（🟥 OPEN / 🟨 MITIGATED / 🟩 FIXED，goto 锚点 + 修复方案）——改代码前先读** |
 | `docs/architecture.md` | 架构、图层、调度不变量、同步原语、端口契约、状态矩阵 |
