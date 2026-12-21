@@ -10,8 +10,18 @@
 > 1. **系统为硬件设计**：只有**可能影响硬件设备**的错误才被记录为「有效错误」并作为修复对象；其它**虚拟机（QEMU）偶发错误可以归档，但不是修复第一要务**（如 KI-035 即归档项，不得为它挤占硬件/实机工作）。
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
+> 4. **AI 开发任务工作流（用户 2026-12-22 约定，每个任务照此执行）**：① 先读 `STATUS.md` → ② 确认当前 HEAD（`git rev-parse HEAD`/`git status`/`git ls-remote origin main`）→ ③ 阅读相关实现与测试 → ④ **只修改一个明确的功能范围** → ⑤ 跑对应平台的构建与测试（每项一次；QEMU 仅共享代码改动时复跑）→ ⑥ 有实机条件时提供实机证据（日志入 `docs/evidence/`；探针不在写 `NOT VERIFIED`）→ ⑦ 更新 `STATUS.md`、路线图与交接文档 → ⑧ 检查工作区与远端提交（`./scripts/status.sh --check`、`git status` 干净、`git ls-remote` 与本地一致）。
 
-### 第四十四轮（最新，2026-12-21）—— `user/my_led.rs` 用 HAL 重写（F405 实机烧录运行）
+### 第四十五轮（最新，2026-12-22）—— 阶段 2 HAL `SpiDevice<u8>` + 软件片选（F405 实机 + QEMU mock 均通过）
+
+- 用户 2026-12-22 重申「AI 开发任务工作流（8 步）」：本轮按它执行并把约定写入 `STATUS.md` 特别规定第 8 条与本文件顶部工作约定第 4 条。改动前确认：HEAD `9c18547`、工作区干净、`origin/main` 同哈希、`probe-rs list` 列出 J-Link。
+- 单一功能范围：`.SpiDevice<u8>`（片选由 `OutputPin` 控制 + `transaction`）。新 `src/hal/spi.rs`：`CsSpiDevice<B, CS, D>`（`B: SpiBus<u8>`、`CS: OutputPin<Error = B::Error>`、`D: DelayNs`），`new` 低有效 / `active_high`；`transaction` = 选中 CS → 依次 `Read/Write/Transfer/TransferInPlace`（`DelayNs(ns)` 交 `D`）→ `flush` → 释放 CS；**出错也释放 CS、总线错误优先**；`CsStats{transactions, cs_asserts, cs_deasserts}`。
+- `src/hal/stm32f4.rs`：`spi_device(bus, cs_pin) -> Option<SpiDeviceCs>`（`GpioPin::output(cs_pin, true)` + `DwtDelay`；`SpiDeviceCs = CsSpiDevice<Spi, GpioPin, DwtDelay>`）；`src/hal/mock.rs`：`MockPin` 错误类型统一 `HalError` + `history()`（最近 8 次输出电平）；`src/hal/mod.rs` 导出 `spi` 模块 / `CsSpiDevice` / `CsStats` / `SpiOperation`；`run.sh --check` 的 HAL 纯度 grep 加入 `src/hal/spi.rs`。
+- 断言（扩展既有两项，计数不变）：`hal.mock_traits` → `spidev=true`（`[Write, DelayNs(1500), Transfer, TransferInPlace]`：rx=`[0xAB,0xCD]`、`MockDelay.total_ns=1500`、`flushes=1`、`last_write=[0x11,0x22]`、统计 1/1/1、CS 历史 `[false,true]`；`fail_next` → `Err(HalError::Bus)` 且历史 `[false,true,false,true]`、`cs_deasserts=2`；`active_high` 历史 `[true,false]`）；`m7.hal_stm32f4` → `spidev=true`（SPI1 `/16` 5.25 MHz + PA4 片选，事务 `Ok`、统计 1/1/1、事务后 PA4 ODR 高）。
+- 实测：**F405 release 49/49 全部通过**（`docs/evidence/f405-release-selftest-49-spidev-2026-12-22.log`，`[diag] hal_mock … spidev=true … ok=true`、`[diag] hal_stm32f4 … spidev=true … ok=true`）；QEMU ARM `./run.sh --check --selftest` 41/41（首次 40/41 为 `sched.delay_accuracy` late，KI-035 归档类，`hal.mock_traits` 通过；失败行 superseded）；RISC-V 32/32；`./run.sh --check` 输出两条 OK。
+- 文档：STATUS 特别规定 8、§1、§3/§4、§5.1、§8/§9/§11/§12（第四十六轮）；roadmap M10 勾选 + §8；hardware-validation §3.5；本文件；handover；CHANGELOG；results.jsonl 旧行 superseded。
+
+### 第四十四轮（2026-12-21）—— `user/my_led.rs` 用 HAL 重写（F405 实机烧录运行）
 
 - 改动仅 `user/my_led.rs`（+ `user/README.md`）：引脚声明 PB12(LED1)/PB13(LED2)/PD8(BUTTON) 与任务名/栈/优先级不变；任务循环改为泛型 `blink_loop<P: OutputPin + StatefulOutputPin>`（`toggle()`）与 `button_loop<P: InputPin>`（`is_low()`）；`hal_driver` 模块按编译期选择 `hal::stm32f4::GpioPin`（实机）/`hal::mock::MockPin`（其它启用 hal 的平台）/旧 `platform::gpio`（未启用 hal，如 RISC-V `--app`）。
 - 验证：F405 `./scripts/hw.sh --chip f405 --app --speed 1000` → 烧录并运行（`ran`，日志 `docs/evidence/f405-app-hal-my-led-2026-12-21.log`，启动横幅 + 用户代码目录）；QEMU ARM `./run.sh --app --timeout 3` 运行（HAL mock 路径，无崩溃）；F405 / QEMU ARM / RISC-V 三个 app 构建均通过。LED 闪烁与按键为肉眼可见现象，自动化只证"已烧录并运行"。

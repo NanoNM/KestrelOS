@@ -14,6 +14,7 @@
 //! | --- | --- |
 //! | GPIO 输出/输入/翻转 | `embedded_hal::digital::{OutputPin, StatefulOutputPin, InputPin}` |
 //! | SPI 主机总线 | `embedded_hal::spi::SpiBus<u8>` |
+//! | SPI 带片选设备 | `embedded_hal::spi::SpiDevice<u8>`，由 [`CsSpiDevice`]（总线 + `OutputPin` 片选 + `DelayNs`）组合实现 |
 //! | I2C 主机（7 位地址） | `embedded_hal::i2c::I2c<SevenBitAddress>` |
 //! | 阻塞延时 | `embedded_hal::delay::DelayNs` |
 //! | 串口收发 | **1.0 已移除 serial 模块** → 本模块自研 [`serial::{Read, Write}`]（与 embedded-io 同形） |
@@ -44,14 +45,16 @@ pub use embedded_hal::i2c::{
     NoAcknowledgeSource, Operation as I2cOperation, SevenBitAddress,
 };
 pub use embedded_hal::spi::{
-    Error as SpiErrorTrait, ErrorKind as SpiErrorKind, ErrorType as SpiErrorType, SpiBus,
-    SpiDevice,
+    Error as SpiErrorTrait, ErrorKind as SpiErrorKind, ErrorType as SpiErrorType,
+    Operation as SpiOperation, SpiBus, SpiDevice,
 };
 
 pub mod dma;
 pub mod irq;
 pub mod mock;
 pub mod serial;
+pub mod spi;
+pub use spi::{CsSpiDevice, CsStats};
 #[cfg(all(
     feature = "arch-armv7m",
     any(feature = "platform-stm32f405", feature = "platform-stm32f407")

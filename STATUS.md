@@ -14,11 +14,12 @@
 6. 工作约定（用户 2026-12-20）：**系统为硬件设计**——只有可能影响硬件设备的错误才算「有效错误」并优先修复；
    **虚拟机（QEMU）偶发错误可归档**、非修复第一要务；**每个自测项目跑一次即可**；尽量节省 token。
 7. 本文件顶部的 `STATUS:AUTOGEN` 区块由 `scripts/status.sh --write` 生成（第二步自动化）；其余字段人工维护，改动时改 §12 时间。
+8. **AI 开发任务工作流（用户 2026-12-22 约定，每个任务照此执行）**：① 先读 `STATUS.md` → ② 确认当前 HEAD（`git rev-parse HEAD` / `git status` / `git ls-remote origin main`）→ ③ 阅读相关实现与测试 → ④ **只修改一个明确的功能范围**（不顺手扩项）→ ⑤ 跑对应平台的构建与测试（每项一次；QEMU 仅在共享代码改动时复跑）→ ⑥ 有实机条件时提供实机证据（日志入 `docs/evidence/`，probe 不在时写 `NOT VERIFIED`）→ ⑦ 更新 `STATUS.md`、路线图与交接文档（`docs/development-roadmap.md`、`docs/context-checkpoint.md`、`KestrelOS_handover.md`、`CHANGELOG.md`，必要时 `docs/hardware-validation.md`）→ ⑧ 检查工作区与远端提交（`./scripts/status.sh --check`、`git status` 干净、已 push、`git ls-remote` 与本地一致）。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-21 02:23 (Asia/Shanghai)
+- 状态生成时间：2026-12-22 02:15 (Asia/Shanghai)
 - 分支：`main`
-- Commit（区块生成时的 HEAD 快照）：`bb933c7`（`bb933c74845b7bd713ed39215941b7303408269c`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`9c18547`（`9c185479bb922c2c8bbabace0253cd2005158a1c`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
@@ -27,13 +28,13 @@
     - f407 / release / neg:usage-fault：FAIL-FAST ok (usage-fault)（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-neg-usage-fault-2026-12-20.log`）
     - f407 / release / app：ran（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-app-2026-12-20.log`）
     - h743 / release / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-release-selftest-40-2026-12-20.log`）
-    - qemu-arm / debug / selftest：superseded (was FAIL(40/41))（commit 77ab44d，2026-12-21，日志 `-`）
+    - qemu-arm / debug / selftest：41/41（commit 9c18547，2026-12-22，日志 `-`）
     - h743 / debug / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-debug-selftest-40-2026-12-20.log`）
     - h743 / release / neg：FAIL-FAST ok (usage-fault)（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-neg-usage-fault-2026-12-20.log`）
     - h743 / release / realtime：completed（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-realtime-2026-12-20.log`）
-    - f405 / release / selftest：49/49（commit 77ab44d，2026-12-21，日志 `docs/evidence/f405-release-selftest-49-hal-2026-12-21.log`）
+    - f405 / release / selftest：49/49（commit 9c18547，2026-12-22，日志 `docs/evidence/f405-release-selftest-49-spidev-2026-12-22.log`）
     - f405 / release / realtime：completed（commit d5ef104，2026-12-20，日志 `docs/evidence/f405-realtime-168mhz-after-tickless-fix-2026-12-20.log`）
-    - qemu-riscv / debug / selftest：32/32（commit cea9f00，2026-12-21，日志 `-`）
+    - qemu-riscv / debug / selftest：32/32（commit 9c18547，2026-12-22，日志 `-`）
     - f405 / release / app：ran（commit 9db246a，2026-12-21，日志 `docs/evidence/f405-app-hal-my-led-2026-12-21.log`）
 <!-- STATUS:AUTOGEN:END -->
 
@@ -43,8 +44,8 @@
 | --- | --- |
 | 项目版本（Cargo.toml `version`） | `0.1.0`（未发布正式版本；无 git tag，`CHANGELOG.md` 的 `[Unreleased]` 累积） |
 | 分支 | `main` |
-| 当前 Commit（SSOT 整理提交） | `137f92e`（`137f92e020ddd3dd9f810bdd7c1c3de6932f25df`）；被测源码见下一行 |
-| 被测源码（最新一轮测试对应的 commit） | `3ceb818`（F407 实机 40/40、负向 usage-fault）；其后的 `7d33ba2`…`137f92e` 均为 docs-only（ARM QEMU 40/40、RISC-V 32/32 在该期间实跑，源码等价） |
+| 当前 Commit | 以本文件顶部 AUTOGEN 区块的「Commit（区块生成时的 HEAD 快照）」为准；被测源码见下一行 |
+| 被测源码（最新一轮测试对应的 commit） | `9c18547`（+ HAL `SpiDevice` 源码提交）：F405 实机 release 49/49（含 spidev 段）、QEMU ARM 41/41、RISC-V 32/32 均在该源码上通过（见 §3/§4/§5.1） |
 | 远端 | `https://github.com/NanoNM/KestrelOS.git` `main` |
 
 ## 2. 项目开发阶段
@@ -59,7 +60,7 @@
 
 | 构建 | 结果 | commit | 日期 | 命令 / 证据 |
 | --- | --- | --- | --- | --- |
-| debug（默认，含 `hal` feature） | ✅ **41/41**（新增 `hal.mock_traits`）+ 内核/HAL 纯度检查 OK；`hal` 实机断言修正后复跑仍 41/41。期间出现过 2 次 40/41（`m7.per_task_stack_guard` 等），属 **KI-035 归档类 QEMU 偶发**（`hal.mock_traits` 每次通过），按约定不修 | 77ab44d（+ HAL 实机断言修正源码提交） | 2026-12-21 02:2x | `./run.sh --check --selftest` |
+| debug（默认，含 `hal` feature） | ✅ **41/41**（`hal.mock_traits` 含新 `spidev` 段）+ 内核/HAL 纯度检查 OK；同源码首次 40/41（`sched.delay_accuracy` late）属 **KI-035 归档类 QEMU 偶发**（`hal.mock_traits` 通过），按约定不修；复跑 41/41 | 9c18547（+ HAL `SpiDevice` 源码提交） | 2026-12-22 02:13 | `./run.sh --check --selftest` |
 | release | ✅ **40/40**（HAL 接入前的基线，历史；加 `hal` 后未重跑 release） | 3ceb818 | 2026-12-20 | `./run.sh --release --selftest` |
 | debug 英文（`--lang en`） | ✅ all checks passed（usage-fault 负向亦过） | 3ceb818 | 2026-12-20 | `./run.sh --lang en --selftest` |
 | 负向 6 条（recursive / unlock-not-owner / mpu-guard / unpriv / stack-overflow / usage-fault） | ✅ 全过 | 3ceb818 | 2026-12-20 | `./run.sh --check --neg <case>` |
@@ -69,7 +70,7 @@
 
 | 构建 | 结果 | commit | 日期 | 命令 |
 | --- | --- | --- | --- | --- |
-| debug | ✅ **32/32**（RISC-V 构建用 `--no-default-features`，不启用 `hal`；共享代码改动后已复跑） | cea9f00（+ HAL 源码提交） | 2026-12-21 01:47 | `./run.sh --arch riscv --selftest` |
+| debug | ✅ **32/32**（RISC-V 构建用 `--no-default-features`，不启用 `hal`；共享代码改动后复跑，计数不变） | 9c18547（+ HAL `SpiDevice` 源码提交） | 2026-12-22 02:14 | `./run.sh --arch riscv --selftest` |
 | release | ✅ **32/32** | 3ceb818 | 2026-12-20 | `./run.sh --arch riscv --release --selftest` |
 | 负向（mpu-guard / stack-overflow） | ✅ 全过 | 3ceb818 | 2026-12-20 | `./run.sh --arch riscv --check --neg <case>` |
 
@@ -94,8 +95,8 @@
 
 | 项 | 结果 | commit | 日期 | 证据 |
 | --- | --- | --- | --- | --- |
-| release 自测（HSE 8 MHz → PLL **168 MHz**，含 H1–H11 + HAL 门面断言） | ✅ **49/49** 通过（`m7.clock_tree_hse_pll`、`m7.gpio_alt_and_nvic`、`m7.dma_mem2mem`、`m7.iwdg_reset_and_cause`、`hal.mock_traits`、`m7.hal_stm32f4` 均 ok）；`[diag] uart baud=115200 brr=729 eff=115226 cr1=0x200c sent=4 recv=0 wired=false ok=true`（PA9–PA10 当前未短接）、`[diag] spi cr1=0x035c br=3 clock_hz=5250000 sent=4 idle_ok=true no_errors=true wired=false ok=true`、`[diag] i2c timing_ok=true cr1=0x0401 cr2=0x002a ccr=210 trise=43 probe_3c=NoAck sr1=0x0000 sr2=0x0000 ok=true`、`[diag] dma in_sram=true copy_ok=true equal=true ndtr=0 en_off=true dma1_rejected=true cr=0x00025690 ok=true`、`[diag] iwdg boot=after_reset cause=IndependentWatchdog csr_flags=0x34000000 cause_ok=true flags_after=0x00000000 flags_cleared=true ok=true`、`[diag] hal_mock spi=true i2c=true uart=true gpio=true delay=true dma_irq=true delay_ns=2250000 ok=true`、`[diag] hal_stm32f4 gpio=true serial=true spi=true i2c=true delay=true(dt=168029) dma=true nvic=true ok=true`（H10/H11：一次自测 = 两次启动，第一次喂狗存活后放它超时复位，第二次校验复位原因）。新断言 `m7.clock_tree_hse_pll`：`src=HsePll sysclk=168000000 h=168000000 p1=42000000 p2=84000000 hserdy=true pllrdy=true sws_pll=true latency=5 cr=0x03037f83 pllcfgr=0x07405408 cfgr=0x0000940a acr=0x00000705 fallback_ok=true restored=true calib_total=672006 calib_avg=168001 nominal=168000 dev_permille=0 ok=true`；`[diag] tick_load measured=true samples=82 last=2325 max=4647 budget=168000 overruns=0 ok=true` | 77ab44d（+ HAL 实机断言修正源码提交） | 2026-12-21 02:13 | `docs/evidence/f405-release-selftest-49-hal-2026-12-21.log` |
-| **阶段 2 · HAL 门面（选型 A）** | ✅ **已实机验证（F405 release 49/49，2026-12-21 02:13）**：`src/hal/`（`mod.rs` 门面与统一错误 `HalError`；`mock.rs` 平台无关 mock；`stm32f4.rs` 平台绑定；自研 `serial`/`dma`/`irq` trait，因为 `embedded-hal` 1.0 已无 serial 模块、也没有 DMA/IRQ trait）。依赖 `embedded-hal = "1.0.0"`（feature `hal`，在默认 feature 与 `scripts/hw.sh` 的实机构建里）。实机断言 `m7.hal_stm32f4`：`[diag] hal_stm32f4 gpio=true serial=true spi=true i2c=true delay=true(dt=168029) dma=true nvic=true ok=true`——经 trait：PB0 输出读回/翻转、PB1 上拉输入、USART1 写 4 字节+flush+BRR=729+未短接读超时映射、SPI1（/16，5.25 MHz）全双工 4 字节+寄存器读回、I2C1 `ccr=210` 且无器件 trait `write(0x3C)` → `Err(NoAck)`、`DwtDelay::delay_ms(1)` 实测 168029 周期（标称 168000）、DMA2 4 字拷贝、NVIC IRQ37 读回（禁用态挂起→清除→使能→读回→禁用）。`hal.mock_traits`（mock 平台无关）在 QEMU ARM（41 条全过）与 F405 实机均通过。日志 `docs/evidence/f405-release-selftest-49-hal-2026-12-21.log` | 77ab44d（+ HAL 实机断言修正源码提交） | 2026-12-21 02:13 | 同上 |
+| release 自测（HSE 8 MHz → PLL **168 MHz**，含 H1–H11 + HAL 门面（含 `SpiDevice`）断言） | ✅ **49/49** 通过（`m7.clock_tree_hse_pll`、`m7.gpio_alt_and_nvic`、`m7.dma_mem2mem`、`m7.iwdg_reset_and_cause`、`hal.mock_traits`、`m7.hal_stm32f4` 均 ok）；`[diag] uart baud=115200 brr=729 eff=115226 cr1=0x200c sent=4 recv=0 wired=false ok=true`（PA9–PA10 当前未短接）、`[diag] spi cr1=0x035c br=3 clock_hz=5250000 sent=4 idle_ok=true no_errors=true wired=false ok=true`、`[diag] i2c timing_ok=true cr1=0x0401 cr2=0x002a ccr=210 trise=43 probe_3c=NoAck sr1=0x0000 sr2=0x0000 ok=true`、`[diag] dma in_sram=true copy_ok=true equal=true ndtr=0 en_off=true dma1_rejected=true cr=0x00025690 ok=true`、`[diag] iwdg boot=after_reset cause=IndependentWatchdog csr_flags=0x34000000 cause_ok=true flags_after=0x00000000 flags_cleared=true ok=true`、`[diag] hal_mock spi=true spidev=true i2c=true uart=true gpio=true delay=true dma_irq=true delay_ns=2250000 ok=true`、`[diag] hal_stm32f4 gpio=true serial=true spi=true spidev=true i2c=true delay=true(dt=168024) dma=true nvic=true ok=true`（H10/H11：一次自测 = 两次启动，第一次喂狗存活后放它超时复位，第二次校验复位原因）。新断言 `m7.clock_tree_hse_pll`：`src=HsePll sysclk=168000000 h=168000000 p1=42000000 p2=84000000 hserdy=true pllrdy=true sws_pll=true latency=5 cr=0x03037f83 pllcfgr=0x07405408 cfgr=0x0000940a acr=0x00000705 fallback_ok=true restored=true calib_total=672006 calib_avg=168001 nominal=168000 dev_permille=0 ok=true`；`[diag] tick_load measured=true samples=82 last=2325 max=4647 budget=168000 overruns=0 ok=true` | 9c18547（+ HAL `SpiDevice` 源码提交） | 2026-12-22 02:15 | `docs/evidence/f405-release-selftest-49-spidev-2026-12-22.log` |
+| **阶段 2 · HAL 门面（选型 A）** | ✅ **已实机验证（F405 release 49/49，2026-12-21 02:13）**：`src/hal/`（`mod.rs` 门面与统一错误 `HalError`；`mock.rs` 平台无关 mock；`stm32f4.rs` 平台绑定；自研 `serial`/`dma`/`irq` trait，因为 `embedded-hal` 1.0 已无 serial 模块、也没有 DMA/IRQ trait）。依赖 `embedded-hal = "1.0.0"`（feature `hal`，在默认 feature 与 `scripts/hw.sh` 的实机构建里）。实机断言 `m7.hal_stm32f4`：`[diag] hal_stm32f4 gpio=true serial=true spi=true i2c=true delay=true(dt=168029) dma=true nvic=true ok=true`——经 trait：PB0 输出读回/翻转、PB1 上拉输入、USART1 写 4 字节+flush+BRR=729+未短接读超时映射、SPI1（/16，5.25 MHz）全双工 4 字节+寄存器读回、I2C1 `ccr=210` 且无器件 trait `write(0x3C)` → `Err(NoAck)`、`DwtDelay::delay_ms(1)` 实测 168029 周期（标称 168000）、DMA2 4 字拷贝、NVIC IRQ37 读回（禁用态挂起→清除→使能→读回→禁用）。`hal.mock_traits`（mock 平台无关）在 QEMU ARM 与 F405 实机均通过。**2026-12-22 02:15 增补 `SpiDevice`（`src/hal/spi.rs::CsSpiDevice`：总线 + `OutputPin` 片选 + `DelayNs`；实机 `hal::stm32f4::spi_device(bus, PA4)`）并复验 F405 release 49/49：`spidev=true` 两处诊断均为 true；日志 `docs/evidence/f405-release-selftest-49-spidev-2026-12-22.log`** | 9c18547（+ HAL `SpiDevice` 源码提交） | 2026-12-22 02:15 | `docs/evidence/f405-release-selftest-49-hal-2026-12-21.log`（首验）、`docs/evidence/f405-release-selftest-49-spidev-2026-12-22.log`（含 SpiDevice） |
 | 实时性（DWT，168 MHz，空载，单次） | 节拍间隔 n=200：min 167938 / avg 167973 / max 167975 周期，spread **37 cy（220 ns）**；drift 1000 拍 **+1015 / +2945 / +1015 ppm**（HSE 8 MHz 晶振容差，相对 CPU 时钟）；`ipc_wake` avg 2270 cy（13.5 µs）；`yield_round_trip` avg 1888 cy（11.2 µs）；单次切换估计 avg 944 cy（5.6 µs） | a499db9 | 2026-12-20 19:01 | `docs/evidence/f405-realtime-168mhz-2026-12-20.log` |
 | release 自测（HSI 16 MHz 基线，时钟改动前） | ✅ 40/40（历史） | adb1cda | 2026-12-20 18:47 | `docs/evidence/f405-release-selftest-40-2026-12-20.log` |
 | 平台支持 | ✅ `platform-stm32f405`（`scripts/hw.sh --chip f405`，probe-rs 芯片名 `STM32F405RG`；Flash 1024 KiB / RAM 128 KiB / CCM 64 KiB） | — | 2026-12-20 | `src/platform/stm32f4.rs`、`src/platform/stm32f405.rs`、`link/stm32f405/memory.x` |
@@ -158,6 +159,7 @@
 | 真实芯片端口 F407（RTT 控制台、DWT、链接布局） | ✅ | `docs/stm32f407-port-log.md` |
 | 真实芯片端口 H743（release/debug 40/40、负向、实时性均已实机验证） | ✅ | `docs/hardware-validation.md` §3、`docs/evidence/h743-*-2026-12-20.log` |
 | 用户应用 `user/my_led.rs`（HAL 写法示例：泛型 `blink_loop`/`button_loop` 只依赖 `hal` trait；实机 `GpioPin`，QEMU `MockPin`） | ✅ F405 实机烧录运行 + QEMU ARM/RISC-V app 构建通过 | `user/my_led.rs`、`docs/evidence/f405-app-hal-my-led-2026-12-21.log` |
+| HAL `SpiDevice<u8>` + 软件片选（`src/hal/spi.rs::CsSpiDevice`：总线 + `OutputPin` 片选 + `DelayNs`，低/高有效，出错也释放 CS，`CsStats` 计数） | ✅ QEMU ARM（mock：`spidev=true`）+ F405 实机（`spi_device(bus, PA4)`，`spidev=true`） | `src/hal/spi.rs`、`src/hal/stm32f4.rs::spi_device`、`src/selftest.rs`（`check_hal_mock`/`check_hal_stm32f4` 的 spidev 段）；`docs/evidence/f405-release-selftest-49-spidev-2026-12-22.log` |
 | HAL 门面（阶段 2，选型 A：`embedded-hal` 1.0 trait + 平台实现 + mock） | ✅ QEMU ARM `hal.mock_traits` + F405 实机 `m7.hal_stm32f4` 通过 | `src/hal/{mod,mock,serial,dma,irq,stm32f4}.rs`；`run.sh --check` 纯度检查；`docs/evidence/f405-release-selftest-49-hal-2026-12-21.log` |
 | 阶段 1 硬件基础设施 H1–H11（F405：时钟树/超时回退/DWT 校准/GPIO AF/NVIC/UART/SPI/I2C/DMA/IWDG/复位原因） | ✅ 已实机验证（边界见 §5.1） | `src/platform/stm32f4/{clock,uart,spi,i2c,dma,iwdg}.rs`、`src/arch/armv7m/nvic.rs`；F405 release 逐项日志 `docs/evidence/f405-release-selftest-4*.log`、`docs/evidence/f405-release-selftest-47-iwdg-2026-12-20.log` |
 | 架构解耦纯度检查（`src/kernel/` 无架构/平台符号） | ✅ | `./run.sh --check` |
@@ -167,7 +169,7 @@
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
 | **阶段 1 · 硬件基础设施 H1–H11** | ✅ 阶段完成（F405 release 实机全部断言通过，2026-12-20 22:48） | 边界（`NOT VERIFIED`）：`software_reset()` 软复位、I2C `write/read` 数据、UART/SPI 环回自收（需跳线）、USART/SPI+DMA 外设方向 |
-| **阶段 2 · HAL 补全** | HAL 门面已接入并实机通过；下一步补全 | `SpiDevice`（片选 `OutputPin` + `transaction`）、USART RXNE 中断 / DMA 方向收发、`src/drivers/` 芯片无关驱动、`user/` 外设自检示例；接线类补测见 §11 |
+| **阶段 2 · HAL 补全** | `SpiDevice`（片选 `OutputPin` + `transaction`）已完成并双端验证；其余待做 | 待做：USART RXNE 中断 / DMA 方向收发、`src/drivers/` 芯片无关驱动、`user/` 外设自检示例、I2C 合并式 `write_read`（接从设备后）；接线类补测见 §11 |
 | P1 / M9 时钟系统（HSE 8 MHz → PLL → 168 MHz） | ✅ 已实现并实机验证（见 §5.1 H1–H3；F405；F407/H743 待接回复测） | `src/platform/stm32f4/clock.rs` |
 | P2 / M10 HAL 抽象层 + SPI / I2C / UART | **方案已定（选型 A），未开始实现** | `embedded-hal` 1.0 trait + 平台寄存器实现 + QEMU mock；不采用厂商 HAL crate；底层驱动（H4–H9）已就绪，HAL 只需封装为 trait |
 
@@ -188,14 +190,15 @@
 
 下一步（按优先级）：
 1. ~~阶段 2 HAL 实机验证~~ → ✅ 已完成（2026-12-21 02:13，F405 release `49/49` 含 `hal.mock_traits` 与 `m7.hal_stm32f4`；日志 `docs/evidence/f405-release-selftest-49-hal-2026-12-21.log`）。
-2. **HAL 补全**：`SpiDevice`（片选由 `OutputPin` 控制 + `transaction`）；USART RXNE 中断 / DMA 方向收发；`src/drivers/` 芯片无关驱动（只依赖 `hal::` trait）；`user/` 外设自检示例（SPI 环回/读 ID、I2C 扫描、UART 回显）；IMU/飞控业务仍暂缓。I2C trait `transaction` 目前逐条执行（无 repeated START），接从设备后可补合并式 `write_read`。
+2. **HAL 补全**：~~`SpiDevice`（片选由 `OutputPin` 控制 + `transaction`）~~ ✅ 已完成（2026-12-22，`src/hal/spi.rs::CsSpiDevice` + `hal::stm32f4::spi_device`；QEMU ARM 与 F405 实机均 `spidev=true`）；余下：USART RXNE 中断 / DMA 方向收发；`src/drivers/` 芯片无关驱动（只依赖 `hal::` trait）；`user/` 外设自检示例（SPI 环回/读 ID、I2C 扫描、UART 回显）；IMU/飞控业务仍暂缓。I2C trait `transaction` 目前逐条执行（无 repeated START），接从设备后可补合并式 `write_read`。
 3. **可选补测（需接线/器件）**：PA9–PA10 短接 → `--uart-loopback`；PA7–PA6 短接 → `--spi-loopback`；I2C 从设备 → `write/read`；`software_reset()` 软复位（`.uninit` 标记验证 `ResetCause::Software`）。
 4. 待接回：F407（M9/HAL 实机验收）、H743（`--app`、25 MHz HSE/PLL）暂缓；F405 的 debug 自测 / `--neg` / `--app` 未跑。
 5. 内核遗留（KI-001 🟥、KI-002/KI-004/KI-013、KI-016 默认未开启护栏）按需。
 
 ## 12. 最近一次状态更新时间
 
-- **2026-12-21 02:25 (Asia/Shanghai)**（第四十五轮：**`user/my_led.rs` 用 HAL 重写**——任务逻辑改为只依赖 `embedded-hal` 1.0 trait：`blink_loop<P: OutputPin + StatefulOutputPin>` 用 `toggle()`、`button_loop<P: InputPin>` 用 `is_low()`；引脚实现编译期选择：STM32F4 实机 `hal::stm32f4::GpioPin`（`GpioPin::output/input`），其它启用 `hal` 的平台 `hal::mock::MockPin`，未启用 `hal`（RISC-V `--app`）退回 `platform::gpio`；引脚声明 PB12/PB13/PD8 与任务名/优先级不变。验证：F405 `./scripts/hw.sh --chip f405 --app --speed 1000` 烧录并运行（`ran`，日志 `docs/evidence/f405-app-hal-my-led-2026-12-21.log`；LED 闪烁/按键属肉眼现象）；QEMU ARM `./run.sh --app --timeout 3`（HAL mock 路径）运行；三个 app 构建（F405 `platform-stm32f405,app,hal`、QEMU ARM `--features app`、RISC-V `arch-riscv32,platform-qemu-virt-riscv32,app`）均通过。文档：user/README、STATUS §5.1/§8/§12）。
+- **2026-12-22 02:20 (Asia/Shanghai)**（第四十六轮：**HAL `SpiDevice<u8>` + 软件片选**——新 `src/hal/spi.rs`：`CsSpiDevice<B, CS, D>`（`B: SpiBus<u8>`、`CS: OutputPin<Error = B::Error>`、`D: DelayNs`），`new`（低有效）/`active_high`（高有效）；`transaction` = 选中 CS → 按序执行 `Read/Write/Transfer/TransferInPlace/DelayNs` → `flush` → 释放 CS；**出错也释放 CS 且总线错误优先**；`CsStats{transactions,cs_asserts,cs_deasserts}` 诊断计数。`hal::stm32f4::spi_device(bus, cs_pin) -> Option<SpiDeviceCs>`（`SpiDeviceCs = CsSpiDevice<Spi, GpioPin, DwtDelay>`，CS 初始高）。`MockPin` 错误类型统一为 `HalError` 并新增 8 次电平变化历史 `history()`（证明片选先低后高）。断言（扩展现有两项，计数仍 49）：`hal.mock_traits` 增加 `spidev` 段（`[Write, DelayNs(1500), Transfer, TransferInPlace]` → rx 正确、`MockDelay.total_ns=1500`、`flushes=1`、`last_write=[0x11,0x22]`、统计 1/1/1、历史 `[false,true]`；故障注入 → `Err(Bus)` 且历史 `[false,true,false,true]`、`cs_deasserts=2`；高有效历史 `[true,false]`）；`m7.hal_stm32f4` 增加 `spidev` 段（SPI1 + PA4 作 CS，`[Write(0x9F), DelayNs(2000), TransferInPlace]` → `Ok`、统计 1/1/1、事务后 PA4 ODR 读回高、`clock_hz==5_250_000`）。**实测**：F405 release `./scripts/hw.sh --chip f405 --selftest --speed 1000 --timeout 45` → **49/49 全部通过**（`[diag] hal_mock … spidev=true … ok=true`、`[diag] hal_stm32f4 gpio=true serial=true spi=true spidev=true i2c=true delay=true(dt=168024) dma=true nvic=true ok=true`；日志 `docs/evidence/f405-release-selftest-49-spidev-2026-12-22.log`）；QEMU ARM `./run.sh --check --selftest` 复跑 41/41（首次 40/41 为 `sched.delay_accuracy` late，KI-035 归档类，`hal.mock_traits` 通过）；RISC-V `./run.sh --arch riscv --selftest` 32/32（`hal` 不参与其构建）；`./run.sh --check` 的 HAL 纯度检查覆盖新文件 `src/hal/spi.rs`。另：按用户 2026-12-22 约定把「AI 开发任务工作流（8 步）」写入本文件特别规定第 8 条与 checkpoint 工作约定；STATUS §1 被测源码行更新为 `9c18547`；旧结果行（HAL 首验 49/49、上一轮 QEMU 41/41 与 RISC-V 32/32）标 superseded。）。
+- 上一条：2026-12-21 02:25 第四十五轮：**`user/my_led.rs` 用 HAL 重写**——任务逻辑改为只依赖 `embedded-hal` 1.0 trait：`blink_loop<P: OutputPin + StatefulOutputPin>` 用 `toggle()`、`button_loop<P: InputPin>` 用 `is_low()`；引脚实现编译期选择：STM32F4 实机 `hal::stm32f4::GpioPin`（`GpioPin::output/input`），其它启用 `hal` 的平台 `hal::mock::MockPin`，未启用 `hal`（RISC-V `--app`）退回 `platform::gpio`；引脚声明 PB12/PB13/PD8 与任务名/优先级不变。验证：F405 `./scripts/hw.sh --chip f405 --app --speed 1000` 烧录并运行（`ran`，日志 `docs/evidence/f405-app-hal-my-led-2026-12-21.log`；LED 闪烁/按键属肉眼现象）；QEMU ARM `./run.sh --app --timeout 3`（HAL mock 路径）运行；三个 app 构建（F405 `platform-stm32f405,app,hal`、QEMU ARM `--features app`、RISC-V `arch-riscv32,platform-qemu-virt-riscv32,app`）均通过。文档：user/README、STATUS §5.1/§8/§12）。
 - 上一条：2026-12-21 02:15 第四十四轮：**HAL 门面 F405 实机验证通过**——用户接回 J-Link 后 `probe-rs list` 列出 `1366:0101:000000123456`；首次 `probe-rs download` 报 `Target device did not respond`，`probe-rs reset --chip STM32F405RG` 后正常。`./scripts/hw.sh --chip f405 --selftest --speed 1000 --timeout 45` → release **49/49 全部通过**（既有 47 + `hal.mock_traits` + `m7.hal_stm32f4`；`[diag] hal_stm32f4 gpio=true serial=true spi=true i2c=true delay=true(dt=168029) dma=true nvic=true ok=true`、`[diag] hal_mock … ok=true`、`[diag] iwdg boot=after_reset … ok=true`）。实机调试中修了两处**自测断言**（非驱动缺陷）：① `m7.hal_stm32f4` 的 NVIC 段原先"先 enable 再 set_pending"，IRQ 37 无注册 handler → 进入 cortex-m-rt `DefaultHandler` 自旋（固件停滞、日志断在 dma 后）；改为禁用态挂起/清除 → 使能读回 → 禁用，全程不出现"已使能且挂起"；② SPI 段把 `Config::mode0(3)`（`div_log2=3` → /8 → 10.5 MHz）当成 /16，改为 `mode0(4)`（与 H7 断言同配置）后 `clock_hz==5_250_000` 成立。日志 `docs/evidence/f405-release-selftest-49-hal-2026-12-21.log`；调试期 FAIL 行标 superseded；47/47 旧行标 superseded（其日志仍作 H10/H11 证据）。）。
 - 上一条：2026-12-21 01:50 第四十三轮：**阶段 2 HAL 门面接入**——新增 `src/hal/`（`embedded-hal` 1.0 trait：`digital::{OutputPin,StatefulOutputPin,InputPin}`、`spi::SpiBus<u8>`、`i2c::I2c<SevenBitAddress>`、`delay::DelayNs`；1.0 无 serial/DMA/IRQ → 自研 `hal::serial::{Read,Write}`、`hal::dma::MemCopy`、`hal::irq::Controller`；统一错误 `HalError`）；`stm32f4.rs` 把 H4–H9 驱动包成 trait 实现（`GpioPin`/`Spi`/`I2c`/`Serial`/`DwtDelay`/`DmaMem2Mem`/`Nvic`），`mock.rs` 为平台无关 mock；新断言 `hal.mock_traits`（ARM QEMU 41/41 通过）与 `m7.hal_stm32f4`（F405/F407 实机，**NOT VERIFIED**：`probe-rs list` 报 `No debug probes were found`）；F405 release 固件编译链接通过；`run.sh --check` 增 HAL 纯度检查（kernel/arch 不得依赖 HAL；HAL 门面/mock 无寄存器/架构符号）；`scripts/hw.sh` 实机构建统一带 `hal` feature；RISC-V 回归 32/32 不变。）。
 - 上一条：2026-12-20 23:1x 第四十二轮：阶段 1 **H10 IWDG + H11 复位原因**完成——`src/platform/stm32f4/iwdg.rs`；F405 release 新增断言 `m7.iwdg_reset_and_cause` 全通过（一次自测两次启动：`Div32/RLR=100` 约 101 ms 超时，喂狗 5 次每次 ~40 ms 存活 ~200 ms，停止喂狗后芯片被 IWDG 复位；复位后 `reset_cause()==IndependentWatchdog`、`RCC_CSR.IWDGRSTF` 置位、`csr_flags=0x34000000`；`clear_reset_flags()` 后 `flags_after=0x00000000`）。**实测纠正：STM32F4 `RCC_CSR.RMVF` 在 bit24（`0x0100_0000`）而非 bit2**。`software_reset()` 软复位未实机验证。**阶段 1 H1–H11 全部完成**；QEMU 仅编译检查）。

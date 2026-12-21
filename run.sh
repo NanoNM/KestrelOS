@@ -143,7 +143,7 @@ if [[ "$DO_CHECK" -eq 1 ]]; then
         exit 1
     fi
     # HAL 门面与 mock 必须与寄存器/架构无关（只有 stm32f4 平台实现才允许碰寄存器）。
-    if grep -rnE "0x400|0xE000|cortex_m|volatile|core::arch" src/hal/mod.rs src/hal/mock.rs src/hal/serial.rs src/hal/dma.rs src/hal/irq.rs | grep -v '://!'; then
+    if grep -rnE "0x400|0xE000|cortex_m|volatile|core::arch" src/hal/mod.rs src/hal/mock.rs src/hal/serial.rs src/hal/dma.rs src/hal/irq.rs src/hal/spi.rs | grep -v '://!'; then
         echo "!! HAL 门面/mock 中出现寄存器或架构相关符号" >&2
         exit 1
     fi

@@ -17,21 +17,38 @@ use super::{HalError, serial};
 
 // ============================ GPIO ============================
 
-/// mock 引脚：一个电平位 + 方向位。
+/// mock 引脚：一个电平位 + 方向位 + 最近 8 次输出变化的历史（验证片选"先拉低、后释放"的时序）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MockPin {
     level: bool,
     output: bool,
+    history: [bool; 8],
+    history_len: u8,
 }
 
 impl MockPin {
     /// 输出引脚，初始电平 `initial`。
     pub fn output(initial: bool) -> Self {
-        Self { level: initial, output: true }
+        Self { level: initial, output: true, history: [false; 8], history_len: 0 }
     }
     /// 输入引脚，外部电平 `level`。
     pub fn input(level: bool) -> Self {
-        Self { level, output: false }
+        Self { level, output: false, history: [false; 8], history_len: 0 }
+    }
+    /// 输出引脚最近的电平变化序列（最多 8 次，旧的在前）。输入引脚/未写过时为空。
+    pub fn history(&self) -> &[bool] {
+        &self.history[..self.history_len as usize]
+    }
+    fn record(&mut self, level: bool) {
+        let n = self.history_len as usize;
+        if n < 8 {
+            self.history[n] = level;
+            self.history_len += 1;
+        } else {
+            // 满了就左移一格，保留最近 8 次。
+            self.history.copy_within(1..8, 0);
+            self.history[7] = level;
+        }
     }
     /// 当前电平（输出驱动值或输入读数）。
     pub fn level(&self) -> bool {
@@ -50,19 +67,22 @@ impl MockPin {
 }
 
 impl embedded_hal::digital::ErrorType for MockPin {
-    type Error = core::convert::Infallible;
+    // 与 `MockSpiBus`/`GpioPin` 同为 `HalError`：`SpiDevice` 要求片选与总线错误类型一致。
+    type Error = HalError;
 }
 
 impl embedded_hal::digital::OutputPin for MockPin {
     fn set_low(&mut self) -> Result<(), Self::Error> {
         if self.output {
             self.level = false;
+            self.record(false);
         }
         Ok(())
     }
     fn set_high(&mut self) -> Result<(), Self::Error> {
         if self.output {
             self.level = true;
+            self.record(true);
         }
         Ok(())
     }

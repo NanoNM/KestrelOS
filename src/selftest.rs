@@ -2151,6 +2151,12 @@ fn check_iwdg(tally: &mut Tally) {
 /// 4. `digital::{OutputPin, StatefulOutputPin, InputPin}`：`set_high/low/toggle/is_set_*`、
 ///    输入 `drive_input` 后 `is_high/is_low` 翻转；
 /// 5. `DelayNs`：默认方法 `delay_us/delay_ms` 路由到 `delay_ns`，累计纳秒数正确；
+/// 1b. `SpiDevice<u8>`（[`crate::hal::CsSpiDevice`] = mock 总线 + `MockPin` 片选 + `MockDelay`）：
+///     一个事务 `[Write, DelayNs(1500), Transfer, TransferInPlace]` → 返回值全对、`flush` 1 次、
+///     `DelayNs` 进 `MockDelay`、统计 `transactions=1 cs_asserts=1 cs_deasserts=1`、
+///     片选历史 = `[false, true]`（先拉低选中、后释放）；总线故障注入 → `Err(HalError::Bus)`
+///     且**仍然释放片选**（历史再追加 `[false, true]`、统计 `cs_deasserts=2`）；高有效片选
+///     （`active_high`，初始低）历史 = `[true, false]`。
 /// 6. 自研 `dma::MemCopy`（拷贝一致、长度不符 → `Err(Config)`）与 `irq::Controller`
 ///    （enable/disable/挂起/清挂起读回、越界 IRQ → `Err(Config)`）。
 #[cfg(feature = "hal")]
@@ -2159,7 +2165,9 @@ fn check_hal_mock(tally: &mut Tally) {
     use crate::hal::irq::Controller;
     use crate::hal::mock::{MockDma, MockIrq, MockSpiBus};
     use crate::hal::serial::{Read as _, Write as _};
-    use crate::hal::{self, DelayNs, I2c as _, InputPin, OutputPin, SpiBus as _, StatefulOutputPin};
+    use crate::hal::{
+        self, DelayNs, I2c as _, InputPin, OutputPin, SpiBus as _, SpiDevice as _, StatefulOutputPin,
+    };
 
     // 1) SPI 回环总线。
     let mut spi = MockSpiBus::new();
@@ -2174,7 +2182,59 @@ fn check_hal_mock(tally: &mut Tally) {
     let spi_transfer_ok = spi.transfer(&mut rd3, &[1, 2, 3]).is_ok() && rd3 == [1, 2, 3];
     spi.fail_next = true;
     let spi_fault_ok = matches!(spi.write(&[0]), Err(hal::HalError::Bus)) && spi.write(&[0]).is_ok();
-    let spi_ok = spi_loop_ok && spi_write_ok && spi_transfer_ok && spi_fault_ok;
+    let spi_bus_ok = spi_loop_ok && spi_write_ok && spi_transfer_ok && spi_fault_ok;
+
+    // 1b) SpiDevice：总线 + OutputPin 片选（低有效）+ DelayNs 组合；事务内 CS 先低后高，出错也释放。
+    let mut dev = crate::hal::CsSpiDevice::new(
+        MockSpiBus::new(),
+        crate::hal::mock::MockPin::output(true),
+        crate::hal::mock::MockDelay::default(),
+    );
+    let mut rx2 = [0u8; 2];
+    let mut inp2 = [0x11u8, 0x22];
+    let txn = dev.transaction(&mut [
+        hal::SpiOperation::Write(&[0x9F]),
+        hal::SpiOperation::DelayNs(1500),
+        hal::SpiOperation::Transfer(&mut rx2, &[0xAB, 0xCD]),
+        hal::SpiOperation::TransferInPlace(&mut inp2),
+    ]);
+    let st1 = dev.stats();
+    let cs1 = *dev.cs();
+    let dev_txn_ok = txn.is_ok()
+        && rx2 == [0xAB, 0xCD]
+        && inp2 == [0x11, 0x22]
+        && dev.delay().total_ns == 1500
+        && dev.bus().flushes == 1
+        && dev.bus().last_write[..2] == [0x11, 0x22]
+        && st1.transactions == 1
+        && st1.cs_asserts == 1
+        && st1.cs_deasserts == 1
+        && dev.is_active_low()
+        && cs1.history() == [false, true]
+        && cs1.level();
+    // 总线故障：事务返回 Err(Bus)，且片选仍然被释放（历史再追加 low→high）。
+    dev.bus_mut().fail_next = true;
+    let failed = dev.write(&[0x01]);
+    let st2 = dev.stats();
+    let cs2 = *dev.cs();
+    let dev_err_ok = matches!(failed, Err(hal::HalError::Bus))
+        && st2.transactions == 2
+        && st2.cs_asserts == 2
+        && st2.cs_deasserts == 2
+        && cs2.history() == [false, true, false, true]
+        && cs2.level();
+    // 高有效片选：初始低（未选中），事务内拉高再拉低。
+    let mut dev_hi = crate::hal::CsSpiDevice::active_high(
+        MockSpiBus::new(),
+        crate::hal::mock::MockPin::output(false),
+        crate::hal::mock::MockDelay::default(),
+    );
+    let hi_ok = dev_hi.write(&[0x42]).is_ok()
+        && !dev_hi.is_active_low()
+        && dev_hi.cs().history() == [true, false]
+        && !dev_hi.cs().level();
+    let spidev_ok = dev_txn_ok && dev_err_ok && hi_ok;
+    let spi_ok = spi_bus_ok && spidev_ok;
 
     // 2) I2C 假从设备（0x50）。
     let mut i2c = crate::hal::mock::MockI2c::new(0x50);
@@ -2249,8 +2309,9 @@ fn check_hal_mock(tally: &mut Tally) {
 
     let ok = spi_ok && i2c_all && uart_ok && gpio_ok && delay_ok && ipc_ok;
     crate::kprintln!(
-        "  [diag] hal_mock spi={} i2c={} uart={} gpio={} delay={} dma_irq={} delay_ns={} ok={}",
-        spi_ok,
+        "  [diag] hal_mock spi={} spidev={} i2c={} uart={} gpio={} delay={} dma_irq={} delay_ns={} ok={}",
+        spi_bus_ok,
+        spidev_ok,
         i2c_all,
         uart_ok,
         gpio_ok,
@@ -2272,6 +2333,11 @@ fn check_hal_mock(tally: &mut Tally) {
 ///    `brr()==729`；PA9–PA10 未短接时 `Read::read`（自旋上限 2000）→ `Err(HalError::Timeout)`；
 /// 3. `Spi`（SPI1 PA5/PA6/PA7，/16）：泛型辅助 `hal::spi_transfer_and_flush` 4 字节 → `Ok`、
 ///    `clock_hz()==5_250_000`、`cr1` 含 `MSTR|SPE`；
+/// 3b. `SpiDevice<u8>`（`hal::stm32f4::spi_device`：SPI1 总线 + **PA4** 作软件片选、低有效）：
+///     一个事务 `[Write(0x9F), DelayNs(2000), TransferInPlace(&mut [0x33,0x44])]` → `Ok`、
+///     统计 `transactions=1 cs_asserts=1 cs_deasserts=1`、事务后 **PA4 的 ODR 读回为高**（片选已释放）、
+///     总线 `clock_hz()==5_250_000`；片选有效期间的"低电平"由 `GpioPin::set_low` 读回（本函数 GPIO 段）
+///     与 mock 的 `MockPin::history`（`hal.mock_traits`）共同证明；
 /// 4. `I2c`（I2C1 PB6/PB7，100 kHz）：`ccr()==210`；无器件时 trait `write(0x3C, …)` →
 ///    `Err(HalError::NoAck)`；`probe(0x3C)==Probe::NoAck`；
 /// 5. `DwtDelay`：`delay_ms(1)` 用 DWT 实测 ≈168000 周期（±10%）；
@@ -2287,7 +2353,10 @@ fn check_hal_stm32f4(tally: &mut Tally) {
     use crate::hal::irq::Controller as _;
     use crate::hal::serial::{Read as _, Write as _};
     use crate::hal::stm32f4::{DmaMem2Mem, DwtDelay, GpioPin, I2c, Nvic, Serial, Spi};
-    use crate::hal::{self, DelayNs, HalError, I2c as _, InputPin as _, OutputPin as _, SpiBus as _, StatefulOutputPin as _};
+    use crate::hal::{
+        self, DelayNs, HalError, I2c as _, InputPin as _, OutputPin as _, SpiBus as _,
+        SpiDevice as _, StatefulOutputPin as _,
+    };
     use crate::platform::stm32f4::{i2c as i2cdrv, spi as spidrv, uart as uartdrv};
     use crate::platform::{Pin, Port, gpio};
 
@@ -2341,6 +2410,35 @@ fn check_hal_stm32f4(tally: &mut Tally) {
         }
         Err(_) => false,
     };
+
+    // 3b) SpiDevice：SPI1 总线 + PA4 作软件片选（低有效，初始高）；一个事务 = Write + DelayNs + TransferInPlace。
+    let cs_pin = Pin::new(Port::A, 4);
+    let mut spidev_ok = false;
+    if let Ok(bus) = Spi::init(
+        spidrv::Instance::Spi1,
+        Pin::new(Port::A, 5),
+        Pin::new(Port::A, 6),
+        Pin::new(Port::A, 7),
+        spidrv::Config::mode0(4),
+    ) {
+        if let Some(mut dev) = crate::hal::stm32f4::spi_device(bus, cs_pin) {
+            let mut buf = [0x33u8, 0x44];
+            let txn = dev.transaction(&mut [
+                hal::SpiOperation::Write(&[0x9F]),
+                hal::SpiOperation::DelayNs(2000),
+                hal::SpiOperation::TransferInPlace(&mut buf),
+            ]);
+            let st = dev.stats();
+            let cs_high_after = gpio::read_output(cs_pin) == Some(true);
+            spidev_ok = txn.is_ok()
+                && st.transactions == 1
+                && st.cs_asserts == 1
+                && st.cs_deasserts == 1
+                && dev.is_active_low()
+                && cs_high_after
+                && dev.bus().clock_hz() == 5_250_000;
+        }
+    }
 
     // 4) I2C：无器件 → trait write 得到 Err(NoAck)，probe 仍为 NoAck。
     let i2c_res = I2c::init(i2cdrv::Instance::I2c1, Pin::new(Port::B, 6), Pin::new(Port::B, 7), 100_000);
@@ -2403,12 +2501,13 @@ fn check_hal_stm32f4(tally: &mut Tally) {
         && nv.disable(37).is_ok()
         && nv.is_enabled(37) == Ok(false);
 
-    let ok = gpio_ok && serial_ok && spi_ok && i2c_ok && delay_ok && dma_ok && nvic_ok;
+    let ok = gpio_ok && serial_ok && spi_ok && spidev_ok && i2c_ok && delay_ok && dma_ok && nvic_ok;
     crate::kprintln!(
-        "  [diag] hal_stm32f4 gpio={} serial={} spi={} i2c={} delay={}(dt={}) dma={} nvic={} ok={}",
+        "  [diag] hal_stm32f4 gpio={} serial={} spi={} spidev={} i2c={} delay={}(dt={}) dma={} nvic={} ok={}",
         gpio_ok,
         serial_ok,
         spi_ok,
+        spidev_ok,
         i2c_ok,
         delay_ok,
         dt,

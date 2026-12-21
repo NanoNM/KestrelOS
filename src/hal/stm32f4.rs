@@ -7,6 +7,7 @@
 //! | --- | --- | --- |
 //! | [`GpioPin`] | `digital::{OutputPin, StatefulOutputPin, InputPin}` | [`crate::platform::gpio`] |
 //! | [`Spi`] | `spi::SpiBus<u8>` | `platform::stm32f4::spi`（H7） |
+//! | [`SpiDeviceCs`]（[`spi_device`]） | `spi::SpiDevice<u8>`（总线 + `GpioPin` 片选 + `DwtDelay`） | `hal::spi::CsSpiDevice` 组合 |
 //! | [`I2c`] | `i2c::I2c<SevenBitAddress>` | `platform::stm32f4::i2c`（H8） |
 //! | [`Serial`] | [`super::serial::{Read, Write}`] | `platform::stm32f4::uart`（H6） |
 //! | [`DwtDelay`] | `delay::DelayNs` | `platform::cycles()`（DWT） |
@@ -164,6 +165,17 @@ impl embedded_hal::spi::SpiBus<u8> for Spi {
     fn flush(&mut self) -> Result<(), Self::Error> {
         self.bus.wait_idle().then_some(()).ok_or(HalError::Timeout)
     }
+}
+
+/// STM32F4 上的 `SpiDevice`：SPI 总线 + 一个普通 GPIO 作软件片选（低有效）+ DWT 延时。
+pub type SpiDeviceCs = super::spi::CsSpiDevice<Spi, GpioPin, DwtDelay>;
+
+/// 把已初始化的 SPI 总线与片选引脚 `cs_pin` 组合成 `SpiDevice<u8>`。
+///
+/// 片选引脚会被配置为推挽输出、初始为高（未选中）；`None` 表示平台没有这个引脚。
+/// 每个从设备一个 `SpiDeviceCs`（各自持有总线句柄与自己的 CS 引脚）。
+pub fn spi_device(bus: Spi, cs_pin: Pin) -> Option<SpiDeviceCs> {
+    GpioPin::output(cs_pin, true).map(|cs| super::spi::CsSpiDevice::new(bus, cs, DwtDelay))
 }
 
 // ============================ I2C ============================

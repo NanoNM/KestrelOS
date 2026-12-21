@@ -10,6 +10,10 @@
 >
 > **HAL 抽象层（2026-12-20 用户定案选型 A，未实现）**：方案见 `STATUS.md` §6 —— `embedded-hal` 1.0 trait 门面（`src/hal/`）+ 平台寄存器实现 + QEMU mock，驱动放 `src/drivers/`；内核/arch 不依赖 HAL。**范围：SPI、I2C、UART 都要实现；飞控相关（PWM/DShot/RC/IMU 业务/姿态解算）本轮先不实现（M11/M14 暂缓）**。
 >
+> **HAL `SpiDevice<u8>` + 软件片选（2026-12-22 02:15，F405 实机 49/49 通过）**：`src/hal/spi.rs::CsSpiDevice<B, CS, D>`（`SpiBus<u8>` + `OutputPin` 片选 + `DelayNs`；低/高有效；出错也释放 CS；`CsStats`）；`hal::stm32f4::spi_device(bus, cs_pin)` 用 `GpioPin` + `DwtDelay`；`MockPin` 错误类型改 `HalError` 并加 `history()`。断言 `hal.mock_traits` 与 `m7.hal_stm32f4` 各增 `spidev` 段（实机 SPI1 + PA4）。日志 `docs/evidence/f405-release-selftest-49-spidev-2026-12-22.log`。
+>
+> **AI 开发任务工作流（用户 2026-12-22 约定）**：先读 `STATUS.md` → 确认 HEAD → 读实现与测试 → **只改一个明确功能范围** → 跑对应平台构建与测试（每项一次）→ 有实机条件给实机证据 → 更新 STATUS/路线图/交接文档 → 检查工作区与远端。写在 `STATUS.md` 特别规定第 8 条与 `docs/context-checkpoint.md` 顶部工作约定。
+>
 > **`user/my_led.rs` 用 HAL 重写（2026-12-21 02:22，F405 实机烧录运行 `ran`）**：任务循环只依赖 `embedded-hal` 1.0 trait（`blink_loop<P: OutputPin + StatefulOutputPin>`、`button_loop<P: InputPin>`）；实机 `hal::stm32f4::GpioPin`，QEMU `hal::mock::MockPin`，未启用 `hal` 的 RISC-V `--app` 退回 `platform::gpio`。日志 `docs/evidence/f405-app-hal-my-led-2026-12-21.log`。
 >
 > **阶段 2 HAL 门面接入（2026-12-21 01:50，代码完成；实机待探针）**：新增 `src/hal/`（`embedded-hal` 1.0 trait：`digital` 三件套、`spi::SpiBus<u8>`、`i2c::I2c<SevenBitAddress>`、`delay::DelayNs`；1.0 无 serial/DMA/IRQ → 自研 `hal::serial::{Read,Write}`、`hal::dma::MemCopy`、`hal::irq::Controller`；统一错误 `HalError`）；`stm32f4.rs` 把 H4–H9 驱动包成 trait 实现（`GpioPin`/`Spi`/`I2c`/`Serial`/`DwtDelay`/`DmaMem2Mem`/`Nvic`），`mock.rs` 平台无关 mock。断言 `hal.mock_traits`（QEMU ARM 41/41）与 `m7.hal_stm32f4`（**F405 实机通过**：2026-12-21 02:13 release 49/49，`[diag] hal_stm32f4 gpio=true serial=true spi=true i2c=true delay=true(dt=168029) dma=true nvic=true ok=true`；F407 未测）。`run.sh --check` 增 HAL 纯度检查（kernel/arch 不得依赖 HAL）；`scripts/hw.sh` 实机构建统一带 `hal` feature。详见 `STATUS.md` §5.1/§11 与 `docs/context-checkpoint.md` 第四十三轮。
