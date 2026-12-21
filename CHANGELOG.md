@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+
+- **架构重构 M1（2026-12-22）**：备份（git bundle + 源码快照，`docs/architecture/backup-record.md`）；新增 **Board 层** `boards/kestrel_f405/`（LED1 PB12 / LED2 PB13 / BUTTON PD8 / USART1 / SPI1 / I2C1 资源与能力声明，`Board::take/led_output/button_input`）与仅仿真的 `boards/qemu_mock/`（feature `board-kestrel-f405`、`board-qemu-mock`）；新增 **Driver 层** `drivers/official/jedec_id.rs`（只依赖 `hal::SpiDevice`，mock 验证，实机数据 `NOT VERIFIED`）；应用目录 `user/` → **`applications/`**（`applications/examples/my_led.rs` 改用 Board 资源，任务/行为不变）；`run.sh --check` 新增 drivers/boards/applications 纯度检查；`run.sh` 修复 bash 3.2 下空 `BUILD_ARGS` 的 unbound 报错；新增架构文档 `docs/architecture/{architecture-spec,module-boundaries,board-design,platform-design,driver-design,application-development,current-architecture}.md`。
 ### Added
 
 - 真实芯片端口 **STM32F405**（Cortex-M4F，1 MB Flash / 128 KB SRAM + 64 KB CCM；与 F407 共享 `stm32f4` 平台实现，`hw.sh --chip f405`）。
