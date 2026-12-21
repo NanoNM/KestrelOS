@@ -17,9 +17,9 @@
 8. **AI 开发任务工作流（用户 2026-12-22 约定，每个任务照此执行）**：① 先读 `STATUS.md` → ② 确认当前 HEAD（`git rev-parse HEAD` / `git status` / `git ls-remote origin main`）→ ③ 阅读相关实现与测试 → ④ **只修改一个明确的功能范围**（不顺手扩项）→ ⑤ 跑对应平台的构建与测试（每项一次；QEMU 仅在共享代码改动时复跑）→ ⑥ 有实机条件时提供实机证据（日志入 `docs/evidence/`，probe 不在时写 `NOT VERIFIED`）→ ⑦ 更新 `STATUS.md`、路线图与交接文档（`docs/development-roadmap.md`、`docs/context-checkpoint.md`、`KestrelOS_handover.md`、`CHANGELOG.md`，必要时 `docs/hardware-validation.md`）→ ⑧ 检查工作区与远端提交（`./scripts/status.sh --check`、`git status` 干净、已 push、`git ls-remote` 与本地一致）。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-22 04:32 (Asia/Shanghai)
+- 状态生成时间：2026-12-22 04:35 (Asia/Shanghai)
 - 分支：`refactor/architecture-m1`
-- Commit（区块生成时的 HEAD 快照）：`cbf396c`（`cbf396cc3c9a00806729698687d386d1ba0ce229`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`042112a`（`042112a25e480f7eb8d03268964b2d9bc693d3c3`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
