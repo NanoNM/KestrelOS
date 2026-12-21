@@ -12,7 +12,15 @@
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 > 4. **AI 开发任务工作流（用户 2026-12-22 约定，每个任务照此执行）**：① 先读 `STATUS.md` → ② 确认当前 HEAD（`git rev-parse HEAD`/`git status`/`git ls-remote origin main`）→ ③ 阅读相关实现与测试 → ④ **只修改一个明确的功能范围** → ⑤ 跑对应平台的构建与测试（每项一次；QEMU 仅共享代码改动时复跑）→ ⑥ 有实机条件时提供实机证据（日志入 `docs/evidence/`；探针不在写 `NOT VERIFIED`）→ ⑦ 更新 `STATUS.md`、路线图与交接文档 → ⑧ 检查工作区与远端提交（`./scripts/status.sh --check`、`git status` 干净、`git ls-remote` 与本地一致）。
 
-### 第四十五轮（最新，2026-12-22）—— 阶段 2 HAL `SpiDevice<u8>` + 软件片选（F405 实机 + QEMU mock 均通过）
+### 第四十六轮（最新，2026-12-22）—— HAL 参考调研：ChibiOS/HAL 与 FreeRTOS 生态 → 差距清单（只读调研）
+
+- 用户指示："先做一份吧 参考一下 chibios freertos 他们的hal库"。产出 `docs/hal-landscape-chibios-freertos.md`；**只做调研与文档，无代码/测试/脚本改动**。
+- 已实际抓取核实：ChibiOS master `hal.h`（`CH_HAL_VERSION "9.1.0"`、`halInit()`、`halconf.h` 的 `HAL_USE_*` 默认 FALSE、`HAL_RET_*` 错误码、包含 `osal.h`/`board.h`/`hal_lld.h` 与全部驱动头）、HAL 产品页（OSAL 解耦、RT/NIL）、`hal_pal.h`（`PAL_MODE_*`、`palSetLineCallback`/`palWaitLineTimeout`、`PAL_USE_WAIT`/`PAL_USE_CALLBACKS`、`_pal_isr_code` 里 `osalSysLockFromISR`+`osalThreadDequeueAllI`）、`hal_spi.h`（SPI LLD v1/v2 选择）、`hal_serial.h`（`SerialDriver` VMT + 输入输出队列、状态机 `SD_UNINIT/SD_STOP/SD_READY`、`sdWrite/sdWriteTimeout/sdAsynchronousWrite/sdRead…`、I-class 后缀、`sdIncomingDataI`/`sdRequestDataI`、错误标志）；FreeRTOS-Kernel 顶层目录与 README（只有内核源码 + include + portable，"kernel source/header files and kernel ports only"）、`FreeRTOS/FreeRTOS` 的 `FreeRTOS/` 目录（Source/Demo/Test/License，无 HAL）；`FreeRTOS/FreeRTOS-Plus-IO` 仓库与 freertos.org 对应页均 404 → 标 `NOT VERIFIED`。
+- 文档结构：资料来源（区分"已抓取核实"与"背景常识未核实"）、ChibiOS/HAL 摘要、FreeRTOS 生态摘要、15 维对比总表、差距清单 G1–G12、可借鉴/不照搬、决策点 Q1–Q6、参考链接。
+- 建议（未实施）：G2 中断驱动 I/O 采用"最小 ISR"（搬字节/置标志，唤醒交内核机制；HAL 不反向依赖内核）；G3 超时显式化；G4 `Copy` 句柄收紧为独占（破坏性，需评估）；G1 `src/drivers/` 最小切片；G6 板级层。不照搬 ChibiOS 宏/全局静态对象/VMT 与把 OSAL 嵌进 HAL；不采用"外设全靠厂商 HAL"。
+- 文档指针：STATUS §11 顶部、roadmap §8 追加行、handover 顶部、CHANGELOG；STATUS §12 第四十七轮。按用户 2026-12-22 规范（不得未经授权 push 主分支）本轮**只本地提交，未 push**。
+
+### 第四十五轮（2026-12-22）—— 阶段 2 HAL `SpiDevice<u8>` + 软件片选（F405 实机 + QEMU mock 均通过）
 
 - 用户 2026-12-22 重申「AI 开发任务工作流（8 步）」：本轮按它执行并把约定写入 `STATUS.md` 特别规定第 8 条与本文件顶部工作约定第 4 条。改动前确认：HEAD `9c18547`、工作区干净、`origin/main` 同哈希、`probe-rs list` 列出 J-Link。
 - 单一功能范围：`.SpiDevice<u8>`（片选由 `OutputPin` 控制 + `transaction`）。新 `src/hal/spi.rs`：`CsSpiDevice<B, CS, D>`（`B: SpiBus<u8>`、`CS: OutputPin<Error = B::Error>`、`D: DelayNs`），`new` 低有效 / `active_high`；`transaction` = 选中 CS → 依次 `Read/Write/Transfer/TransferInPlace`（`DelayNs(ns)` 交 `D`）→ `flush` → 释放 CS；**出错也释放 CS、总线错误优先**；`CsStats{transactions, cs_asserts, cs_deasserts}`。

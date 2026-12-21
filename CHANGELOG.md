@@ -28,6 +28,11 @@
 - **阶段 1 硬件基础设施 H1–H3（STM32F405）**：`src/platform/stm32f4/clock.rs` 时钟树 HSE 8 MHz → PLL 168 MHz（AHB 168 / APB1 42 / APB2 84 MHz，FLASH 5 WS）、初始化超时回退 HSI 16 MHz（`ClockError::{HseTimeout,PllTimeout,SwitchTimeout}`）、`platform::core_clock_hz()` 运行期频率、SysTick reload 按实际频率；自测断言 `m7.clock_tree_hse_pll`（DWT 校准 168001/168000，回退注入通过）。
 - RISC-V RV32IMAC（QEMU `virt`）第二 ISA 端口：调度/IPC/同步自测与 PMP 护栏、栈溢出负向（作为共享内核回归，不再新增功能）。
 
+
+### Documentation
+
+- 新增 HAL 参考调研与差距分析 `docs/hal-landscape-chibios-freertos.md`（ChibiOS/HAL 9.1.0 与 FreeRTOS 生态对比、KestrelOS 差距 G1–G12、决策点 Q1–Q6；只读调研，无代码改动）。
+
 ### Changed
 
 - 产品方向（2026-12-20）：暂停 RISC-V 新功能，集中 ARM 实机；按外部技术分析报告转向硬件底座：P0 硬件基线 → P1 M9 时钟（F407 8 MHz HSE → PLL 168 MHz）→ P2 M10 HAL 抽象层（选型 A：`embedded-hal` 1.0 trait + 自研实现）+ SPI/I2C/UART；**飞控相关功能（PWM/DShot/RC/IMU 业务/姿态解算）暂缓**。

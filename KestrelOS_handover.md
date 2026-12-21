@@ -10,6 +10,8 @@
 >
 > **HAL 抽象层（2026-12-20 用户定案选型 A，未实现）**：方案见 `STATUS.md` §6 —— `embedded-hal` 1.0 trait 门面（`src/hal/`）+ 平台寄存器实现 + QEMU mock，驱动放 `src/drivers/`；内核/arch 不依赖 HAL。**范围：SPI、I2C、UART 都要实现；飞控相关（PWM/DShot/RC/IMU 业务/姿态解算）本轮先不实现（M11/M14 暂缓）**。
 >
+> **HAL 参考调研（2026-12-22，只读，无代码改动）**：对比 ChibiOS/HAL（9.1.0：`halInit()`、`HAL_USE_*`、HAL API + LLD、驱动对象/队列/状态机/回调 + I-class API、OSAL 解耦）与 FreeRTOS 生态（内核不带 HAL，外设靠厂商 HAL + 中断 `FromISR` 契约；FreeRTOS-Plus-IO 官方页面/仓库本次 404 → 未核实），给出 KestrelOS 差距清单 G1–G12 与决策点 Q1–Q6：见 `docs/hal-landscape-chibios-freertos.md`。下一步方向待负责人决策。
+>
 > **HAL `SpiDevice<u8>` + 软件片选（2026-12-22 02:15，F405 实机 49/49 通过）**：`src/hal/spi.rs::CsSpiDevice<B, CS, D>`（`SpiBus<u8>` + `OutputPin` 片选 + `DelayNs`；低/高有效；出错也释放 CS；`CsStats`）；`hal::stm32f4::spi_device(bus, cs_pin)` 用 `GpioPin` + `DwtDelay`；`MockPin` 错误类型改 `HalError` 并加 `history()`。断言 `hal.mock_traits` 与 `m7.hal_stm32f4` 各增 `spidev` 段（实机 SPI1 + PA4）。日志 `docs/evidence/f405-release-selftest-49-spidev-2026-12-22.log`。
 >
 > **AI 开发任务工作流（用户 2026-12-22 约定）**：先读 `STATUS.md` → 确认 HEAD → 读实现与测试 → **只改一个明确功能范围** → 跑对应平台构建与测试（每项一次）→ 有实机条件给实机证据 → 更新 STATUS/路线图/交接文档 → 检查工作区与远端。写在 `STATUS.md` 特别规定第 8 条与 `docs/context-checkpoint.md` 顶部工作约定。
