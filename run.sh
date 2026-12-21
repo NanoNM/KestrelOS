@@ -106,7 +106,8 @@ else
     FEATURE_LIST+=("platform-qemu-virt-riscv32")
     if [[ -n "$LANG_OPT" ]]; then FEATURE_LIST+=("$LANG_FEATURE"); fi
     if [[ "$MODE" == "selftest" ]]; then FEATURE_LIST+=("selftest"); fi
-    if [[ "$MODE" == "app" ]]; then FEATURE_LIST+=("app"); fi
+    # 应用固件用 mock Board（hal + board-qemu-mock；QEMU 没有真实 GPIO）；自测/负向/探针不需要 Board。
+    if [[ "$MODE" == "app" ]]; then FEATURE_LIST+=("app" "hal" "board-qemu-mock"); fi
     if [[ "$MODE" == "realtime" ]]; then FEATURE_LIST+=("realtime"); fi
     if [[ "$MODE" == "neg" ]]; then FEATURE_LIST+=("negative" "neg-$NEG_CASE"); fi
 fi
@@ -148,6 +149,23 @@ if [[ "$DO_CHECK" -eq 1 ]]; then
         exit 1
     fi
     echo "OK: arch/kernel 不依赖 HAL；HAL 门面与 mock 无寄存器/架构依赖"
+    echo "== Board/Driver 分层纯度检查（应无输出）=="
+    # Driver 层不得出现平台/寄存器/芯片符号（只能依赖 hal trait）。
+    if grep -rnE "platform::|stm32|qemu|0x400|0xE000|volatile|cortex_m" drivers/ | grep -v '://!'; then
+        echo "!! drivers 中出现平台/寄存器/芯片相关符号" >&2
+        exit 1
+    fi
+    # Board 层不得直接操作寄存器（允许引用 platform 的引脚/实例类型，不允许 volatile 地址）。
+    if grep -rnE "0x400|0xE000|read_volatile|write_volatile|core::arch" boards/ | grep -v '://!'; then
+        echo "!! boards 中出现寄存器访问" >&2
+        exit 1
+    fi
+    # Application 层不得直接操作平台寄存器驱动或写引脚（应经 Board/HAL）。
+    if grep -rnE "platform::stm32|read_volatile|write_volatile|Pin::new" applications/ | grep -v '://!'; then
+        echo "!! applications 中出现平台/寄存器/裸引脚声明" >&2
+        exit 1
+    fi
+    echo "OK: drivers 只依赖 HAL；boards 无寄存器访问；applications 不碰平台寄存器/裸引脚"
     echo
 fi
 
@@ -157,7 +175,8 @@ if [[ "$DO_BUILD" -eq 1 ]]; then
     if [[ "$PROFILE" == "release" ]]; then BUILD_ARGS+=(--release); fi
     if [[ "$ARCH" == "riscv" ]]; then BUILD_ARGS+=(--target "$TARGET" --no-default-features); fi
     if [[ -n "$FEATURES_CSV" ]]; then BUILD_ARGS+=(--features "$FEATURES_CSV"); fi
-    cargo +stable build "${BUILD_ARGS[@]}"
+    # bash 3.2 + set -u 下空数组展开会报 unbound variable（`./run.sh --check` 无额外 feature 时命中）；用条件展开规避。
+    if [[ "${#BUILD_ARGS[@]}" -gt 0 ]]; then cargo +stable build "${BUILD_ARGS[@]}"; else cargo +stable build; fi
     echo
 fi
 

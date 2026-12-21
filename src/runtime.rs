@@ -40,9 +40,14 @@ pub fn boot() -> ! {
     timing_check();
 
     // 运行模式互斥：app > selftest > realtime > demo。
+    //
+    // 板级初始化（架构重构 M1）：只有应用固件需要板级资源。顺序固定为
+    //   运行时静态 → Platform 芯片初始化（上面已做）→ Board 资源 → Application。
+    // Driver 的设备级初始化由各任务在拿到 Board 资源后自行完成（不塞进这里）。
     #[cfg(feature = "app")]
     {
-        crate::application::main()
+        let board = crate::board::Board::take();
+        crate::application::main(board)
     }
     #[cfg(all(not(feature = "app"), feature = "selftest"))]
     {

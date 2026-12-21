@@ -42,6 +42,20 @@
 pub mod arch;
 #[cfg(feature = "hal")]
 pub mod hal;
+
+/// 板级硬件描述层（`boards/`，由 `board-*` feature 单选）。Board 只描述引脚/外设资源，
+/// 不做寄存器操作；Application 通过它拿到 HAL 句柄。见 `docs/architecture/board-design.md`。
+#[cfg(feature = "board-kestrel-f405")]
+#[path = "../boards/kestrel_f405/mod.rs"]
+pub mod board;
+#[cfg(all(feature = "board-qemu-mock", not(feature = "board-kestrel-f405")))]
+#[path = "../boards/qemu_mock/mod.rs"]
+pub mod board;
+
+/// 器件驱动层（`drivers/`）：只依赖 `hal::` trait 的芯片无关驱动。见 `docs/architecture/driver-design.md`。
+#[cfg(feature = "hal")]
+#[path = "../drivers/mod.rs"]
+pub mod drivers;
 pub mod kernel;
 pub mod platform;
 pub mod text;
@@ -59,10 +73,11 @@ pub mod rtt;
 /// FreeRTOS 风格的任务编写门面（`task_create` / `delay_ms` / `start_scheduler`…）。
 pub mod tasks;
 
-/// 用户应用固件：来自仓库根目录的 **`user/`** 文件夹（`user/mod.rs` 是入口，可自由增删文件），
-/// 仅在 `./run.sh --app`（`app` feature）时编译。内核源码 `src/` 不需要为写应用而改动。
+/// 应用固件：来自仓库根目录的 **`applications/`**（`applications/mod.rs` 是入口，M1 起由
+/// `user/` 迁移而来），仅在 `./run.sh --app`（`app` feature）时编译。应用只通过 Board/HAL/
+/// `tasks` 门面访问硬件，不碰寄存器。
 #[cfg(feature = "app")]
-#[path = "../user/mod.rs"]
+#[path = "../applications/mod.rs"]
 pub mod application;
 
 /// 负向测试固件（`./run.sh --neg <case>`）：只在启用 `negative` feature 时编译。

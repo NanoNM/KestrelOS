@@ -103,6 +103,8 @@ else
 fi
 
 FEATURES="$PLATFORM_FEATURE,hal"
+# 板级层（架构重构 M1）：F4 家族用真实板 kestrel-f405；H743 暂无经过验证的 Board（不虚构）。
+if [[ "$CHIP" == "f405" || "$CHIP" == "f407" ]]; then FEATURES="$FEATURES,board-kestrel-f405"; fi
 if [[ "$SPI_LOOPBACK" -eq 1 ]]; then FEATURES="$FEATURES,spi-loopback-wired"; fi
 if [[ "$UART_LOOPBACK" -eq 1 ]]; then FEATURES="$FEATURES,uart-loopback-wired"; fi
 case "$MODE" in

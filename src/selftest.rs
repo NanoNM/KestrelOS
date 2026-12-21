@@ -2157,6 +2157,11 @@ fn check_iwdg(tally: &mut Tally) {
 ///     片选历史 = `[false, true]`（先拉低选中、后释放）；总线故障注入 → `Err(HalError::Bus)`
 ///     且**仍然释放片选**（历史再追加 `[false, true]`、统计 `cs_deasserts=2`）；高有效片选
 ///     （`active_high`，初始低）历史 = `[true, false]`。
+/// 7. Board/Driver 分层（架构重构 M1）：`board.mock_resources`（`boards/qemu_mock` 或
+///    `boards/kestrel_f405` 的板级资源描述：名字/能力声明/LED/按键引脚与句柄可构造）与
+///    `driver.jedec_id_mock`（`drivers::official::jedec_id` 只经 `SpiDevice` trait 读 JEDEC ID：
+///    同一事务内 `TransferInPlace([0x9F,0,0,0])`，mock 回环得到 `[0x9F,0,0,0]`；
+///    **没有真实 SPI Flash → 实机 `NOT VERIFIED`**）。
 /// 6. 自研 `dma::MemCopy`（拷贝一致、长度不符 → `Err(Config)`）与 `irq::Controller`
 ///    （enable/disable/挂起/清挂起读回、越界 IRQ → `Err(Config)`）。
 #[cfg(feature = "hal")]
@@ -2307,7 +2312,34 @@ fn check_hal_mock(tally: &mut Tally) {
         && matches!(irq.enable(200), Err(hal::HalError::Config));
     let ipc_ok = dma_ok && irq_ok;
 
-    let ok = spi_ok && i2c_all && uart_ok && gpio_ok && delay_ok && ipc_ok;
+    // 7) Board 资源 + Driver 分层（只依赖 trait）。
+    let board = crate::board::Board::take();
+    let board_ok = !board.name.is_empty()
+        && board.leds.led1.active_low
+        && board.config.led_count >= 2
+        && board.config.has_button
+        && board.led_output(board.leds.led1).is_some()
+        && board.button_input(board.button).is_some();
+    // Driver：用 mock SpiBus + MockPin 片选组成 SpiDevice，读 JEDEC ID。
+    let mut dev_shop = crate::hal::CsSpiDevice::new(
+        MockSpiBus::new(),
+        crate::hal::mock::MockPin::output(true),
+        crate::hal::mock::MockDelay::default(),
+    );
+    let jid = crate::drivers::official::jedec_id::read(&mut dev_shop);
+    let drv_ok = jid.is_ok()
+        && dev_shop.stats().cs_asserts == 1
+        && dev_shop.stats().cs_deasserts == 1;
+
+    let ok = spi_ok && i2c_all && uart_ok && gpio_ok && delay_ok && ipc_ok && board_ok && drv_ok;
+    crate::kprintln!(
+        "  [diag] board_driver board={}({}) drv={}(js={:?}) ok={}",
+        board_ok,
+        board.name,
+        drv_ok,
+        jid,
+        ok
+    );
     crate::kprintln!(
         "  [diag] hal_mock spi={} spidev={} i2c={} uart={} gpio={} delay={} dma_irq={} delay_ns={} ok={}",
         spi_bus_ok,
