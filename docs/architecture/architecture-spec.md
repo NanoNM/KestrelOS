@@ -74,6 +74,9 @@ Board/Driver/Application（也不依赖 HAL，见 §5 机械检查）。
 | 物理移动 `src/platform/stm32f4/*` → `platforms/stm32f4/`、`src/hal/stm32f4.rs` → HAL Adapter 独立目录 | 🕓 计划 W2 | M1 保持路径与 cfg 兼容（不改所有 `crate::platform::stm32f4` 引用） |
 | `drivers/user/`、`applications/tests/`、`platforms/stm32h7/` 等目录 | 🕓 未创建 | 不创建空目录（用户任务书："不要求一次性创建所有空目录"） |
 | Kernel 调度/任务切换设计 | ✅ 未改 | 本 M1 未触碰 `src/kernel/`、`src/arch/` 设计 |
+| **M1.1 收尾（2026-12-22）**：Board feature 互斥/合法性强制 | ✅ | `src/lib.rs` 三组 `compile_error!`（两 Board 同选 / mock 板+硬件平台 / app 无 Board）；`scripts/hw.sh` 对 `--chip h743 --app` 提前拒绝；正反向编译矩阵 `docs/evidence/m1-1-board-feature-matrix-2026-12-22.log`；见 §7 |
+| M1.1：资源所有权审查（只记录，不实现框架） | ✅ 审查记录 | [resource-ownership.md](resource-ownership.md)：外设实例/GPIO 重复获取/DMA 通道/IRQ 均**未解决**（无独占令牌），跨核边界仅审查意见 |
+| M1.1：多核架构约束（只加约束，不实现 SMP） | ✅ 规范 + 审计 | [multicore-constraints.md](multicore-constraints.md)：C1–C7；Scheduler/Task/Sync/IPC/Interrupt/Timer/Memory/Runtime 现状差距如实列出 |
 
 ## 5. 机械检查（`./run.sh --check`）
 
@@ -89,3 +92,18 @@ Board/Driver/Application（也不依赖 HAL，见 §5 机械检查）。
 - 不重写内核/调度/切换；不删除任何既有功能、断言或平台路径；不改 HAL trait 的既有语义（仍为阻塞轮询）。
 - 不引入 Devicetree、Kconfig、async 执行器、厂商 HAL crate。
 - 不把任何未实机验证的能力标记为已支持（H743 HAL、外设 DMA、中断驱动 I/O、I2C 数据读写等保持 `NOT VERIFIED`）。
+
+## 7. Board feature 选择规则（M1.1 起强制）
+
+| 规则 | 实现 | 验证（见 `docs/evidence/m1-1-board-feature-matrix-2026-12-22.log`） |
+| --- | --- | --- |
+| 一次构建恰好选一个 Board | `src/lib.rs`：`#[cfg(all(feature="board-kestrel-f405", feature="board-qemu-mock"))] compile_error!(…)` | N1（F405+mock 同选）、N5（默认 features + board-kestrel-f405）必须失败 ✅ |
+| Mock 板只能用于 QEMU，不得成为硬件构建的隐式默认 | `src/lib.rs`：`board-qemu-mock` + 任一 `platform-stm32f405/407/h743` → `compile_error!`；`Cargo.toml` 默认 features 仅服务默认的 QEMU ARM 目标；`hw.sh` 的硬件构建一律 `--no-default-features` 且只加真实 Board | N2（F405+mock）必须失败 ✅；硬件正例 P2/P3/P4 通过 ✅ |
+| `app` 构建必须显式带一个 Board | `src/lib.rs`：`app` + 无任何 `board-*` → `compile_error!`；`run.sh` 为 QEMU ARM/RISC-V `--app` 自动加 `hal,board-qemu-mock`，`hw.sh` 为 F405/F407 自动加 `board-kestrel-f405` | N3（F405 app 无 Board）、N6（H743 app）、N7（RISC-V app 无 Board/hal）必须失败 ✅ |
+| 真实 Board 只能配对应平台 | `boards/kestrel_f405/mod.rs` 顶部 `compile_error!`（需 `hal`+`arch-armv7m`+F405/F407）；`board-kestrel-f405` 隐含 `hal`+`arch-armv7m` | N4（F405 板 + QEMU ARM 平台）必须失败 ✅ |
+| H743 无 Board：自测/负向/实时性可用，`--app` 明确拒绝 | `scripts/hw.sh`：`--chip h743 --app` → stderr 说明并 exit 2；H743 selftest 的 `board_driver` 段标 `board=true(n/a (no board-* feature))`，不虚构 Board | N8（脚本级拒绝）✅；P5（H743 selftest，无 Board）编译通过 ✅ |
+| QEMU RISC-V 自测不启用 `hal`/Board（保持 32 条不变）；RISC-V `--app` 显式 `hal,board-qemu-mock` | `run.sh`：RISC-V `--app` 追加 `hal`、`board-qemu-mock`；自测不加 | P6/P7 编译通过 ✅；QEMU 运行见 STATUS §4/§12 |
+
+**注意**：默认 `cargo build`（不带 `--no-default-features`）的目标是 **QEMU ARM + mock 板**，这是默认 feature 组合的显式选择，不是硬件构建；任何硬件构建都必须 `--no-default-features` 并显式选平台与真实 Board（`scripts/hw.sh` 已如此）。`board-kestrel-f405` 不是默认 feature。
+
+**M1.1 未实现**：资源所有权/独占令牌框架（见 [resource-ownership.md](resource-ownership.md)）、SMP（见 [multicore-constraints.md](multicore-constraints.md)）、`kestrel::init()`、Workspace 拆分。

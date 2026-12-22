@@ -84,3 +84,11 @@ my-kestrel-app/
 - 旧的 `./run.sh --app`、`./run.sh --arch riscv --app`、`./scripts/hw.sh --chip f405 --app` 命令保持不变（脚本已更新 feature：QEMU 自动加 `hal,board-qemu-mock`；F405/F407 自动加 `board-kestrel-f405`）。
 - RISC-V **自测**不启用 `hal`（仍 32 条，计数不变）；RISC-V `--app` 新增启用 `hal,board-qemu-mock`（引脚为 `hal::mock::MockPin`，与旧 `platform::gpio` 在 QEMU 上的 no-op 行为等价：无真实 GPIO）。
 - `user/` 下旧源码已移走；旧文档中写 `user/my_led.rs` 的地方见 [architecture-spec.md](architecture-spec.md) 与 README 更新说明。
+
+## M1.1 补充：Board 选择与应用构建（2026-12-22 起强制）
+
+- 应用固件（feature `app`）**必须**显式带一个 Board：`board-kestrel-f405`（实机 F405/F407）或 `board-qemu-mock`（仅 QEMU）。三者都不带时 `src/lib.rs` 的 `compile_error!` 会失败并提示应选哪个 feature。
+- 一次构建只能选一个 Board；`board-kestrel-f405` 与 `board-qemu-mock` 同选 → 编译失败。`board-qemu-mock` 是仅仿真的 Mock Board，与任一硬件平台（`platform-stm32f405/407/h743`）同选 → 编译失败。
+- 默认 `cargo build`（默认 features）面向 **QEMU ARM + mock 板**，不是硬件构建；实机构建必须 `--no-default-features` 并显式选平台与真实 Board。推荐直接用脚本：`./run.sh --app`（QEMU ARM）、`./run.sh --arch riscv --app`（QEMU RISC-V，自动加 `hal,board-qemu-mock`）、`./scripts/hw.sh --chip f405 --app` / `--chip f407 --app`（自动加 `board-kestrel-f405`）。
+- H743 暂无 Board：`./scripts/hw.sh --chip h743 --app` 会在构建前被拒绝（exit 2）；H743 的 `--selftest/--neg/--realtime` 不带 Board 仍可用。
+- 应用通过 Board 取 HAL 资源（`board.led_output(...)`/`board.button_input(...)`）是 M1 既定写法；但请注意 [resource-ownership.md](resource-ownership.md) 的审查结论：`Board`/`GpioPin` 等句柄仍 `Copy`、`Board::take()` 与 `led_output()` 可重复调用，尚无独占令牌——不要在应用里假设"取到即独占"，也不要在多处重复初始化同一外设。

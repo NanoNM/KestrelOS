@@ -11,8 +11,11 @@
 
 
 - **架构重构 M1（2026-12-22）**：备份（git bundle + 源码快照，`docs/architecture/backup-record.md`）；新增 **Board 层** `boards/kestrel_f405/`（LED1 PB12 / LED2 PB13 / BUTTON PD8 / USART1 / SPI1 / I2C1 资源与能力声明，`Board::take/led_output/button_input`）与仅仿真的 `boards/qemu_mock/`（feature `board-kestrel-f405`、`board-qemu-mock`）；新增 **Driver 层** `drivers/official/jedec_id.rs`（只依赖 `hal::SpiDevice`，mock 验证，实机数据 `NOT VERIFIED`）；应用目录 `user/` → **`applications/`**（`applications/examples/my_led.rs` 改用 Board 资源，任务/行为不变）；`run.sh --check` 新增 drivers/boards/applications 纯度检查；`run.sh` 修复 bash 3.2 下空 `BUILD_ARGS` 的 unbound 报错；新增架构文档 `docs/architecture/{architecture-spec,module-boundaries,board-design,platform-design,driver-design,application-development,current-architecture}.md`。
+- **架构加固 M1.1（Architecture Hardening，2026-12-22）**：Board feature 互斥/合法性由 `src/lib.rs` 三组 `compile_error!` 强制（两 Board 同选、`board-qemu-mock` + 硬件平台、`app` 无 Board 一律编译失败）；`scripts/hw.sh --chip h743 --app` 提前明确拒绝（H743 尚无 Board）；H743 `--selftest`（`hal,selftest`，无 Board）修复编译并如实标 `board=n/a`；F405 自测日志文件名口径修正为 `49-board`；新增 `docs/architecture/resource-ownership.md`（Board 资源所有权**审查**，多项未解决）、`docs/architecture/multicore-constraints.md`（多核架构约束 C1–C7，**仅约束、不实现 SMP**）与 Board feature 编译矩阵证据 `docs/evidence/m1-1-board-feature-matrix-2026-12-22.log`。
 ### Added
 
+- **M1.1 证据**：`docs/evidence/m1-1-board-feature-matrix-2026-12-22.log` —— Board feature 正反向编译矩阵（P1–P7 正例编译通过；N1–N7 cargo 级必须失败并给出明确 `compile_error!`/Board 错误；N8 `hw.sh --chip h743 --app` 脚本级拒绝），在 `ff06335` 干净树上重跑。
+- **M1.1 架构文档**：`docs/architecture/resource-ownership.md`（Board/BoardPeripherals/GPIO/HAL/DMA/NVIC 资源所有权现状审查 + 跨核安全边界 6 条；**只审查不实现框架**）；`docs/architecture/multicore-constraints.md`（M1/M2 单核可实现但核心模块不得无必要依赖单核全局/隐式执行上下文/不可扩展同步：C1–C7 + Scheduler/Task/Sync/IPC/Interrupt/Timer/Memory/Runtime 逐模块约束与 `static` 现状审计；**不实现 SMP**）。
 - 真实芯片端口 **STM32F405**（Cortex-M4F，1 MB Flash / 128 KB SRAM + 64 KB CCM；与 F407 共享 `stm32f4` 平台实现，`hw.sh --chip f405`）。
 - 真实芯片端口 **STM32F407**（Cortex-M4F，HSI 16 MHz，RTT 控制台、DWT 周期计数器、CCM 链接布局）与 **STM32H743**（Cortex-M7，HSI 64 MHz）。
 - 内核机制 K1–K17：固定优先级抢占调度/时间片、静态栈池与槽位复用、有界 IPC 队列、信号量/互斥锁（优先级继承、定向移交、限时、递归）、软件定时器、任务通知、tickless idle（ARM）、FPU 上下文保存恢复（ARM）、每任务 CPU 统计、节拍负载计量（`tickstat`）、终止任意任务（`task_terminate`）、每任务栈底护栏、非特权应用创建 API 与每任务栈/数据 MPU 区域（KI-001 切片）。
@@ -33,10 +36,15 @@
 
 ### Documentation
 
+- M1.1 文档接线：`architecture-spec.md` 新增 §7「Board feature 选择规则」（强制规则表 + P/N 证据）；`module-boundaries.md`、`board-design.md`（§4.1 选择规则与资源所有权现状）、`docs/architecture.md`、`README.md` 文档地图同步；`STATUS.md`、`docs/context-checkpoint.md`、`KestrelOS_handover.md`、`docs/development-roadmap.md` 记录 M1.1。
+- 证据口径：明确区分真实硬件 / QEMU / Mock —— JEDEC ID 的 `Ok(JedecId { 0, 0, 0 })` 来自 `MockSpiBus` 回环（`hal.mock_traits` 的 `board_driver` 段），**不是真实器件验证；真实 SPI Flash 器件数据 `NOT VERIFIED`**；diag 行直接标注 `mock bus, NOT a real device`。
 - 新增 HAL 参考调研与差距分析 `docs/hal-landscape-chibios-freertos.md`（ChibiOS/HAL 9.1.0 与 FreeRTOS 生态对比、KestrelOS 差距 G1–G12、决策点 Q1–Q6；只读调研，无代码改动）。
 
 ### Changed
 
+- **M1.1 Board feature 规则（破坏性收窄，硬件构建更安全）**：一次构建只能选一个 Board；`board-qemu-mock` 是仅仿真的 Mock Board，只能配 QEMU 平台（`platform-qemu-mps2-an386` / `platform-qemu-virt-riscv32`），与任一硬件平台同选即 `compile_error!`；`app` feature 必须显式带一个 Board（`board-kestrel-f405` 或 `board-qemu-mock`）；`board-kestrel-f405` 只能配 `platform-stm32f405`/`platform-stm32f407`。默认 features 仍面向默认目标（QEMU ARM + `board-qemu-mock`），**硬件构建必须 `--no-default-features` + 显式平台与真实 Board**（`scripts/hw.sh` 已如此；`board-kestrel-f405` 不在默认 features 中）。
+- `scripts/hw.sh`：`--chip h743 --app` 在构建前直接拒绝（exit 2，stderr 说明 H743 暂无已验证 Board、`--selftest/--neg/--realtime` 仍可用）。
+- `src/selftest.rs::check_hal_mock`：Board 段改为按 `board-*` feature 条件编译；无 Board 的构建（如 H743 `hal,selftest`）输出 `board=true(n/a (no board-* feature))`，不虚构板名；Driver mock 段保留。
 - 产品方向（2026-12-20）：暂停 RISC-V 新功能，集中 ARM 实机；按外部技术分析报告转向硬件底座：P0 硬件基线 → P1 M9 时钟（F407 8 MHz HSE → PLL 168 MHz）→ P2 M10 HAL 抽象层（选型 A：`embedded-hal` 1.0 trait + 自研实现）+ SPI/I2C/UART；**飞控相关功能（PWM/DShot/RC/IMU 业务/姿态解算）暂缓**。
 - 测试纪律：每个自测项目跑一次即可；硬件相关错误才是有效错误（用户约定，见 `STATUS.md`）。
 - `[profile.dev] opt-level = 1`（K13）：节拍处理降到 ≤4426 周期（预算 16000），解掉 debug 实机自测停滞（KI-031）。
@@ -44,6 +52,9 @@
 
 ### Fixed
 
+- **M1.1 证据文件名口径**：`docs/evidence/f405-release-selftest-50-board-2026-12-22.log` → `f405-release-selftest-49-board-2026-12-22.log`（内容逐字节未改；日志实际 `自测结果 49/49`），`STATUS.md`、`docs/context-checkpoint.md`、`KestrelOS_handover.md`、`docs/evidence/results.jsonl` 的引用同步。历史提交消息（`b5f1e25`）中出现的旧名无法回改，仅作说明。
+- `docs/evidence/results.jsonl`：指向已删除调试日志 `f405-release-selftest-49-hal-diag-2026-12-21.log` 的 2 条历史记录（`superseded`）的 `log` 改为 `-`，note 注明原调试日志已删除、路径不再可用。
+- H743 `--selftest` 构建（`--no-default-features --features platform-stm32h743,hal,selftest`，无 Board）此前因 `check_hal_mock` 引用了不存在的 `crate::board` 而 E0433；M1.1 条件编译后通过（编译矩阵 P5）。
 - H11 复位原因清除：STM32F4 的 `RCC_CSR.RMVF` 实际位于 **bit24（`0x0100_0000`）** 而非常见文档的 bit2；按 bit2 写标志清不掉（实机候选位探测确认 bit2/8/16 无效、bit24 清零），`clear_reset_flags()` 已改为写 bit24 并读回校验。
 
 - **KI-036**：tickless 批量到期后未立即重装 SysTick → 若批量唤醒后高优先级任务长期占 CPU，节拍会长期按拉长周期走（F405 实测 336000 周期/拍 = 500 Hz、`ticks()` 慢一倍）→ 批量分支补记后立刻 `cpu::tick_rearm()`。

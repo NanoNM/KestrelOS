@@ -57,6 +57,11 @@ QEMU mock 板（`boards/qemu_mock/`）只有 `mod.rs/pins.rs/config.rs`：没有
 
 Board 只写**有实机证据的板级事实**；`has_i2c_devices=false`、无传感器资源，是为了不把未焊接的设备"描述成存在"。
 
+## 4.1 Board 选择规则与资源所有权（M1.1）
+
+- **feature 互斥/合法性**由 `src/lib.rs` 的 `compile_error!` 强制：一次构建只能选一个 Board；`board-qemu-mock` 只在 QEMU 平台合法、不得用于硬件平台；`app` 构建必须显式带一个 Board（详见 [architecture-spec.md](architecture-spec.md) §7 与证据 `docs/evidence/m1-1-board-feature-matrix-2026-12-22.log`）。`board-kestrel-f405` **不是**默认 feature；默认 features（QEMU ARM 目标）才带 `board-qemu-mock`。
+- **资源所有权现状（未解决，不要当成已解决）**：`Board`/`BoardPeripherals`/`GpioPin` 等句柄是 `Copy` 的纯数据/薄封装；`Board::take()` 可重复调用；`led_output(led)` 可对同一引脚重复调用并重置电平；USART/SPI/I2C 实例无占用标记；DMA 流与 NVIC 中断号无分配器。完整审查见 [resource-ownership.md](resource-ownership.md)。
+
 ## 5. 与其它层的关系
 
 - Application：`let board = crate::board::Board::take();`（或由 `runtime::boot()` 传入 `application::main(board)`）；用 `board.led_output(board.leds.led1)` 得到 `HalPin`（HAL trait 实现）。

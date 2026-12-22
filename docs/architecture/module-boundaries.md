@@ -39,6 +39,7 @@
 
 1. **静态（CI/本地）**：`./run.sh --check` 的四组 grep（见 [architecture-spec.md](architecture-spec.md) §5）。
 2. **编译期**：
+   - `src/lib.rs`（M1.1）：两 Board 同选、`board-qemu-mock` + 硬件平台、`app` 无 Board → 三组 `compile_error!`（见 [architecture-spec.md](architecture-spec.md) §7）；
    - `boards/kestrel_f405/mod.rs` 顶部 `compile_error!`：未同时开 `hal`+`arch-armv7m`+F405/F407 时拒绝编译；
    - `boards/qemu_mock/mod.rs`：未开 `hal` 时 `compile_error!`；
    - `src/platform/mod.rs`：平台 feature 互斥 `compile_error!`（原有）；
