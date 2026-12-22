@@ -1,4 +1,4 @@
-# KestrelOS 状态（SSOT —— Single Source of Truth）
+﻿# KestrelOS 状态（SSOT —— Single Source of Truth）
 
 > **本文件是唯一的当前状态入口。** 测试基线、完成度、开发阶段、阻塞与下一阶段目标只在这里维护；
 > README / 路线图 / known-issues / testing / hardware-validation / 端口日志 / 脚本注释一律**引用本文件**，
@@ -17,9 +17,9 @@
 8. **AI 开发任务工作流（用户 2026-12-22 约定，每个任务照此执行）**：① 先读 `STATUS.md` → ② 确认当前 HEAD（`git rev-parse HEAD` / `git status` / `git ls-remote origin main`）→ ③ 阅读相关实现与测试 → ④ **只修改一个明确的功能范围**（不顺手扩项）→ ⑤ 跑对应平台的构建与测试（每项一次；QEMU 仅在共享代码改动时复跑）→ ⑥ 有实机条件时提供实机证据（日志入 `docs/evidence/`，probe 不在时写 `NOT VERIFIED`）→ ⑦ 更新 `STATUS.md`、路线图与交接文档（`docs/development-roadmap.md`、`docs/context-checkpoint.md`、`KestrelOS_handover.md`、`CHANGELOG.md`，必要时 `docs/hardware-validation.md`）→ ⑧ 检查工作区与远端提交（`./scripts/status.sh --check`、`git status` 干净、已 push、`git ls-remote` 与本地一致）。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-22 20:39 (Asia/Shanghai)
+- 状态生成时间：2026-12-23 04:03 (Asia/Shanghai)
 - 分支：`refactor/architecture-m1`
-- Commit（区块生成时的 HEAD 快照）：`c66016d`（`c66016d78305445fa59ae49562b2953b62f81224`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`0596181`（`05961811c16aa6a8a10a2a46af10d743245824dd`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
@@ -32,7 +32,7 @@
     - h743 / debug / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-debug-selftest-40-2026-12-20.log`）
     - h743 / release / neg：FAIL-FAST ok (usage-fault)（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-neg-usage-fault-2026-12-20.log`）
     - h743 / release / realtime：completed（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-realtime-2026-12-20.log`）
-    - f405 / release / selftest：57/57（commit d6e98bb，2026-12-22，日志 `docs/evidence/f405-release-selftest-57-m2-freeze-c66016d-2026-12-22.log`）
+    - f405 / release / selftest：57/57（commit 0596181，2026-12-23，日志 `docs/evidence/f405-release-selftest-57-m3-1-2026-12-23.log`）
     - f405 / release / realtime：completed（commit d5ef104，2026-12-20，日志 `docs/evidence/f405-realtime-168mhz-after-tickless-fix-2026-12-20.log`）
     - qemu-riscv / debug / selftest：32/32（commit 8f1ec40，2026-12-22，日志 `-`）
     - f405 / release / app：ran（commit 8f1ec40，2026-12-22，日志 `docs/evidence/f405-app-board-my-led-m1_2-2026-12-22.log`）
@@ -96,10 +96,12 @@
 - 边界：F407 上 `UserStack1024`/自测 `UAPP_STACK` 放 CCM（不受 MPU 检查），因此 F407 的 T40 只证明**数据区**（SRAM，区域 5）受控；栈隔离由 QEMU/H743 证明。
 - 端口日志：[stm32f407-port-log.md](docs/stm32f407-port-log.md)（含 §8 SWD `WAIT` 恢复手册、§9 全量复测）。
 
-### 5.1 STM32F405（2026-12-20 18:26 起为接入板；**2026-12-22 晚已换下，当前接入板为 F407**；与 F407 共享 `stm32f4` 平台实现）
+### 5.1 STM32F405（2026-12-20 18:26 起为接入板；**2026-12-22 晚已换下，当前接入板为 F407**；与 F407 共享 `stm32f4` 平台实现） **2026-12-23 本机接入板为 STM32F405RG 类（`--chip f405` 烧录/自测成功）。**
 
 | 项 | 结果 | commit | 日期 | 证据 |
 | --- | --- | --- | --- | --- |
+| **M3-1 外设配置规整化 · release 自测**（代码提交 `0596181`；同提交 QEMU ARM 41/41、RISC-V 32/32） | ✅ **57/57** 通过（`自测结果 : 57/57 通过`、`自测结论：全部通过`）；同轮先遇一次 KI-037 瞬态 attach 失败（下一行），同命令重跑通过 | `0596181` | 2026-12-23 04:02 | `docs/evidence/f405-release-selftest-57-m3-1-2026-12-23.log` |
+| ↳ 瞬态基础设施失败（保留记录，KI-037 第三次复现） | ❌ `FAIL(transient infrastructure failure; superseded)`：`probe-rs attach` 在 `m7.iwdg_reset_and_cause` 的 IWDG 硬件复位瞬间报 `Firmware exited unexpectedly: Exception`；此前 54 项断言均 `[通过]`，无 `[失败]` 行。**同命令重跑 57/57** | `0596181` | 2026-12-23 04:01 | `docs/evidence/f405-release-selftest-57-m3-1-2026-12-23-transient-attach-exception.log`（`results.jsonl` 与上一行成对） |
 | **M2 冻结后复跑 · release 自测 @ 代码 `d6e98bb`（HEAD `c66016d`，仅文档提交）**（板子读数：`DBGMCU_IDCODE=0x10076413` DEV_ID 0x413、Flash 1024 KiB → STM32F405RG 类；`--chip f405 --speed 200 --timeout 120`） | ✅ **57/57** 通过（`自测结果 : 57/57 通过`、`自测结论：全部通过`）：M2 八项 `[通过]`；`[diag] m2_spi … cr2_16=0x0000 ds_probe=(3840, 0) ds_restore=(1792, 0) ds_effective=false …`（**去占位后的诊断**）、`m2_spi_dma_fact res=Err(Bus) flags=[8, 0, 3, 4] (data-plane NOT VERIFIED)`、`m2_dma_dataplane (… NOT VERIFIED, diagnostic only, not asserted) exchange=Err(Timeout) … observed_data_ok=false`；`iwdg boot=after_reset cause=IndependentWatchdog … ok=true`。同一轮先经历一次瞬态 attach 失败（下一行），重跑通过。**此前 19:34–20:35 三次下载失败（`No target responded to the debug port`，含 `--under-reset`）为目标/接线侧 SWD 掉线，未产生 RTT 记录，不是固件失败**；2026-12-22 20:37 用 `--speed 200` 烧录成功 | `d6e98bb`（源码；HEAD `c66016d` 仅文档） | 2026-12-22 20:38 | `docs/evidence/f405-release-selftest-57-m2-freeze-c66016d-2026-12-22.log` |
 | ↳ 瞬态基础设施失败（保留记录，KI-037 第二次复现） | ❌ `FAIL(transient infrastructure failure; superseded)`：同一次取证的第一次运行在既有 `m7.iwdg_reset_and_cause` 的 IWDG 硬件复位瞬间又被 `probe-rs attach` 判成 `Firmware exited unexpectedly: Exception`；此前所有断言（含 M2 八项）均已 `[通过]`，无 `[失败]` 行。**同命令重跑 57/57** | `d6e98bb` | 2026-12-22 20:37 | `docs/evidence/f405-release-selftest-57-m2-freeze-c66016d-2026-12-22-transient-attach-exception.log`（`results.jsonl` 与上一行成对，`superseded` 关联） |
 | **M2 实机 · release 自测**（含 H1–H11 + HAL 门面 + M1.2 所有权 + **M2 八项实机断言**） | ✅ **57/57** 通过（`自测结果 : 57/57 通过`、`自测结论：全部通过`；M2 八项全部 `[通过]`；`[diag] m2_spi … ds_probe=(3840, 0) ds_restore=(1792, 0) ds_ok=true` 中的 **`ds_ok=true` 是当版占位字段**，`CR2.DS` 实测读回 0 —— 该占位已在 `d6e98bb` 删除，见 §5 F407 行的 `ds_effective=false`）。**同一 commit 上另有一次运行在此前的 IWDG 阶段因 attach 瞬态失败 → 见下方两行，原始日志保留。** | `2a31b6c` | 2026-12-22 18:30 | `docs/evidence/f405-release-selftest-57-m2-2026-12-22.log` |
