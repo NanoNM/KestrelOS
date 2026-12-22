@@ -2,9 +2,16 @@
 //!
 //! `embedded-hal` 1.0 已不再提供 `serial` 模块（0.2 的 `Read`/`Write` 被移除，方向改为
 //! `embedded-io` 的非阻塞 `Read`/`Write`）。本项目环境无 `embedded-io` crate 可用，因此按同样的
-//! 形状自研最小阻塞同步串口 trait：`Read::read` / `Write::write` / `Write::flush`，返回实际字节数，
+//! 形状自研最小同步串口 trait：`Read::read` / `Write::write` / `Write::flush`，返回实际字节数，
 //! 超时或帧错误通过 [`Error`] 报告。平台实现见 [`super::stm32f4::Serial`]（USART 轮询），
 //! mock 见 [`super::mock::MockUart`]。
+//!
+//! # 等待语义（M3-3，如实）
+//!
+//! 这两个 trait 的调用**是有界自旋**（`spin_limit` 次轮询内没有进展就返回 `ErrorKind::Timeout`），
+//! **不是任务阻塞**：它不会让出 CPU、也不会唤醒其它任务。真正让出 CPU 的任务级阻塞等待见
+//! [`crate::hal::block`]（`WaitMode::Block`）与平台实现的 `Serial::read_block`/`tx_flush_block`。
+//! 之前的注释把自旋写成"阻塞读/阻塞写"，M3-3 已改正（见 `docs/architecture/m3-hal-audit.md`）。
 
 /// 串口错误类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,13 +72,13 @@ impl<T: ErrorType> ErrorType for &mut T {
     type Error = T::Error;
 }
 
-/// 阻塞读。
+/// 串口读（**有界自旋**，不是任务阻塞；见模块文档的等待语义说明）。
 pub trait Read: ErrorType {
     /// 读取若干字节到 `buf`，返回实际读到的字节数（`Ok(0)` 表示对端已无数据/端口关闭）。
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error>;
 }
 
-/// 阻塞写。
+/// 串口写（**有界自旋**，不是任务阻塞；见模块文档的等待语义说明）。
 pub trait Write: ErrorType {
     /// 写出一段字节，返回实际写出的字节数。
     fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error>;

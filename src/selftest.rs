@@ -1,4 +1,4 @@
-﻿//! 架构无关的自测套件（M5 调度器 + M6 IPC + M7 同步原语）。
+//! 架构无关的自测套件（M5 调度器 + M6 IPC + M7 同步原语）。
 //!
 //! # 为什么自测要跑在真实固件里
 //!
@@ -2122,6 +2122,64 @@ fn check_m3_kernel(tally: &mut Tally) {
         percpu_ok
     );
     tally.check("kernel.percpu_single_core", percpu_ok);
+}
+
+/// M3-3：HAL 统一等待语义（双 ISA，只用内核节拍/调度 + `hal::block`，不碰任何外设寄存器）。
+///
+/// 判据（区分"有界自旋"与"任务阻塞"，不允许用自旋冒充阻塞）：
+/// 1. `Spin{limit=64}` + 永假谓词 → `Err(Timeout)`（只是有上限的轮询，不阻塞）；
+/// 2. `Spin{limit=64}` + 立即为真 → `Ok`；
+/// 3. `Block(Ticks(5))` + 立即为真 → `Ok` 且**几乎不耗节拍**（< 2 拍）；
+/// 4. `Block(Ticks(10))` + 第 4 次检查才为真 → `Ok` 且**确实睡掉了 ≥2 拍**（证明让出了 CPU）；
+/// 5. `Block(Ticks(3))` + 永假谓词 → `Err(Timeout)` 且用时在 3..=6 拍内（按节拍计超时）；
+/// 6. `WaitMode::is_blocking()` 能区分两种模式。
+#[cfg(feature = "hal")]
+fn check_m3_hal_block(tally: &mut Tally) {
+    use crate::hal::HalError;
+    use crate::hal::block::{WaitMode, wait_until, wait_until_timed};
+    use crate::kernel::ipc::Timeout;
+
+    let spin_timeout =
+        wait_until(|| false, WaitMode::Spin { limit: 64 }) == Err(HalError::Timeout);
+    let spin_ok = wait_until(|| true, WaitMode::Spin { limit: 64 }).is_ok();
+
+    let (block_fast, block_fast_dt) = wait_until_timed(|| true, WaitMode::block(Timeout::Ticks(5)));
+    let mut polls = 0u32;
+    let (block_later, block_later_dt) = wait_until_timed(
+        || {
+            polls = polls.wrapping_add(1);
+            polls > 3
+        },
+        WaitMode::block(Timeout::Ticks(10)),
+    );
+    let (block_timeout, block_timeout_dt) =
+        wait_until_timed(|| false, WaitMode::block(Timeout::Ticks(3)));
+
+    let modes_distinct = WaitMode::block(Timeout::Forever).is_blocking()
+        && !WaitMode::spin_default().is_blocking();
+    let ok = spin_timeout
+        && spin_ok
+        && block_fast.is_ok()
+        && block_fast_dt < 2
+        && block_later.is_ok()
+        && block_later_dt >= 2
+        && block_timeout == Err(HalError::Timeout)
+        && (3..=6).contains(&block_timeout_dt)
+        && modes_distinct;
+    crate::kprintln!(
+        "  [diag] m3_hal_block spin_to={} spin_ok={} fast_ok={} fast_dt={} later_ok={} later_dt={} to_ok={} to_dt={} modes={} ok={}",
+        spin_timeout,
+        spin_ok,
+        block_fast.is_ok(),
+        block_fast_dt,
+        block_later.is_ok(),
+        block_later_dt,
+        block_timeout == Err(HalError::Timeout),
+        block_timeout_dt,
+        modes_distinct,
+        ok
+    );
+    tally.check("hal.wait_semantics", ok);
 }
 
 /// T39 的实现：终止**其它**任务（KI-032，仅 ARM——共享内核实现，RISC-V 端口本轮不启用该断言）。
@@ -4436,6 +4494,9 @@ extern "C" fn orch_entry() -> ! {
     check_tick_load(&mut tally);
     // M3-2：事件组 / 邮箱 / PerCpu（双 ISA，单任务即可验证语义与超时）。
     check_m3_kernel(&mut tally);
+    // M3-3：HAL 统一等待语义（有界自旋 vs 任务阻塞；双 ISA，无外设依赖）。
+    #[cfg(feature = "hal")]
+    check_m3_hal_block(&mut tally);
     // HAL 门面（阶段 2）：mock 上的驱动无关代码（双 ISA；`embedded-hal` 1.0 trait + 自研串口/DMA/IRQ trait）。
     #[cfg(feature = "hal")]
     check_hal_mock(&mut tally);
@@ -4471,6 +4532,10 @@ extern "C" fn orch_entry() -> ! {
         m2::check_dma_peripheral(&mut tally);
         m2::check_lifecycle(&mut tally);
         m2::check_concurrency(&mut tally);
+        // M3-3：UART 完整帧配置 / 任务级阻塞读 / DMA 生命周期与错误路径（F405/F407 实机）。
+        m3::check_uart_frames(&mut tally);
+        m3::check_uart_block_read(&mut tally);
+        m3::check_dma_errors(&mut tally);
     }
     // H10/H11（仅 F405）：IWDG 启动→喂狗→超时复位→复位原因校验（一次自测 = 两次启动）。
     #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
@@ -5430,5 +5495,245 @@ mod m2 {
             published, a, b, d1, d2, retired, good, contention, lock_free, ok
         );
         tally.check("m2.shared_bus_concurrency", ok);
+    }
+}
+
+// ===========================================================================
+// M3-3（HAL 成熟化）自测：UART 完整帧配置 / 任务级阻塞读 / DMA 生命周期与错误路径
+// ===========================================================================
+#[cfg(all(
+    feature = "hal",
+    feature = "arch-armv7m",
+    any(feature = "platform-stm32f405", feature = "platform-stm32f407")
+))]
+mod m3 {
+    use super::Tally;
+    use crate::hal::stm32f4::{DmaMem2Mem, Serial, Spi};
+    use crate::hal::HalError;
+    use crate::kernel::ipc::Timeout;
+    use crate::platform::stm32f4::{clock, dma as dmadrv, spi as spidrv, uart as uartdrv};
+    use crate::platform::{Pin, Port};
+
+    /// M3-3：UART 帧格式配置（数据位/校验/停止位的 CR1/CR2 读回），随后恢复默认 8N1。
+    ///
+    /// 判据（L2：只读回真实配置寄存器，总线上无外部器件）：
+    /// 1. **9E2**：`CR1.M=1`（9 位字长）、`CR1.PCE=1`、`CR1.PS=0`（偶）、`CR2.STOP=10`（2 停止位），
+    ///    `UE/TE/RE` 仍在，BRR 与 115200 一致，且未占用 DMA 流；
+    /// 2. **8O1**：`CR1.M=0`、`CR1.PCE=1`、`CR1.PS=1`（奇）、`CR2.STOP=00`（1 停止位）；
+    /// 3. 恢复 **8N1**：`M=0`、`PCE=0`、`STOP=00`、BRR 不变（证明恢复路径不残留旧格式）。
+    pub fn check_uart_frames(tally: &mut Tally) {
+        use crate::platform::config::{Parity, StopBits, UartConfig, WordBits};
+        let tx = Pin::new(Port::A, 9);
+        let rx = Pin::new(Port::A, 10);
+        let expect_brr = uartdrv::compute_brr(clock::info().pclk2_hz, 115_200).unwrap_or(0);
+
+        // 9E2
+        let cfg9e2 = UartConfig::new(115_200)
+            .with_word_bits(WordBits::Bits9)
+            .with_parity(Parity::Even)
+            .with_stop_bits(StopBits::Two);
+        let Ok(s1) = Serial::init_with(uartdrv::Instance::Usart1, tx, rx, cfg9e2) else {
+            crate::kprintln!("  [diag] m3_uart_frames init(9e2) failed");
+            tally.check("m3.uart_frames", false);
+            return;
+        };
+        let (cr1_a, cr2_a) = s1.frame();
+        let a_ok = cr1_a & (1 << 12) != 0
+            && cr1_a & (1 << 10) != 0
+            && cr1_a & (1 << 9) == 0
+            && (cr2_a >> 12) & 0b11 == 0b10
+            && cr1_a & (1 << 13) != 0
+            && cr1_a & (1 << 3) != 0
+            && cr1_a & (1 << 2) != 0
+            && s1.brr() == expect_brr
+            && !s1.dma_claimed();
+        let _ = s1.close();
+
+        // 8O1
+        let cfg8o1 = UartConfig::new(115_200).with_parity(Parity::Odd);
+        let Ok(s2) = Serial::init_with(uartdrv::Instance::Usart1, tx, rx, cfg8o1) else {
+            crate::kprintln!("  [diag] m3_uart_frames init(8o1) failed");
+            tally.check("m3.uart_frames", false);
+            return;
+        };
+        let (cr1_b, cr2_b) = s2.frame();
+        let b_ok = cr1_b & (1 << 12) == 0
+            && cr1_b & (1 << 10) != 0
+            && cr1_b & (1 << 9) != 0
+            && (cr2_b >> 12) & 0b11 == 0
+            && s2.brr() == expect_brr;
+        let _ = s2.close();
+
+        // 恢复 8N1
+        let Ok(s3) = Serial::init_with(uartdrv::Instance::Usart1, tx, rx, UartConfig::new(115_200))
+        else {
+            crate::kprintln!("  [diag] m3_uart_frames init(8n1) failed");
+            tally.check("m3.uart_frames", false);
+            return;
+        };
+        let (cr1_c, cr2_c) = s3.frame();
+        let brr_c = s3.brr();
+        let c_ok = cr1_c & (1 << 12) == 0
+            && cr1_c & (1 << 10) == 0
+            && (cr2_c >> 12) & 0b11 == 0
+            && brr_c == expect_brr;
+        let _ = s3.close();
+
+        let ok = a_ok && b_ok && c_ok;
+        crate::kprintln!(
+            "  [diag] m3_uart_frames 9e2_cr1={:#06x} 9e2_cr2={:#06x} 8o1_cr1={:#06x} 8o1_cr2={:#06x} 8n1_cr1={:#06x} 8n1_cr2={:#06x} brr={}(expect {}) a={} b={} c={} ok={}",
+            cr1_a, cr2_a, cr1_b, cr2_b, cr1_c, cr2_c, brr_c, expect_brr, a_ok, b_ok, c_ok, ok
+        );
+        tally.check("m3.uart_frames", ok);
+    }
+
+    /// M3-3：任务级阻塞读（事件驱动）与阻塞式发送完成等待。
+    ///
+    /// 判据：
+    /// 1. 未启用 RX 中断时 `read_block` → `Err(Config)`（没有唤醒源就不假装阻塞）；
+    /// 2. 启用 RX 中断（`HDSEL` 芯片内部自收）后，无数据 `read_block(Ticks(3))` → `Err(Timeout)`
+    ///    且**耗掉 ≥2 个节拍**（真的让出 CPU 等节拍，而不是自旋）；
+    /// 3. `queue_write` 4 字节 → ISR 写环并置事件 → `read_block(Ticks(20))` 取回同样 4 字节；
+    /// 4. `tx_flush_block(Ticks(20))` → `Ok`（阻塞式等待发送完成）。
+    pub fn check_uart_block_read(tally: &mut Tally) {
+        let mut s = match Serial::init(
+            uartdrv::Instance::Usart1,
+            Pin::new(Port::A, 9),
+            Pin::new(Port::A, 10),
+            115_200,
+        ) {
+            Ok(v) => v,
+            Err(_) => {
+                tally.check("m3.uart_block_read", false);
+                return;
+            }
+        };
+        let mut buf = [0u8; 8];
+        let no_irq = s.read_block(&mut buf, Timeout::Ticks(2)) == Err(HalError::Config);
+        s.raw().set_half_duplex(true);
+        let rx_en = s.enable_rx_interrupt().is_ok();
+        // 清掉前序测试可能残留在环里的字节
+        let mut drained = 0u32;
+        while s.try_read().is_some() {
+            drained = drained.wrapping_add(1);
+            if drained > 512 {
+                break;
+            }
+        }
+        let t0 = crate::kernel::time::ticks();
+        let empty = s.read_block(&mut buf, Timeout::Ticks(3));
+        let empty_dt = crate::kernel::time::ticks().wrapping_sub(t0);
+        let timeout_ok = empty == Err(HalError::Timeout) && empty_dt >= 2;
+
+        let pat = [0xC1u8, 0xC2, 0xC3, 0xC4];
+        let queued = s.queue_write(&pat) == Ok(4);
+        let mut got = [0u8; 4];
+        let n = s.read_block(&mut got, Timeout::Ticks(20));
+        let data_ok = n == Ok(4) && got == pat;
+        let txf = s.tx_flush_block(Timeout::Ticks(20)).is_ok();
+
+        let ok = no_irq && rx_en && timeout_ok && queued && data_ok && txf;
+        crate::kprintln!(
+            "  [diag] m3_uart_block no_irq={} rx_en={} timeout_ok={} empty_dt={} drained={} queued={} data_ok={} txf={} ok={}",
+            no_irq, rx_en, timeout_ok, empty_dt, drained, queued, data_ok, txf, ok
+        );
+        s.disable_interrupts();
+        drop(s);
+        tally.check("m3.uart_block_read", ok);
+    }
+
+    /// M3-3：DMA 生命周期与错误路径。
+    ///
+    /// 判据：
+    /// 1. `Spi::transfer_dma` 长度不匹配 / 空缓冲 → `Err(Config)`，且外设侧 DMA 请求位
+    ///    （`CR2.TXDMAEN/RXDMAEN`）保持 0、DMA 流未占用（参数校验先于任何寄存器/流操作）；
+    /// 2. `DmaMem2Mem`：占用 stream 6 → 重复占用被拒；空闲流 `abort_checked()` 成功且
+    ///    `EN=0/N DTR=0`；长度不匹配 / 空 → `Err(Config)`；正常拷贝后流已禁用、计数归零；
+    ///    `close()` 后同一 stream 可再次占用（生命周期闭合）；
+    /// 3. `Dma1` 请求 MEM2MEM → `Err(Config)`（硬件事実：只有 DMA2 支持 MEM2MEM）。
+    pub fn check_dma_errors(tally: &mut Tally) {
+        use crate::hal::dma::MemCopy as _;
+
+        // ---- 1) SPI DMA 参数错误：不碰 DMA ----
+        let mut spi_len_err = false;
+        let mut spi_zero_err = false;
+        let mut spi_cr2_clean = false;
+        let mut spi_no_claim = false;
+        if let Ok(mut bus) = Spi::init(
+            spidrv::Instance::Spi1,
+            Pin::new(Port::A, 5),
+            Pin::new(Port::A, 6),
+            Pin::new(Port::A, 7),
+            spidrv::Config::mode0(4),
+        ) {
+            let mut rx2 = [0u8; 2];
+            spi_len_err = bus.transfer_dma(&[1u8, 2, 3], &mut rx2) == Err(HalError::Config);
+            let mut empty_rx: [u8; 0] = [];
+            spi_zero_err = bus.transfer_dma(&[], &mut empty_rx) == Err(HalError::Config);
+            spi_cr2_clean = bus.cr2() & 0b11 == 0;
+            spi_no_claim = !bus.dma_claimed();
+            let _ = bus.close();
+        }
+
+        // ---- 2) DmaMem2Mem：占用/拒绝/中止/错误分类/释放 ----
+        let mut claim_ok = false;
+        let mut dup_rejected = false;
+        let mut abort_ok = false;
+        let mut idle_clean = false;
+        let mut mismatch_err = false;
+        let mut copy_ok = false;
+        let mut done_clean = false;
+        let mut after_close_free = false;
+        if let Ok(mut d) = DmaMem2Mem::claim(6) {
+            claim_ok = d.stream_index() == 6;
+            dup_rejected = DmaMem2Mem::claim(6).is_err();
+            abort_ok = d.abort_checked().is_ok();
+            let (cr0, ndtr0) = d.diagnostics();
+            idle_clean = cr0 & 1 == 0 && ndtr0 == 0;
+            let src = [0x1111_2222u32, 0x3333_4444, 5, 6];
+            let mut dst = [0u32; 4];
+            mismatch_err = d.copy_words(&src[..3], &mut dst) == Err(HalError::Config);
+            let mut empty: [u32; 0] = [];
+            mismatch_err = mismatch_err && d.copy_words(&[], &mut empty) == Err(HalError::Config);
+            copy_ok = d.copy_words(&src, &mut dst) == Ok(()) && dst == src;
+            let (cr1, ndtr1) = d.diagnostics();
+            done_clean = cr1 & 1 == 0 && ndtr1 == 0;
+            let _ = d.close();
+            after_close_free = DmaMem2Mem::claim(6).is_ok();
+        }
+
+        // ---- 3) DMA1 不支持 MEM2MEM ----
+        let src1 = [1u32, 2, 3, 4];
+        let mut dst1 = [0u32; 4];
+        let dma1_rejected = match dmadrv::Stream::new(dmadrv::Controller::Dma1, 0) {
+            Some(s) => {
+                dmadrv::mem_copy_words(
+                    &s,
+                    src1.as_ptr() as usize,
+                    dst1.as_mut_ptr() as usize,
+                    4,
+                ) == Err(dmadrv::DmaError::Config)
+            }
+            None => false,
+        };
+
+        let spi_ok = spi_len_err && spi_zero_err && spi_cr2_clean && spi_no_claim;
+        let dma_ok = claim_ok
+            && dup_rejected
+            && abort_ok
+            && idle_clean
+            && mismatch_err
+            && copy_ok
+            && done_clean
+            && after_close_free
+            && dma1_rejected;
+        let ok = spi_ok && dma_ok;
+        crate::kprintln!(
+            "  [diag] m3_dma_errors spi(len={} zero={} cr2_clean={} no_claim={}) mem2mem(claim={} dup={} abort={} idle_clean={} mismatch={} copy={} done_clean={} freed={}) dma1_rej={} ok={}",
+            spi_len_err, spi_zero_err, spi_cr2_clean, spi_no_claim, claim_ok, dup_rejected,
+            abort_ok, idle_clean, mismatch_err, copy_ok, done_clean, after_close_free,
+            dma1_rejected, ok
+        );
+        tally.check("m3.dma_lifecycle_errors", ok);
     }
 }

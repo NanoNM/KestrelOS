@@ -346,16 +346,27 @@ impl Stream {
 
     /// 中止本流（M2-04）：清 `EN` → 有界等 `EN` 读回 0 → 清全部标志。幂等。
     pub fn abort(&self, spin_limit: u32) {
+        let _ = self.abort_checked(spin_limit);
+    }
+
+    /// M3-3：中止本流并**报告是否真的停下**。
+    ///
+    /// 清 `EN` → 有界等 `EN` 读回 0 → 清全部标志；上限内 `EN` 仍未清零则返回
+    /// `Err(DmaError::Timeout)`（旧 [`Stream::abort`] 的静默忽略不适用于回收/错误路径的判定）。
+    /// 标志始终会被清掉，使流回到可再次配置的状态。
+    pub fn abort_checked(&self, spin_limit: u32) -> Result<(), DmaError> {
         wr(self.cr_addr(), rd(self.cr_addr()) & !CR_EN);
         let mut n = 0u32;
         while self.cr() & CR_EN != 0 {
             n = n.wrapping_add(1);
             if n >= spin_limit {
-                break;
+                self.clear_flags();
+                return Err(DmaError::Timeout);
             }
             core::hint::spin_loop();
         }
         self.clear_flags();
+        Ok(())
     }
 
     /// 通用配置（兼容封装）：固定 32 位宽、直接模式、最高优先级、TCIE。请优先用 [`Stream::configure_ex`]。

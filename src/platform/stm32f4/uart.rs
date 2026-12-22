@@ -44,7 +44,11 @@ const CR1_TE: u32 = 1 << 3;
 const CR1_RXNEIE: u32 = 1 << 5;
 const CR1_TCIE: u32 = 1 << 6;
 const CR1_TXEIE: u32 = 1 << 7;
+const CR1_PS: u32 = 1 << 9;
+const CR1_PCE: u32 = 1 << 10;
+const CR1_M: u32 = 1 << 12;
 const CR1_UE: u32 = 1 << 13;
+const CR2_STOP_2: u32 = 0b10 << 12;
 const CR3_DMAR: u32 = 1 << 6;
 const CR3_DMAT: u32 = 1 << 7;
 const CR3_HDSEL: u32 = 1 << 3;
@@ -113,6 +117,8 @@ pub enum UartError {
     Pin,
     /// 波特率超出外设能表示的范围（BRR 溢出或为 0）。
     Baud,
+    /// 帧格式组合不被该平台支持（M3-3：目前 8/9 数据位 × 无/偶/奇校验 × 1/2 停止位全部支持）。
+    Config,
 }
 
 /// 一个已初始化的 USART（零成本句柄：仅保存实例与基址）。
@@ -150,14 +156,45 @@ pub fn compute_brr(pclk: u32, baud: u32) -> Option<u32> {
 
 /// H6：初始化 `inst` 为 8N1、`baud` 波特，并把 `tx`/`rx` 配成 AF7 复用推挽。
 ///
-/// 顺序：GPIO 复用（AF7）→ 开外设时钟 → 按总线频率算 BRR → 写 CR1（UE|TE|RE，先不开中断）。
+/// 等价于 [`init_cfg`] 传入 `UartConfig::new(baud)`（保持 M3-3 之前的调用方不变）。
 pub fn init(inst: Instance, tx: Pin, rx: Pin, baud: u32) -> Result<Uart, UartError> {
+    init_cfg(inst, tx, rx, crate::platform::config::UartConfig::new(baud))
+}
+
+/// M3-3：按完整帧配置初始化 USART（数据位宽/校验/停止位 + 波特率，`OVER8` 固定为 0）。
+///
+/// 寄存器映射（RM0090 §30.6.4/§30.6.5）：
+/// - `CR1.M` = 数据位宽（0 = 8 位，1 = 9 位；启用校验时最高位由硬件替换为校验位）；
+/// - `CR1.PCE` = 校验使能，`CR1.PS` = 0 偶校验 / 1 奇校验；
+/// - `CR2.STOP` = `00` 1 个停止位 / `10` 2 个停止位。
+///
+/// 顺序：先校验（引脚复用表 + BRR + 帧格式）再动寄存器；`UE/TE/RE` 最后一起打开。
+pub fn init_cfg(
+    inst: Instance,
+    tx: Pin,
+    rx: Pin,
+    cfg: crate::platform::config::UartConfig,
+) -> Result<Uart, UartError> {
+    use crate::platform::config::{Parity, StopBits, WordBits};
     // 校验先于寄存器写：实例-引脚复用表（pinmux）与波特率换算都不合法时不触碰 GPIO/RCC/USART。
     if !pinmux::usart_pins(inst.pinmux(), tx, rx) {
         return Err(UartError::Pin);
     }
     let pclk = inst.pclk_hz();
-    let brr = compute_brr(pclk, baud).ok_or(UartError::Baud)?;
+    let brr = compute_brr(pclk, cfg.baud).ok_or(UartError::Baud)?;
+    let mut cr1_frame = 0u32;
+    if matches!(cfg.word_bits, WordBits::Bits9) {
+        cr1_frame |= CR1_M;
+    }
+    match cfg.parity {
+        Parity::None => {}
+        Parity::Even => cr1_frame |= CR1_PCE,
+        Parity::Odd => cr1_frame |= CR1_PCE | CR1_PS,
+    }
+    let cr2_frame = match cfg.stop_bits {
+        StopBits::One => 0u32,
+        StopBits::Two => CR2_STOP_2,
+    };
     let af = pinmux::af_for_usart(inst.pinmux());
     if !gpio::init_alt(tx, af, AltDrive::PushPull, Pull::None)
         || !gpio::init_alt(rx, af, AltDrive::PushPull, Pull::Up)
@@ -169,15 +206,11 @@ pub fn init(inst: Instance, tx: Pin, rx: Pin, baud: u32) -> Result<Uart, UartErr
     inst.peripheral().enable();
     let base = inst.base();
     wr(base + 0x0C, 0); // CR1：先关，避免配置过程中误发
-    wr(base + 0x10, 0); // CR2：1 个停止位、无时钟输出
+    wr(base + 0x10, cr2_frame); // CR2：停止位、无时钟输出
     wr(base + 0x14, 0); // CR3：无流控、无 DMA
     wr(base + 0x08, brr); // BRR
-    wr(base + 0x0C, CR1_UE | CR1_TE | CR1_RE);
-    Ok(Uart {
-        inst,
-        base,
-        brr,
-    })
+    wr(base + 0x0C, CR1_UE | CR1_TE | CR1_RE | cr1_frame);
+    Ok(Uart { inst, base, brr })
 }
 
 /// 一次 RX 轮询/中断服务的结果。
@@ -271,6 +304,10 @@ impl Uart {
     /// 读回 `CR1`。
     pub fn cr1(&self) -> u32 {
         rd(self.base + 0x0C)
+    }
+    /// 读回 `CR2`（M3-3：停止位配置核对用）。
+    pub fn cr2(&self) -> u32 {
+        rd(self.base + 0x10)
     }
     /// 发送一个字节（等 TXE，再写 DR），带回自旋上限。返回 `false` 表示 TXE 超时。
     pub fn write_byte(&self, b: u8) -> bool {

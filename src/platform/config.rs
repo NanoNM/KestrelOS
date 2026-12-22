@@ -8,24 +8,107 @@
 //!
 //! # 当前能力边界（如实）
 //!
-//! - **UART**：仅 8N1；`UartConfig` 目前只有波特率，数据位/校验/停止位在 M3-3 扩展。
+//! - **UART**：帧格式 `word_bits`（8/9）、`parity`（无/偶/奇）、`stop_bits`（1/2）+ `baud`；
+//!   `OVER8` 固定 16 倍过采样（M3-3 扩展，默认仍是 8N1）。9 位数据 + 校验 = 8 数据 + 校验位，
+//!   由平台按 `CR1.M/PCE/PS` 与 `CR2.STOP` 表达；不支持的组合返回 `Config` 错误。
 //! - **SPI**：复用 [`crate::platform::stm32f4::spi::Config`]（分频指数/CPOL/CPHA/位序/位宽/自环），
 //!   这里只做类型别名 [`SpiConfig`]，不重复定义。
 //! - **I2C**：7 位地址，速率 `clock_hz`。
-//! - **Timer**：单次/周期 + 周期 tick 数。
+//! - **Timer**：单次/周期 + 周期 tick 数（PWM/输入捕获未实现，见 M3-3 评估文档）。
 //! - **DMA**：复用 [`crate::platform::stm32f4::dma::Config`]，这里只做类型别名 [`DmaConfig`]。
 
-/// UART 配置（当前仅支持 8N1）。
+/// UART 数据位宽。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WordBits {
+    /// 8 个数据位（`CR1.M = 0`）。
+    #[default]
+    Bits8,
+    /// 9 个数据位（`CR1.M = 1`）；启用校验时 `M = 1` 表示 8 数据 + 校验。
+    Bits9,
+}
+
+impl WordBits {
+    /// 位宽数值。
+    pub const fn bits(self) -> u8 {
+        match self {
+            WordBits::Bits8 => 8,
+            WordBits::Bits9 => 9,
+        }
+    }
+}
+
+/// UART 校验方式（`CR1.PCE`/`CR1.PS`）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Parity {
+    /// 无校验（`PCE = 0`）。
+    #[default]
+    None,
+    /// 偶校验（`PCE = 1`、`PS = 0`）。
+    Even,
+    /// 奇校验（`PCE = 1`、`PS = 1`）。
+    Odd,
+}
+
+impl Parity {
+    /// 是否启用校验。
+    pub const fn enabled(self) -> bool {
+        !matches!(self, Parity::None)
+    }
+}
+
+/// UART 停止位（`CR2.STOP`）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum StopBits {
+    /// 1 个停止位（`STOP = 00`）。
+    #[default]
+    One,
+    /// 2 个停止位（`STOP = 10`）。
+    Two,
+}
+
+/// UART 配置：波特率 + 帧格式（默认 8N1）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct UartConfig {
     /// 波特率（bit/s）。合法范围由平台按总线时钟校验（`compute_brr`）。
     pub baud: u32,
+    /// 数据位宽。
+    pub word_bits: WordBits,
+    /// 校验方式。
+    pub parity: Parity,
+    /// 停止位。
+    pub stop_bits: StopBits,
 }
 
 impl UartConfig {
-    /// 以波特率构造（8N1）。
+    /// 以波特率构造（8N1，与 M3-1 之前的行为一致）。
     pub const fn new(baud: u32) -> Self {
-        Self { baud }
+        Self {
+            baud,
+            word_bits: WordBits::Bits8,
+            parity: Parity::None,
+            stop_bits: StopBits::One,
+        }
+    }
+    /// 覆盖数据位宽。
+    pub const fn with_word_bits(mut self, w: WordBits) -> Self {
+        self.word_bits = w;
+        self
+    }
+    /// 覆盖校验方式。
+    pub const fn with_parity(mut self, p: Parity) -> Self {
+        self.parity = p;
+        self
+    }
+    /// 覆盖停止位。
+    pub const fn with_stop_bits(mut self, s: StopBits) -> Self {
+        self.stop_bits = s;
+        self
+    }
+    /// 是否为 8N1（默认帧格式）。
+    pub const fn is_8n1(self) -> bool {
+        matches!(self.word_bits, WordBits::Bits8)
+            && matches!(self.parity, Parity::None)
+            && matches!(self.stop_bits, StopBits::One)
     }
 }
 

@@ -30,6 +30,7 @@ use crate::platform::stm32f4::{dma, exti, i2c, spi, timer, uart};
 use crate::platform::{Pin, Port, gpio};
 
 use super::HalError;
+use super::block as hal_block;
 use super::dma as hal_dma;
 use super::irq as hal_irq;
 use super::pin::{PeripheralClaim, PeripheralKind, PinClaim};
@@ -581,6 +582,14 @@ impl Spi {
     pub fn cr1(&self) -> u32 {
         self.bus.cr1()
     }
+    /// 读回 `CR2`（诊断）：bit1 `TXDMAEN` / bit0 `RXDMAEN` 是外设侧 DMA 请求位（M3-3 错误路径核对用）。
+    pub fn cr2(&self) -> u32 {
+        self.bus.cr2()
+    }
+    /// 是否已占用 DMA 流对（诊断）。
+    pub fn dma_claimed(&self) -> bool {
+        self.dma_tx.is_some() && self.dma_rx.is_some()
+    }
     /// 读回实际 SCK 频率（诊断）。
     pub fn clock_hz(&self) -> u32 {
         self.bus.clock_hz()
@@ -1000,6 +1009,14 @@ static RX_ERRORS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static TX_ACTIVE: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
 static RX_IRQ_ON: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
 
+/// M3-3：每实例的"RX 有数据"事件（ISR 置位 1，任务在 [`Serial::read_block`] 里阻塞等待）。
+///
+/// 与 `RX_RINGS` 配套：ISR 先把字节推进环、再 `set_from_isr(1)`；等待者醒来后重新检查环，
+/// 因此虚假唤醒/多字节到达都不会出错（事件只当"可能该看了"的通知，不携带数据）。
+static RX_EVENTS: [crate::kernel::event::Event; 3] = [const { crate::kernel::event::Event::new() }; 3];
+/// 事件位：RX 环可能非空。
+const RX_EVENT_BIT: u32 = 1 << 0;
+
 fn usart_inst(idx: usize) -> uart::Instance {
     match idx {
         0 => uart::Instance::Usart1,
@@ -1013,7 +1030,10 @@ fn usart_irq(idx: usize) {
     let inst = usart_inst(idx);
     let ev = uart::irq_rx_event(inst);
     if let Some(b) = ev.byte {
-        let _ = RX_RINGS[idx].push(b);
+        if RX_RINGS[idx].push(b) {
+            // M3-3：通知阻塞等待的读者"环里可能有数据"（事件位不携带数据，醒来后自己再取）。
+            RX_EVENTS[idx].set_from_isr(RX_EVENT_BIT);
+        }
     }
     if ev.errors != 0 {
         RX_ERRORS[idx].fetch_or(ev.errors, Ordering::Relaxed);
@@ -1093,7 +1113,7 @@ impl Serial {
             claims,
             instance,
             inst,
-            spin_limit: 2_000_000,
+            spin_limit: hal_block::SPIN_LIMIT_DEFAULT,
             reclaim,
             irq: None,
             dma_tx: None,
@@ -1103,16 +1123,38 @@ impl Serial {
         })
     }
 
-    /// M3-1：统一配置入口（`UartConfig`，当前仅 8N1）。
+    /// M3-1：统一配置入口（`UartConfig`，M3-3 起支持 8/9 数据位 × 无/偶/奇校验 × 1/2 停止位）。
     ///
-    /// 等价于 `init(inst, tx, rx, cfg.baud)`；保留 `init` 是为兼容既有调用方。
+    /// `UartConfig::new(baud)` 等价于 `init(inst, tx, rx, baud)`；保留 `init` 是为兼容既有调用方。
     pub fn init_with(
         inst: uart::Instance,
         tx: Pin,
         rx: Pin,
         cfg: crate::platform::config::UartConfig,
     ) -> Result<Self, HalError> {
-        Self::init(inst, tx, rx, cfg.baud)
+        let idx = uart_instance_index(inst);
+        let instance = PeripheralClaim::claim(PeripheralKind::Usart, idx)?;
+        let claims = [claim_pin(tx)?, claim_pin(rx)?];
+        let uart = uart::init_cfg(inst, tx, rx, cfg).map_err(|_| HalError::Config)?;
+        let reclaim = track(pack([idx, pin_code(tx), pin_code(rx), 0]), release_serial);
+        Ok(Self {
+            uart,
+            claims,
+            instance,
+            inst,
+            spin_limit: hal_block::SPIN_LIMIT_DEFAULT,
+            reclaim,
+            irq: None,
+            dma_tx: None,
+            dma_rx: None,
+            dma_reclaim: None,
+            last_dma: [0; 6],
+        })
+    }
+
+    /// M3-3：读回帧格式寄存器 `(CR1, CR2)`（校验/数据位/停止位核对用）。
+    pub fn frame(&self) -> (u32, u32) {
+        (self.uart.cr1(), self.uart.cr2())
     }
 
     /// 诊断：最近一次 DMA 操作的 `[tx_flags, rx_flags, tx_ndtr, rx_ndtr, src_addr, dst_addr]`。
@@ -1251,7 +1293,9 @@ impl Serial {
         TX_RINGS[idx].len() + usize::from(TX_ACTIVE[idx].load(Ordering::Acquire))
     }
 
-    /// 等发送环清空、最后一个字节移位完成（USART TC）。有界自旋；超时 `Err(Timeout)`。
+    /// 等发送环清空、最后一个字节移位完成（USART TC）。**有界自旋**（不让出 CPU）；超时 `Err(Timeout)`。
+    ///
+    /// M3-3：这是自旋，不是阻塞等待；任务上下文要阻塞请用 [`Serial::tx_flush_block`]。
     pub fn tx_flush(&mut self) -> Result<(), HalError> {
         let idx = self.idx();
         let mut n = 0u32;
@@ -1261,6 +1305,84 @@ impl Serial {
                 return Err(HalError::Timeout);
             }
             core::hint::spin_loop();
+        }
+        if self.uart.flush() {
+            Ok(())
+        } else {
+            Err(HalError::Timeout)
+        }
+    }
+
+    /// M3-3：**任务级阻塞读**（中断环模式）：环里没数据时任务进入内核阻塞，由 USART ISR
+    /// 置位 [`RX_EVENTS`] 唤醒（事件驱动，不是自旋）；超时按系统节拍计。
+    ///
+    /// 与 [`serial::Read::read`] 的区别：`read` 是**有界自旋**（不让出 CPU），本函数让出 CPU。
+    /// 需要先 `enable_rx_interrupt()`（没有中断源就没有唤醒途径 → `Err(HalError::Config)`）。
+    /// 返回已取到的字节数（≥1）；无数据且超时返回 `Err(HalError::Timeout)`。
+    pub fn read_block(
+        &mut self,
+        buf: &mut [u8],
+        timeout: crate::kernel::ipc::Timeout,
+    ) -> Result<usize, HalError> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let idx = self.idx();
+        if !RX_IRQ_ON[idx].load(Ordering::Acquire) {
+            return Err(HalError::Config);
+        }
+        let deadline = crate::kernel::wait::deadline_of(timeout);
+        loop {
+            let mut n = 0usize;
+            while n < buf.len() {
+                match RX_RINGS[idx].pop() {
+                    Some(b) => {
+                        buf[n] = b;
+                        n += 1;
+                    }
+                    None => break,
+                }
+            }
+            if n > 0 {
+                return Ok(n);
+            }
+            // 环空：等 ISR 通知（真正阻塞，不再自旋）。
+            let wait_timeout = match deadline {
+                None => crate::kernel::ipc::Timeout::Forever,
+                Some(_) => match crate::kernel::wait::remaining_ticks(deadline) {
+                    Some(rem) if rem > 0 => crate::kernel::ipc::Timeout::Ticks(rem),
+                    _ => return Err(HalError::Timeout),
+                },
+            };
+            match RX_EVENTS[idx].wait(RX_EVENT_BIT, false, true, wait_timeout) {
+                Ok(_) => continue,
+                Err(_) => {
+                    // 超时：再取一次（ISR 可能刚把字节推进环）。
+                    if let Some(b) = RX_RINGS[idx].pop() {
+                        buf[0] = b;
+                        return Ok(1);
+                    }
+                    return Err(HalError::Timeout);
+                }
+            }
+        }
+    }
+
+    /// M3-3：阻塞版等待发送完成（任务阻塞、按节拍轮询谓词）。
+    ///
+    /// 说明（如实）：USART 发送完成目前**没有**中断事件源（TC 未接中断），所以这里是
+    /// `hal::block::WaitMode::Block` 的"节拍轮询式阻塞等待"，不是事件驱动唤醒；
+    /// 旧的自旋版 [`Serial::tx_flush`] 保留为有界自旋（ISR 安全）。
+    pub fn tx_flush_block(
+        &mut self,
+        timeout: crate::kernel::ipc::Timeout,
+    ) -> Result<(), HalError> {
+        {
+            let idx = self.idx();
+            hal_block::wait_until(
+                || !TX_ACTIVE[idx].load(Ordering::Acquire) && TX_RINGS[idx].is_empty(),
+                hal_block::WaitMode::block(timeout),
+            )?;
         }
         if self.uart.flush() {
             Ok(())
@@ -1738,6 +1860,19 @@ impl DmaMem2Mem {
     /// 本方法用于外设传输被 `close()`/回收时确保流停下。
     pub fn abort(&self) {
         self.stream.abort(1_000_000);
+    }
+    /// M3-3：中止并**报告是否真的停下**（`EN` 在上限内清零 + 标志已清 → `Ok`）。
+    ///
+    /// 回收/错误路径需要知道流是否真的停了（旧 `abort()` 静默失败）；
+    /// 返回 `Err(HalError::Timeout)` 表示硬件没在自旋上限内停下，调用方应视为异常状态。
+    pub fn abort_checked(&self) -> Result<(), HalError> {
+        self.stream
+            .abort_checked(1_000_000)
+            .map_err(|_| HalError::Timeout)
+    }
+    /// M3-3：读回本流的 NDTR 与 CR（诊断，用于确认"传输结束后已禁用且计数归零"）。
+    pub fn diagnostics(&self) -> (u32, u32) {
+        (self.stream.cr(), self.stream.ndtr())
     }
     /// 显式关闭：中止流、清占用位与回收记录。`Drop` 只释放登记（保守语义）。
     pub fn close(self) -> Result<(), HalError> {
