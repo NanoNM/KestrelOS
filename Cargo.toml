@@ -24,6 +24,9 @@ required-features = ["arch-riscv32"]
 
 [features]
 # 默认：Cortex-M4 / QEMU mps2-an386。没有 feature 即中文。
+# 默认目标是 QEMU ARM（仿真）：默认带 mock 板 `board-qemu-mock`（仅此仿真目标）。
+# 硬件构建必须 `--no-default-features` 显式选平台与真实 Board（如 `board-kestrel-f405`）；
+# `src/lib.rs` 的 compile_error! 会拒绝"硬件平台 + mock 板"、"同时选两个 Board"、"app 无 Board"。
 default = ["arch-armv7m", "platform-qemu-mps2-an386", "hal", "board-qemu-mock"]
 
 # ---- 架构端口（单选）----
@@ -56,8 +59,10 @@ uart-loopback-wired = []
 # `src/kernel/`、`src/arch/` 不依赖它（./run.sh --check 检查）。
 hal = ["dep:embedded-hal"]
 
-# ---- Board（选板；默认 QEMU mock 板；实机构建换成 board-kestrel-f405）----
+# ---- Board（选板；一次构建恰好一个；M1.1 起互斥/合法性由 src/lib.rs compile_error! 强制）----
 # 板级只描述硬件资源（引脚/外设实例/能力声明），不写寄存器；一个 board 可服务多个 platform。
+#   board-kestrel-f405：真实 F405 板（需 platform-stm32f405 或 platform-stm32f407；默认 feature 不含它）
+#   board-qemu-mock   ：仅仿真的 Mock 板（只在 QEMU 平台合法；默认 feature 含它，因默认目标就是 QEMU ARM）
 board-kestrel-f405 = ["hal", "arch-armv7m"]
 board-qemu-mock = ["hal"]
 

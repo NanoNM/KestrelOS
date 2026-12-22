@@ -91,6 +91,11 @@ done
 MODE_BUILD_ONLY="${MODE_BUILD_ONLY:-0}"
 
 # ---- 芯片 → probe-rs 芯片名 / Cargo feature ----
+# M1.1：H743 目前没有经过验证的 Board（boards/kestrel_h743 未创建）→ 明确拒绝 --app，而不是让 cargo 报缺模块。
+if [[ "$CHIP" == "h743" && "$MODE" == "app" ]]; then
+    echo "!! STM32H743 暂无已验证的 Board（board-kestrel-h743 未创建）；不支持 --app。--selftest / --neg / --realtime 仍可用。" >&2
+    exit 2
+fi
 if [[ "$CHIP" == "f405" ]]; then
     PROBE_CHIP="STM32F405RG"
     PLATFORM_FEATURE="platform-stm32f405"

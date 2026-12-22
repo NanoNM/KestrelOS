@@ -2313,14 +2313,23 @@ fn check_hal_mock(tally: &mut Tally) {
     let ipc_ok = dma_ok && irq_ok;
 
     // 7) Board 资源 + Driver 分层（只依赖 trait）。
-    let board = crate::board::Board::take();
-    let board_ok = !board.name.is_empty()
-        && board.leds.led1.active_low
-        && board.config.led_count >= 2
-        && board.config.has_button
-        && board.led_output(board.leds.led1).is_some()
-        && board.button_input(board.button).is_some();
-    // Driver：用 mock SpiBus + MockPin 片选组成 SpiDevice，读 JEDEC ID。
+    //    Board 段只在选了 `board-*` feature 时编译（如 H743 自测无 Board → 标 n/a，不虚构）。
+    #[cfg(any(feature = "board-kestrel-f405", feature = "board-qemu-mock"))]
+    let (board_ok, board_name): (bool, &str) = {
+        let board = crate::board::Board::take();
+        (
+            !board.name.is_empty()
+                && board.leds.led1.active_low
+                && board.config.led_count >= 2
+                && board.config.has_button
+                && board.led_output(board.leds.led1).is_some()
+                && board.button_input(board.button).is_some(),
+            board.name,
+        )
+    };
+    #[cfg(not(any(feature = "board-kestrel-f405", feature = "board-qemu-mock")))]
+    let (board_ok, board_name): (bool, &str) = (true, "n/a (no board-* feature)");
+    // Driver：用 mock SpiBus + MockPin 片选组成 SpiDevice，读 JEDEC ID（**mock 回环总线，不是真实器件**）。
     let mut dev_shop = crate::hal::CsSpiDevice::new(
         MockSpiBus::new(),
         crate::hal::mock::MockPin::output(true),
@@ -2333,9 +2342,9 @@ fn check_hal_mock(tally: &mut Tally) {
 
     let ok = spi_ok && i2c_all && uart_ok && gpio_ok && delay_ok && ipc_ok && board_ok && drv_ok;
     crate::kprintln!(
-        "  [diag] board_driver board={}({}) drv={}(js={:?}) ok={}",
+        "  [diag] board_driver board={}({}) drv={}(js={:?}; mock bus, NOT a real device) ok={}",
         board_ok,
-        board.name,
+        board_name,
         drv_ok,
         jid,
         ok

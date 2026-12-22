@@ -43,11 +43,44 @@ pub mod arch;
 #[cfg(feature = "hal")]
 pub mod hal;
 
+// ---------------------------------------------------------------------------
+// Board feature 约束（M1.1）：一次构建只能选一个 Board；mock 板不能用于硬件；
+// app 构建必须显式选 Board（错误信息直接指出该选哪个 feature）。
+// ---------------------------------------------------------------------------
+#[cfg(all(feature = "board-kestrel-f405", feature = "board-qemu-mock"))]
+compile_error!(
+    "Board feature 互斥：一个构建目标只能选择一个 Board —— `board-kestrel-f405` 与 `board-qemu-mock` 不能同时启用"
+);
+
+#[cfg(all(
+    feature = "board-qemu-mock",
+    any(
+        feature = "platform-stm32f405",
+        feature = "platform-stm32f407",
+        feature = "platform-stm32h743"
+    )
+))]
+compile_error!(
+    "`board-qemu-mock` 是仅仿真的 Mock Board，不能用于硬件平台构建（STM32F405/F407/H743）；实机请选对应的真实 Board（如 `board-kestrel-f405`），并确保用 `--no-default-features` 去掉默认的 mock 板"
+);
+
+#[cfg(all(
+    feature = "app",
+    not(any(feature = "board-kestrel-f405", feature = "board-qemu-mock"))
+))]
+compile_error!(
+    "应用固件（`app` feature）必须显式选择一个 Board：实机 F405/F407 用 `board-kestrel-f405`（`scripts/hw.sh --chip f405/f407 --app` 自动加）；QEMU（ARM/RISC-V）用 `board-qemu-mock`（`run.sh --app` 自动加）；当前没有其它已验证的 Board（H743 尚无 Board，不支持 `--app`）"
+);
+
 /// 板级硬件描述层（`boards/`，由 `board-*` feature 单选）。Board 只描述引脚/外设资源，
 /// 不做寄存器操作；Application 通过它拿到 HAL 句柄。见 `docs/architecture/board-design.md`。
+/// 选择规则（M1.1 起由上面的 `compile_error!` 强制）：一次构建恰好一个 Board；
+/// `board-qemu-mock` 仅限 QEMU 平台；`app` 构建必须显式带一个 Board。
 #[cfg(feature = "board-kestrel-f405")]
 #[path = "../boards/kestrel_f405/mod.rs"]
 pub mod board;
+// 两个 board feature 同时打开时上面的 compile_error! 已经报错；这里加 `not(...)` 只为避免
+// 同时再冒出一个"重复定义 board 模块"的次生错误，让报错信息保持单一、明确。
 #[cfg(all(feature = "board-qemu-mock", not(feature = "board-kestrel-f405")))]
 #[path = "../boards/qemu_mock/mod.rs"]
 pub mod board;
