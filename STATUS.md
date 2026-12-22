@@ -17,9 +17,9 @@
 8. **AI 开发任务工作流（用户 2026-12-22 约定，每个任务照此执行）**：① 先读 `STATUS.md` → ② 确认当前 HEAD（`git rev-parse HEAD` / `git status` / `git ls-remote origin main`）→ ③ 阅读相关实现与测试 → ④ **只修改一个明确的功能范围**（不顺手扩项）→ ⑤ 跑对应平台的构建与测试（每项一次；QEMU 仅在共享代码改动时复跑）→ ⑥ 有实机条件时提供实机证据（日志入 `docs/evidence/`，probe 不在时写 `NOT VERIFIED`）→ ⑦ 更新 `STATUS.md`、路线图与交接文档（`docs/development-roadmap.md`、`docs/context-checkpoint.md`、`KestrelOS_handover.md`、`CHANGELOG.md`，必要时 `docs/hardware-validation.md`）→ ⑧ 检查工作区与远端提交（`./scripts/status.sh --check`、`git status` 干净、已 push、`git ls-remote` 与本地一致）。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-23 05:03 (Asia/Shanghai)
+- 状态生成时间：2026-12-23 05:46 (Asia/Shanghai)
 - 分支：`refactor/architecture-m1`
-- Commit（区块生成时的 HEAD 快照）：`a0b701c`（`a0b701c20d2365e9291f64257a73f75096eeed2e`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`b460d1e`（`b460d1eac2cf7bec597ec68d690735f323c1b719`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
@@ -28,13 +28,13 @@
     - f407 / release / neg:usage-fault：FAIL-FAST ok (usage-fault)（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-neg-usage-fault-2026-12-20.log`）
     - f407 / release / app：ran（commit d6e98bb，2026-12-22，日志 `docs/evidence/f407-app-m2-h743fix-2026-12-22.log`）
     - h743 / release / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-release-selftest-40-2026-12-20.log`）
-    - qemu-arm / debug / selftest：44/44（commit 22e9a77，2026-12-23，日志 `-`）
+    - qemu-arm / debug / selftest：45/45（commit b460d1e，2026-12-23，日志 `-`）
     - h743 / debug / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-debug-selftest-40-2026-12-20.log`）
     - h743 / release / neg：FAIL-FAST ok (usage-fault)（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-neg-usage-fault-2026-12-20.log`）
     - h743 / release / realtime：completed（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-realtime-2026-12-20.log`）
-    - f405 / release / selftest：60/60（commit 22e9a77，2026-12-23，日志 `docs/evidence/f405-release-selftest-60-m3-2-2026-12-23.log`）
+    - f405 / release / selftest：64/64（commit b460d1e，2026-12-23，日志 `docs/evidence/f405-release-selftest-64-m3-3-2026-12-23.log`）
     - f405 / release / realtime：completed（commit d5ef104，2026-12-20，日志 `docs/evidence/f405-realtime-168mhz-after-tickless-fix-2026-12-20.log`）
-    - qemu-riscv / debug / selftest：35/35（commit 22e9a77，2026-12-23，日志 `-`）
+    - qemu-riscv / debug / selftest：35/35（commit b460d1e，2026-12-23，日志 `-`）
     - f405 / release / app：ran（commit 8f1ec40，2026-12-22，日志 `docs/evidence/f405-app-board-my-led-m1_2-2026-12-22.log`）
 <!-- STATUS:AUTOGEN:END -->
 
@@ -63,6 +63,7 @@
 
 | 构建 | 结果 | commit | 日期 | 命令 / 证据 |
 | --- | --- | --- | --- | --- |
+| debug（默认，含 `hal`/`board-qemu-mock`） | ✅ **45/45**（**M3-3 @ `b460d1e`**：新增 `hal.wait_semantics`；三项纯度检查 OK） | b460d1e | 2026-12-23 05:45 | `./run.sh --check --selftest` |
 | debug（默认，含 `hal`/`board-qemu-mock`） | ✅ **44/44**（**M3-2 @ `22e9a77`**：新增 `api.event_group`/`api.mailbox`/`kernel.percpu_single_core` 三条断言；三项纯度检查 OK） | 22e9a77 | 2026-12-23 04:30 | `./run.sh --check --selftest`（`docs/evidence/results.jsonl` 已记录 qemu-arm/debug/selftest = 44/44） |
 | debug（默认，含 `hal`/`board-qemu-mock`，历史基线，已被上一行取代） | ✅ **41/41**（**M2 收尾 @ `d6e98bb` 复跑**；断言计数与 M1.2 相同，本轮未新增 mock 断言）。M1.2 说明：：`hal.mock_traits` 新增 `ownership` 段——`pin_claim/periph_claim/stream_claim/irq_claim`（重复占用拒绝 + Drop 后可重占）、`shared_spi`（一条总线两设备各自 CS 历史 `[low,high]`、`with_bus` 内持锁/之后释放、错误路径 CS 释放且另一设备仍可事务、stats 3/3/3）、`shared_i2c`（固定地址、地址不匹配 `Err(Config)`、持锁/释放）全 true；`board_driver` 段：`Board::claim()` 成功 + 二次 claim 被拒 + LED1/BUTTON 句柄；Driver `drv=true(… mock bus, NOT a real device)`（**mock 回环，不是真实器件**）；三项纯度检查 OK（kernel / HAL 扫描含新增文件 / Board·Driver·App 且 applications 不得自行取 Board） | 8f1ec40（+ M1.2 源码提交） | 2026-12-22 13:34 | `./run.sh --check --selftest`（首次复跑出现 KI-035 归档类 `sched.delay_accuracy` 40/41、`hal.mock_traits` 通过；按约定复跑一次得全部通过。`ff06335` 旧记录已标 superseded） |
 | release | ✅ **40/40**（HAL 接入前的基线，历史；加 `hal` 后未重跑 release） | 3ceb818 | 2026-12-20 | `./run.sh --release --selftest` |
@@ -74,6 +75,7 @@
 
 | 构建 | 结果 | commit | 日期 | 命令 |
 | --- | --- | --- | --- | --- |
+| debug | ✅ **35/35**（**M3-3 @ `b460d1e`**：RISC-V 自测不启用 `hal`，计数不变） | b460d1e | 2026-12-23 05:46 | `./run.sh --arch riscv --selftest` |
 | debug | ✅ **35/35**（**M3-2 @ `22e9a77`**：新增 `api.event_group`/`api.mailbox`/`kernel.percpu_single_core`，与 ARM 同源） | 22e9a77 | 2026-12-23 04:31 | `./run.sh --arch riscv --selftest` |
 | debug（历史基线，已被上一行取代） | ✅ **32/32**（**M2 收尾 @ `d6e98bb` 复跑**：RISC-V 自测用 `--no-default-features`、不启用 `hal`/Board，保持 32 条不变；M2 只作共享内核回归（`arch/armv7m/irq.rs` 等不编译）；`--app` 显式走 `hal,board-qemu-mock` 为 mock 引脚） | `d6e98bb` | 2026-12-22 18:4x | `./run.sh --arch riscv --selftest`（`8f1ec40`/`ff06335` 旧记录已标 superseded） |
 | release | ✅ **32/32** | 3ceb818 | 2026-12-20 | `./run.sh --arch riscv --release --selftest` |
@@ -102,6 +104,7 @@
 
 | 项 | 结果 | commit | 日期 | 证据 |
 | --- | --- | --- | --- | --- |
+| **M3-3 HAL 成熟化 · F405 release 实机自测**（`b460d1e`；含 `hal.wait_semantics`/`m3.uart_frames`/`m3.uart_block_read`/`m3.dma_lifecycle_errors` 四条新断言） | ✅ **64/64** 通过（`自测结果 : 64/64 通过`、`自测结论：全部通过`）：`[diag] m3_hal_block spin_to=true spin_ok=true fast_ok=true fast_dt=0 later_ok=true later_dt=3 to_ok=true to_dt=3 modes=true ok=true`；`[diag] m3_uart_frames 9e2_cr1=0x340c 9e2_cr2=0x2000 8o1_cr1=0x260c 8o1_cr2=0x0000 8n1_cr1=0x200c 8n1_cr2=0x0000 brr=729(expect 729) a=true b=true c=true ok=true`；`[diag] m3_uart_block no_irq=true rx_en=true timeout_ok=true empty_dt=3 drained=0 wrote=true gotn=4 got=[193, 194, 195, 196] data_ok=true err=None txf=true extra=0 errs=0 overruns=72 ok=true`；`[diag] m3_dma_errors uart_dma(unsupported=true no_claim=true busy_rx_irq=true clean=true) mem2mem(claim=true dup=true abort=true idle_clean=true mismatch=true copy=true data_eq=true done_clean=true freed=true) dma1_rej=true ok=true`；`m2_dma_dataplane` 诊断变为 `write=Ok(()) read=Ok(1) exchange=Err(Bus)`（DMA 标志组偏移修复后；仍只做诊断）。日志头 `尝试 1/3`（第 1 次 attach 即成功）。调试中的 9 次中间失败日志保留在 `docs/evidence/m3-3-dev/`（非正式证据） | `b460d1e` | 2026-12-23 05:43 | `docs/evidence/f405-release-selftest-64-m3-3-2026-12-23.log` |
 | **M3-2 Kernel 成熟化 · F405 release 实机自测**（源码 `77480ea` + selftest 布局修复 `22e9a77`；取证件 `scripts/hw.sh` 的 KI-037 重连改动 `a0b701c`） | ✅ **60/60** 通过（`自测结果 : 60/60 通过`、`自测结论：全部通过`）：新增 `api.event_group`（`[diag] m3_event open=true try_all=true try_any=true try_miss=true wait_any=true wait_miss=true wait_clear=true bit_api=true ok=true`）、`api.mailbox`（`[diag] m3_mailbox empty=true post1=true full=true take1=true take_empty=true post2=true post_full=true take2=true counters=true ok=true`）、`kernel.percpu_single_core`（`[diag] m3_percpu capacity=1 cpu_id=0 ok=true`）三条断言实机 `[通过]`；`m7.iwdg_reset_and_cause` 第二次启动 `boot=after_reset cause=IndependentWatchdog … ok=true`。日志头 `===== probe-rs attach 尝试 1/3（selftest）=====`（**第 1 次 attach 即拿到结论**，未触发重连）。**同轮先有两次 KI-037 瞬态失败（下两行，原始日志保留）**，均由同一阶段 IWDG 复位瞬间 attach 丢会话引起；在用户 2026-12-23 授权下先给 `scripts/hw.sh` 加了仅针对该签名的重连（`a0b701c`），随后本次运行一次通过 | `22e9a77` | 2026-12-23 05:03 | `docs/evidence/f405-release-selftest-60-m3-2-2026-12-23.log` |
 | ↳ 瞬态基础设施失败 run 1/2（保留记录，KI-037 第四次复现；已被 60/60 重跑取代） | ❌ `FAIL(transient infrastructure failure; superseded)`：阶段同前，无固件失败行；此前 55 项断言（含 M3-2 三条）均 `[通过]` | `22e9a77` | 2026-12-23 04:25 | `docs/evidence/f405-release-selftest-60-m3-2-2026-12-23-run1-transient-attach-exception.log` |
 | ↳ 瞬态基础设施失败 run 2/2（唯一一次重试仍失败，按策略停止，KI-037 第五次复现；已被 60/60 取代） | ❌ `FAIL(transient infrastructure failure; superseded)`：同固件、同阶段、同签名；按 KI-037 策略当时未再重试 | `22e9a77` | 2026-12-23 04:33 | `docs/evidence/f405-release-selftest-60-m3-2-2026-12-23-run2-transient-attach-exception.log` |
