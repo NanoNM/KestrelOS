@@ -41,12 +41,12 @@ Board/Driver/Application（也不依赖 HAL，见 §5 机械检查）。
 | **Arch** | `src/arch/{armv7m,riscv32}/` | CPU 端口：启动后进入、上下文保存/恢复、临界区、MPU/PMP、NVIC/异常、定时器寄存器 | 板级引脚、外设驱动、应用逻辑 |
 | **Runtime** | `src/runtime.rs`、`src/tasks.rs`、`src/console.rs`、`src/text/` | 启动编排（`boot()`）、任务编写门面、控制台分发、文案 | 外设协议、板级事实 |
 | **Platform** | `src/platform/`（`stm32f4.rs` + `stm32f4/{clock,uart,spi,i2c,dma,iwdg}.rs`、`stm32h743.rs`、`qemu_*.rs`、`gpio.rs`） | 寄存器访问、GPIO 配置、外设初始化、时钟树、PinMux/AF、DMA 控制器、NVIC/中断、板级给内核的"平台事实"（频率/控制台后端） | 认识"LED/按键"这类板级概念；不依赖 HAL/Board/Driver |
-| **HAL 接口** | `src/hal/{mod,serial,dma,irq,spi}.rs` | 统一硬件访问接口：优先 `embedded-hal` 1.0（GPIO/SPI/I2C/Delay），1.0 未覆盖的 serial/DMA/IRQ 用自研 trait；统一错误 `HalError`；平台无关组合层（`CsSpiDevice`、`spi_transfer_and_flush`） | 任何寄存器/芯片名/架构符号；不实现器件协议 |
-| **HAL Adapter** | `src/hal/stm32f4.rs`（芯片相关，仅 F405/F407 编译） | 把 Platform 驱动实现成 HAL trait（`GpioPin/Spi/SpiDeviceCs/I2c/Serial/DwtDelay/DmaMem2Mem/Nvic`） | 板级引脚选择（由 Board 传入）、器件协议 |
+| **HAL 接口** | `src/hal/{mod,serial,dma,irq,spi,i2c,lock,pin}.rs` | 统一硬件访问接口：优先 `embedded-hal` 1.0（GPIO/SPI/I2C/Delay），1.0 未覆盖的 serial/DMA/IRQ 用自研 trait；统一错误 `HalError`；平台无关组合层（`CsSpiDevice`/`SharedSpiBus`/`SharedI2c`、`spi_transfer_and_flush`）；M1.2 资源占用登记（`pin`/`dma`/`irq`）与总线锁（`lock`，包装内核 `Mutex`） | 任何寄存器/芯片名/架构符号；不实现器件协议；不得依赖 Board |
+| **HAL Adapter** | `src/hal/stm32f4.rs`（芯片相关，仅 F405/F407 编译） | 把 Platform 驱动实现成 HAL trait：M1.2 起 `GpioOutput`/`GpioInput`（输入输出 trait 分离）、`Spi`/`SpiDeviceCs`、`I2c`、`Serial`、`DwtDelay`、`DmaMem2Mem`、`IrqLine`；全部 `!Copy`，构造时占用引脚/外设实例/DMA stream/IRQ 线 | 板级引脚选择（由 Board 传入）、器件协议 |
 | **HAL Mock** | `src/hal/mock.rs`（平台无关） | 仿真/主机上的替代实现（`MockPin/MockSpiBus/MockI2c/MockUart/MockDelay/MockDma/MockIrq`） | 不得冒充硬件；实机断言不得走 Mock |
-| **Board** | `boards/kestrel_f405/`（真实板）、`boards/qemu_mock/`（仅仿真） | 引脚映射、LED/按键、UART/SPI/I2C 实例选择、板载连接关系、板级时钟/节拍/能力声明、**把板级资源变成 HAL 句柄**（`led_output`/`button_input`） | 寄存器操作、外设驱动实现、器件协议；不虚构未验证资源 |
+| **Board** | `boards/kestrel_f405/`（真实板）、`boards/qemu_mock/`（仅仿真） | 引脚映射、LED/按键、UART/SPI/I2C 实例选择、板载连接关系、板级时钟/节拍/能力声明；M1.2 起 `Board::claim()`（全局唯一）+ `Board: !Copy` + `split() -> BoardResources`（move-only 资源包装；消费式 `into_output/into_input/into_bus/into_device/into_serial/into_i2c` 才初始化硬件） | 寄存器操作、外设驱动实现、器件协议；不虚构未验证资源；不对外暴露可复制的原始引脚/外设描述 |
 | **Driver** | `drivers/official/`（当前 `jedec_id.rs`）、`drivers/user/`（🕓 预留，尚未创建） | 器件协议与功能：只依赖 `hal::` trait；可被多个 Board 复用 | `platform::*`、寄存器地址、芯片名、具体引脚/实例 |
-| **Application** | `applications/mod.rs` + `applications/examples/`（`my_led.rs` 为默认应用） | 任务/业务逻辑：通过 Board 拿 HAL 资源、通过 `tasks::*` 创建任务 | 寄存器、`platform::stm32*`、裸 `Pin::new`、外设寄存器细节 |
+| **Application** | `applications/mod.rs` + `applications/examples/`（`my_led.rs` 为默认应用） | 任务/业务逻辑：从 Runtime 注入的唯一 `Board` 经 `split()` 拆资源、把各任务所需句柄放入各自 `DeviceSlot<T>`、通过 `tasks::*` 创建任务 | 寄存器、`platform::stm32*`、裸 `Pin::new`、外设寄存器细节、`Board::claim/take`、直连 `hal::stm32f4`/`hal::mock`、板级原始引脚 |
 
 ## 3. Schema 原则（设计原则）
 
@@ -68,14 +68,15 @@ Board/Driver/Application（也不依赖 HAL，见 §5 机械检查）。
 | Board 层（QEMU mock 板） | ✅（仅仿真） | `boards/qemu_mock/`；QEMU ARM / RISC-V `--app` 构建运行，板名明确标 `simulation only` |
 | Application 迁移（`user/` → `applications/`） | ✅ | `applications/mod.rs`、`applications/examples/my_led.rs`；任务名/栈/优先级/行为不变；F405 实机烧录运行 |
 | Drivers 层最小切片 | ✅（仅 mock 验证） | `drivers/official/jedec_id.rs`；`hal.mock_traits` 的 `board_driver` diag 中 `drv=true`（mock 总线）；**无真实 SPI Flash → 实机数据 `NOT VERIFIED`** |
-| 统一初始化阶段 | 🟨 部分 | `runtime::boot()`：运行时静态 → `platform::current::init()`（芯片）→ `Board::take()`（板级资源，仅 app 模式）→ `application::main(board)` → 各任务的 Driver/设备初始化。**尚无 `kestrel::init() -> Result<Board, Error>` 完整 API**（见 [application-development.md](application-development.md) §4） |
+| 统一初始化阶段 | 🟨 部分 | `runtime::boot()`：运行时静态 → `platform::current::init()`（芯片）→ M1.2：`Board::claim()`（全局唯一、`!Copy`，失败即停机）→ `application::main(board)` → `board.split()` → 应用消费资源得唯一句柄 → `DeviceSlot` → 任务只拿自己的句柄。**尚无 `kestrel::init() -> Result<Board, Error>` 完整 API**（见 [application-development.md](application-development.md) §4） |
 | 独立应用 Cargo 工程 | 🕓 未完成（已记录阻塞原因） | 单 crate 保留；验证路径见 [application-development.md](application-development.md) §5 与 [current-architecture.md](current-architecture.md) §9 |
 | Cargo Workspace（`crates/`） | 🕓 计划 W1–W4 | 同上 §9（风险分析）；M1 采用"单 crate 内模块边界 + 顶层目录可迁移布局" |
 | 物理移动 `src/platform/stm32f4/*` → `platforms/stm32f4/`、`src/hal/stm32f4.rs` → HAL Adapter 独立目录 | 🕓 计划 W2 | M1 保持路径与 cfg 兼容（不改所有 `crate::platform::stm32f4` 引用） |
 | `drivers/user/`、`applications/tests/`、`platforms/stm32h7/` 等目录 | 🕓 未创建 | 不创建空目录（用户任务书："不要求一次性创建所有空目录"） |
 | Kernel 调度/任务切换设计 | ✅ 未改 | 本 M1 未触碰 `src/kernel/`、`src/arch/` 设计 |
 | **M1.1 收尾（2026-12-22）**：Board feature 互斥/合法性强制 | ✅ | `src/lib.rs` 三组 `compile_error!`（两 Board 同选 / mock 板+硬件平台 / app 无 Board）；`scripts/hw.sh` 对 `--chip h743 --app` 提前拒绝；正反向编译矩阵 `docs/evidence/m1-1-board-feature-matrix-2026-12-22.log`；见 §7 |
-| M1.1：资源所有权审查（只记录，不实现框架） | ✅ 审查记录 | [resource-ownership.md](resource-ownership.md)：外设实例/GPIO 重复获取/DMA 通道/IRQ 均**未解决**（无独占令牌），跨核边界仅审查意见 |
+| M1.1：资源所有权审查（只记录，不实现框架） | ✅ 审查记录（历史快照；M1.2 已按其结论实施） | [resource-ownership.md](resource-ownership.md)：M1.1 时点现状；当前规则见 §8 与 [m1-2-ownership-design.md](m1-2-ownership-design.md) |
+| **M1.2 资源所有权加固**（2026-12-22，已实施） | ✅（未实现项见设计 §14） | Phase A 审计 [m1-2-resource-audit.md](m1-2-resource-audit.md)；Phase B 设计+评审+实施对照 [m1-2-ownership-design.md](m1-2-ownership-design.md)；规则表见 §8；证据见 `STATUS.md` §3–§5.1/§12 |
 | M1.1：多核架构约束（只加约束，不实现 SMP） | ✅ 规范 + 审计 | [multicore-constraints.md](multicore-constraints.md)：C1–C7；Scheduler/Task/Sync/IPC/Interrupt/Timer/Memory/Runtime 现状差距如实列出 |
 
 ## 5. 机械检查（`./run.sh --check`）
@@ -106,4 +107,19 @@ Board/Driver/Application（也不依赖 HAL，见 §5 机械检查）。
 
 **注意**：默认 `cargo build`（不带 `--no-default-features`）的目标是 **QEMU ARM + mock 板**，这是默认 feature 组合的显式选择，不是硬件构建；任何硬件构建都必须 `--no-default-features` 并显式选平台与真实 Board（`scripts/hw.sh` 已如此）。`board-kestrel-f405` 不是默认 feature。
 
-**M1.1 未实现**：资源所有权/独占令牌框架（见 [resource-ownership.md](resource-ownership.md)）、SMP（见 [multicore-constraints.md](multicore-constraints.md)）、`kestrel::init()`、Workspace 拆分。
+**M1.1 未实现**：资源所有权/独占令牌框架（M1.2 已实施一部分，规则见 §8）、SMP（见 [multicore-constraints.md](multicore-constraints.md)）、`kestrel::init()`、Workspace 拆分。
+
+## 8. 资源所有权规则（M1.2 起强制，已实施）
+
+| 资源 | 规则 | 机制 | 未实现/边界（不得虚报） |
+| --- | --- | --- | --- |
+| Board | 全局只成功 `claim()` 一次；`Board: !Copy`，字段私有；只经 `split()` 得到 move-only 资源包装并消费一次 | `AtomicBool` + 类型层 | `claim` 永久占用（直到复位）；Runtime 失败即停机 |
+| GPIO | 同一物理引脚同一时刻只有一个 `GpioOutput` 或 `GpioInput`；输入/输出 trait 分离；`into_input/into_output` 保留占用 | `hal::pin::PinClaim`（原始 `(port,pin)` 位图）+ `!Copy` 句柄 | mock 引脚不进位图；复用（AF）只由外设 init 占用；Drop 释放后可重占；直调 `platform::gpio` 可绕过 |
+| SPI | 总线 `!Copy`；独占 `CsSpiDevice` 或 `SharedSpiBus::device` 多设备；事务整段（CS 有效→传输→flush→CS 释放）持锁；出错也释放 CS（先尽力 flush）并解锁 | `PeripheralClaim`+3 `PinClaim`+`BusLock`（内核 Mutex，优先级继承） | 无总线仲裁/队列/异步/DMA；共享总线跨任务需 `DeviceSlot::lease` 静态存放；示例应用未用，仅 HAL+自测验证（单任务交替，无并发压测） |
+| I2C | 总线 `!Copy`；独占 `I2c` 或 `SharedI2c::device(addr)`；`transaction` 整段持锁；地址不匹配 `Err(Config)` | `PeripheralClaim`+2 `PinClaim`+`BusLock` | **repeated START 不支持**；`[Write,Read]` 是两条独立事务；无真实从设备 |
+| UART | `Serial: !Copy`；`init` 占实例+2 引脚；TX/RX 同一句柄；polling blocking 不变 | `PeripheralClaim`+2 `PinClaim` | **无 TX/RX split**、无中断/DMA；`Drop` 只释放占用不关闭 USART；跨任务共享由应用串行化 |
+| DMA | `DmaMem2Mem::claim(index)` 占 DMA2 stream；`!Copy`；缓冲借用至阻塞完成；超时/错误先 disable | `hal::dma::StreamClaim`（控制器×8 stream） | 仅 DMA2 MEM2MEM 阻塞；无外设方向/异步/中断/队列 |
+| IRQ | `hal::irq::Claim`/`stm32f4::IrqLine` 占一条线；重复 claim 拒绝；操作只作用于自己的线；`claim` 不自动使能；Drop 只释放登记 | `Claim` 位图（256 线） | **无动态 handler 注册框架**（静态向量表）；Drop 不 disable；`arch::nvic`/`uart::enable_rx_irq` 仍可绕过；无外设 claim 自己的 IRQ |
+| Task 传递 | Runtime `claim` → Application `split()` → 各任务专用 `DeviceSlot<T>` → 任务入口 `take()` 一次；`applications/` 禁止 `Board::claim/take`、`hal::stm32f4`/`hal::mock`、板级原始引脚 | `DeviceSlot` 状态机 + `run.sh --check` 门禁 | 任务终止不跑 `Drop`（占用泄漏到复位）；无 SMP |
+
+设计与评审细节见 [m1-2-ownership-design.md](m1-2-ownership-design.md)。

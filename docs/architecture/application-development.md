@@ -1,6 +1,6 @@
 # 应用开发指南（application-development，M1 版）
 
-> 状态：M1 把应用代码从 `user/` 迁到 **`applications/`**，默认示例改为通过 **Board** 取资源。
+> 状态：M1 把应用代码从 `user/` 迁到 **`applications/`**，默认示例改为通过 **Board** 取资源。**M1.2（本文件末尾「M1.2 资源传递」）**：应用从 Runtime 接收唯一 `Board`、`board.split()` 拆分、把每个任务所需的唯一句柄放进该任务专用的 `DeviceSlot<T>`；任务入口 `take()` 一次；任务**不得**再 `Board::claim()/take()`。下方 M1 章节里的 `Board::take()`/`led_output`/`GpioPin`/`board.peripherals` 写法是历史描述，**当前 API 以文末 M1.2 章节为准**。
 > 注意：应用目前仍是 `kestrel` 库内的模块（由 `src/lib.rs` `#[path = "../applications/mod.rs"]` 挂入，仅 `app` feature），
 > **独立 Cargo 工程尚未实现**（§5 记录阻塞原因与验证路径）。原有 FreeRTOS 风格任务 API 与文档见 [`../app-writing-guide.md`](../app-writing-guide.md)。
 
@@ -37,29 +37,30 @@ _reset / _start（bin/arm.rs 或 bin/riscv.rs）
        ├─ platform::current::init()        ← 芯片级：钩子→时钟(H1/H2 168MHz 或 HSI 回退)→tick 频率→FPU/MPU→优先级→DWT→SysTick
        ├─ M2 计时自检（有宿主参考时钟时）
        └─ 运行模式互斥：app > selftest > realtime > demo
-            ├─ [app]       Board::take()   ← 板级：纯资源描述（无寄存器访问）
-            │               └─ application::main(board)
-            │                     ├─ 创建任务（task_create：静态栈池/TCB）
-            │                     └─ 各任务内做 Driver/设备级初始化：
-            │                           board.led_output(..) → HAL Adapter → Platform 寄存器配置
-            │                           （外设如 SPI/UART/I2C 同样在任务里经 board.peripherals 初始化）
+            ├─ [app]       Board::claim() → Result<Board, BoardError>   ← M1.2：全局唯一、!Copy（失败即停机）
+            │               └─ application::main(board)                 ← 按值接收唯一 Board
+            │                     ├─ board.split() → BoardResources（move-only 资源包装）
+            │                     ├─ 应用消费所需资源：into_output/into_input/into_bus/… → 唯一 HAL 句柄
+            │                     ├─ DeviceSlot<T>::put(句柄)（每任务一个槽、一个句柄）
+            │                     └─ task_create(...) → 各任务入口 SLOT.take() → 句柄 move 到任务栈独占；
+            │                          外设（SPI/UART/I2C）由需要的任务/驱动用 split() 到的资源消费初始化
             └─ [selftest/demo/realtime] 不涉及 Board；直接进入各自 start()
 ```
 
-明确区分：**内核/运行时**（静态，无 init 函数）→ **芯片初始化**（`platform::init`）→ **板级**（`Board::take`，纯数据）→ **设备初始化**（各任务的 HAL/Driver 调用）→ **应用逻辑**。没有"一个巨大的 init()"；也没有把所有外设一次全开。
+明确区分：**内核/运行时**（静态，无 init 函数）→ **芯片初始化**（`platform::init`）→ **板级**（M1.2：`Board::claim()` 全局唯一 + `split()` 纯拆分）→ **应用分配**（只对实际需要的资源 `into_*`，消费即初始化）→ **设备使用**（任务独占句柄）→ **应用逻辑**。没有"一个巨大的 init()"；也没有把所有外设一次全开。
 
 ## 4. 写一个新应用（M1 当前方式，仓内模块）
 
 1. 新建 `applications/examples/<name>.rs`；`applications/mod.rs` 里 `#[path = "examples/<name>.rs"] mod <name>;`（替换或并存 `my_led`）。
 2. 入口签名 `pub fn main(board: Board) -> !`；创建任务后 `start_scheduler()`（`crate::tasks::*`）。
-3. 任务里：`let board = Board::take();`（或把 `board` 存成 `static`/经参数传入）→ `board.led_output(board.leds.led1)` 得 `HalPin`（在 F405 是 `hal::stm32f4::GpioPin`；在 QEMU 是 `hal::mock::MockPin`）→ 用 `embedded-hal` trait 方法操作。
-4. 外设：`board.peripherals.spi1`（实例+引脚）→ `hal::stm32f4::Spi::init(...)` → `hal::stm32f4::spi_device(bus, cs)` → `drivers::official::jedec_id::read(&mut dev)`；I2C/UART 类似（`I2c::init`、`Serial::init`）。
+3. ~~任务里 `let board = Board::take();`~~（M1 历史写法，**M1.2 已禁止**）；当前写法见文末「M1.2 资源传递」：`main` 里 `board.split()`，任务入口 `SLOT.take()`。
+4. 外设（M1.2）：`let board::BoardResources { spi1, .. } = board.split();` → `let (bus, cs) = spi1.into_parts(spi::Config::mode0(4))?;` → 独占用 `hal::stm32f4::spi_device(bus, cs)`；多设备用 `SharedSpiBus::new(bus)` + 各设备 `GpioOutput` 片选；UART/I2C 类似（`res.usart1.into_serial(baud)`、`res.i2c1.into_i2c(speed)`）。
 5. 构建/运行：
    - QEMU ARM（mock board）：`./run.sh --app --timeout 3`
    - QEMU RISC-V（mock board；`run.sh` 自动加 `hal,board-qemu-mock`）：`./run.sh --arch riscv --app --timeout 3`
    - F405 实机：`./scripts/hw.sh --chip f405 --app --speed 1000 --log docs/evidence/…log`
 
-`kestrel::init() -> Result<Board, Error>` 的统一体验（用户任务书 §7 期望形）🕓 **尚未提供**：当前是 `runtime::boot()` 内固定阶段 + `Board::take()`（不可失败）；错误处理仍是现有 `fail_fast`/`bool` 约定。完整 API 需与 Runtime/Platform 的错误模型一起设计（见 [architecture-spec.md](architecture-spec.md) §4）。
+`kestrel::init() -> Result<Board, Error>` 的统一体验（用户任务书 §7 期望形）🕓 **尚未提供**：当前是 `runtime::boot()` 内固定阶段 + M1.2 `Board::claim() -> Result<Board, BoardError>`（Runtime 已处理失败：打印并停机）；应用层错误处理仍是现有 `fail_fast`/`bool` 约定。完整 `kestrel::init` API 需与 Runtime/Platform 的错误模型一起设计（见 [architecture-spec.md](architecture-spec.md) §4）。
 
 ## 5. 独立 Cargo 工程（用户任务书 §6）—— M1 未完成，阻塞原因与路径
 
@@ -91,4 +92,39 @@ my-kestrel-app/
 - 一次构建只能选一个 Board；`board-kestrel-f405` 与 `board-qemu-mock` 同选 → 编译失败。`board-qemu-mock` 是仅仿真的 Mock Board，与任一硬件平台（`platform-stm32f405/407/h743`）同选 → 编译失败。
 - 默认 `cargo build`（默认 features）面向 **QEMU ARM + mock 板**，不是硬件构建；实机构建必须 `--no-default-features` 并显式选平台与真实 Board。推荐直接用脚本：`./run.sh --app`（QEMU ARM）、`./run.sh --arch riscv --app`（QEMU RISC-V，自动加 `hal,board-qemu-mock`）、`./scripts/hw.sh --chip f405 --app` / `--chip f407 --app`（自动加 `board-kestrel-f405`）。
 - H743 暂无 Board：`./scripts/hw.sh --chip h743 --app` 会在构建前被拒绝（exit 2）；H743 的 `--selftest/--neg/--realtime` 不带 Board 仍可用。
-- 应用通过 Board 取 HAL 资源（`board.led_output(...)`/`board.button_input(...)`）是 M1 既定写法；但请注意 [resource-ownership.md](resource-ownership.md) 的审查结论：`Board`/`GpioPin` 等句柄仍 `Copy`、`Board::take()` 与 `led_output()` 可重复调用，尚无独占令牌——不要在应用里假设"取到即独占"，也不要在多处重复初始化同一外设。
+- ~~应用通过 `board.led_output(...)`/`board.button_input(...)` 取句柄~~ 是 M1 历史写法；**M1.2 起**改为 `board.split()` 得到资源包装，再 `into_output()/into_input()` 消费得到唯一句柄，见文末。
+
+## M1.2 资源传递：Runtime → Board（唯一）→ Application split → Task 只拿自己的句柄
+
+**强制规则**
+
+1. **Runtime** 是唯一调用 `board::Board::claim()` 的地方（`src/runtime.rs`，仅 `app` 模式）；`claim()` 全局只成功一次，第二次 `Err(BoardError::AlreadyClaimed)`；失败时打印诊断并 `console::halt()`。Runtime 把 `Board` **按值**传给 `application::main(board)`。
+2. **Application**（`applications/mod.rs` 的 `main` 与各示例的 `start`）负责 `let resources = board.split();`，只对**实际需要**的资源调用消费式 `into_*`；未用到的资源直接丢弃（不写寄存器、不占引脚）。禁止声明 `static BOARD`/`static ALL_RESOURCES` 之类聚合全局。
+3. **每个任务只拿自己的句柄**：在示例模块里声明模块私有的 `static XXX_SLOT: DeviceSlot<具体句柄类型> = DeviceSlot::new();`，在创建任务前 `put(handle)`（只能成功一次），任务入口第一件事 `let ... = XXX_SLOT.take() else { … }`（只能成功一次，句柄按值 move 到任务栈）。一个任务一个槽一个句柄；**不得**把 `Board` 或 `BoardResources` 整体放进某个槽交给任务。
+4. **禁止** `applications/` 出现：`Board::claim`、`Board::take`、`hal::stm32f4`、`hal::mock`、`board::pins`、`BOARD_PERIPHERALS`、`platform::stm32*`、`Pin::new`、`volatile`。这些由 `./run.sh --check` 机械检查（文档注释 `//!`/`///` 不计）。
+5. 句柄类型用 `board::HalLedOutput` / `board::HalButtonInput` / `board::BoardResources` 等**按板导出的同别名**，应用代码不写具体平台类型（F405 是 `hal::stm32f4::GpioOutput/GpioInput`，QEMU mock 是 `hal::mock::MockPin`）。
+6. 任务入口签名仍为 `extern "C" fn(*mut u8) -> !`，但**不使用 `param` 传句柄**（`param` 传 `null_mut()`）：裸指针类型擦除写错类型即 UB；槽本身的类型 `T` 就是句柄类型，`take()` 返回 `Option<T>`，不存在 transmute。任务名/栈/优先级与 M1 相同（`blinker1`/`blinker2`/`button_watch` 512 字、优先级 3）。
+7. 句柄生命周期：`take()` 后归任务栈独占所有；任务运行期间一直有效。**任务被终止时 Rust 不会跑 `Drop`** → 句柄占用的引脚/外设/DMA/IRQ 直到复位才释放；持有设备句柄的任务不得自行终止或被终止后再使用设备。
+
+**示例（`applications/examples/my_led.rs`，QEMU 与 F405 同一份代码）**
+
+```ignore
+static LED1_SLOT: DeviceSlot<board::HalLedOutput> = DeviceSlot::new();
+
+extern "C" fn blinker1(_param: *mut u8) -> ! {
+    let Some(led) = LED1_SLOT.take() else { /* 诊断并停驻 */ };
+    blink_loop(led, 500)            // 只依赖 embedded-hal 的 OutputPin + StatefulOutputPin
+}
+
+pub fn start(resources: board::BoardResources) -> bool {
+    let board::BoardResources { led1, led2, button, .. } = resources;
+    let led1 = match led1.into_output() { Ok(v) => v, Err(_) => return false }; // 消费即占 PB12
+    // …led2 / button 同理…
+    if !LED1_SLOT.put(led1) { return false; }
+    task_create(blinker1, "blinker1", 512, core::ptr::null_mut(), 3) && /* …其余两个任务… */
+}
+```
+
+**共享总线（SPI/I2C）提示**：`SharedSpiBus`/`SharedI2c` 可被多个设备句柄借用；若设备要跨任务持有，总线对象本身需 `'static`：放进 `DeviceSlot<SharedSpiBus<Spi>>` 并 `lease() -> Option<&'static SharedSpiBus<Spi>>`（进入 `LEASED` 后不可再 `take`），然后 `bus.device(cs, delay)`。当前 `my_led` 不使用 SPI/I2C；该路径未在实机应用层演示（HAL + 自测验证见 [m1-2-ownership-design.md](m1-2-ownership-design.md) §5/§12/§14）。
+
+**资源使用错误速查**：`HalError::Config` 通常表示引脚/外设已被占用或参数/地址不匹配；`HalError::Busy`/`Timeout`/`NoAck`/`Bus` 语义见 `src/hal/mod.rs`。重复 `init` 只有在第一个句柄**仍然存活**时才会被拒绝（占用随 `Drop` 释放）。

@@ -1,5 +1,15 @@
 # Board 资源所有权审查（M1.1 Architecture Hardening）
 
+> **M1.2 更新（2026-12-22）**：本文是 M1.1 时点的审查快照（描述 M1.1 代码：`Board::take()`、`GpioPin` 等均 `Copy`）。
+> M1.2 已按其结论实施资源所有权加固：**已解决** —— Board 唯一 `claim()` 且 `!Copy`；GPIO 输入/输出分离为
+> `GpioOutput`/`GpioInput` 并加引脚占用位图；SPI/I2C/UART 句柄 `!Copy` + 外设实例级占用；SPI/I2C 共享总线整段互斥；
+> DMA stream / IRQ 线占用登记。**仍未解决**（详见 [m1-2-ownership-design.md](m1-2-ownership-design.md) §14）：
+> 任务终止不 `Drop` 导致占用泄漏、句柄 `Drop` 不 deinit 外设、直调 Platform/Arch 可绕过登记、IRQ handler 仍无动态注册、
+> UART 无 TX/RX 拆分、I2C 无 repeated START、DMA 仅 MEM2MEM 阻塞、SMP 未实现。**当前规则以 M1.2 文档为准**：
+> [m1-2-resource-audit.md](m1-2-resource-audit.md)（现状审计）+ [m1-2-ownership-design.md](m1-2-ownership-design.md)（设计与实施对照）。
+>
+> 以下为 M1.1 原文（历史快照）。
+>
 > 日期：2026-12-22。基线：分支 `refactor/architecture-m1`（M1 提交 `b5f1e25` 之上）。**审查 + 记录文档，未实现完整资源管理框架**；
 > 以下"现状"均按真实代码核对，"未解决"就是未解决——不要读成已解决。
 

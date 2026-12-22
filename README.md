@@ -232,7 +232,7 @@ hw.sh                    实机入口（构建 + 烧录 + 复位 + RTT 日志 + 
 | 文档 | 内容 |
 | --- | --- |
 | **`docs/architecture/architecture-spec.md`** | **架构规范（M1）**：目标分层（Application→Board/Driver→HAL→Platform→Hardware）、各层职责、M1 落地矩阵、机械检查 |
-| `docs/architecture/{current-architecture,module-boundaries,board-design,platform-design,driver-design,application-development,resource-ownership,multicore-constraints,backup-record}.md` | 当前架构调查与迁移对照、模块边界、Board/Platform/Driver/应用开发指南、资源所有权审查、多核约束（仅约束） 、原始项目备份记录 |
+| `docs/architecture/{current-architecture,module-boundaries,board-design,platform-design,driver-design,application-development,resource-ownership,m1-2-resource-audit,m1-2-ownership-design,multicore-constraints,backup-record}.md` | 当前架构调查与迁移对照、模块边界、Board/Platform/Driver/应用开发指南、资源所有权审查（M1.1 快照）、M1.2 资源所有权审计/设计、多核约束（仅约束）、原始项目备份记录 |
 | **`docs/writing-a-task.md`** | 实战写任务（示例仍以旧 `user/` 路径书写；路径已迁到 `applications/`，见 `docs/architecture/application-development.md`） |
 | `docs/app-writing-guide.md` | FreeRTOS 风格 API 对照表、GPIO 写法、硬边界、示例 |
 | **`docs/known-issues.md`** | **缺陷与设计风险登记册（🟥 OPEN / 🟨 MITIGATED / 🟩 FIXED，goto 锚点 + 修复方案）——改代码前先读** |

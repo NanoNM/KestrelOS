@@ -39,14 +39,14 @@ Platform 负责某个 MCU 家族或某个仿真机的**寄存器级事实与实�
 
 | HAL 能力 | 实现类型 | 底层 Platform | 实机验证 |
 | --- | --- | --- | --- |
-| GPIO `OutputPin/StatefulOutputPin/InputPin` | `hal::stm32f4::GpioPin` | `platform::gpio`（经 `PinMap`） | ✅ `m7.hal_stm32f4 gpio=true`、`m7.gpio_alt_and_nvic` |
+| GPIO `OutputPin/StatefulOutputPin/InputPin` | `hal::stm32f4::{GpioOutput,GpioInput}`（M1.2：分离、`!Copy`、`PinClaim` 占用） | `platform::gpio`（经 `PinMap`） | ✅ `m7.hal_stm32f4 gpio=true`（含重复占用拒绝/模式转换）、`m7.gpio_alt_and_nvic` |
 | `SpiBus<u8>` | `hal::stm32f4::Spi` | `platform::stm32f4::spi`（H7） | ✅ `spi=true`（发送/全双工/flush/寄存器） |
-| `SpiDevice<u8>` + 片选 | `hal::stm32f4::SpiDeviceCs`（`spi_device(bus, cs_pin)`） | `Spi` + `GpioPin` + `DwtDelay` | ✅ `spidev=true`（SPI1 + PA4） |
+| `SpiDevice<u8>` + 片选 | `hal::stm32f4::SpiDeviceCs`（`spi_device(bus, cs: GpioOutput)`，独占）或 `hal::spi::SharedSpiDevice`（`SharedSpiBus::device`，共享总线整段持锁） | `Spi` + `GpioOutput` + `DwtDelay` | ✅ `spidev=true`、`shared_spi=true`（SPI1 + PA4/PB0，M1.2）；**CS 独占 ≠ 总线安全** |
 | `I2c<SevenBitAddress>` | `hal::stm32f4::I2c` | `platform::stm32f4::i2c`（H8） | ✅ 配置+NoAck 路径 `i2c=true`；`write/read` 数据 **`NOT VERIFIED`**（无从器件，`transaction` 为逐条写/读无 repeated START） |
 | `serial::{Read,Write}` | `hal::stm32f4::Serial` | `platform::stm32f4::uart`（H6） | ✅ `serial=true`（写/flush/BRR/读超时）；轮询，无中断/DMA |
 | `DelayNs` | `hal::stm32f4::DwtDelay` | `platform::cycles()/core_clock_hz()`（DWT） | ✅ `delay=true(dt≈168000 cy)` |
 | `dma::MemCopy` | `hal::stm32f4::DmaMem2Mem` | `platform::stm32f4::dma`（H9，DMA2 MEM2MEM） | ✅ `dma=true`；外设方向 **`NOT VERIFIED`/未接入** |
-| `irq::Controller` | `hal::stm32f4::Nvic` | `arch::armv7m::nvic`（H5） | ✅ `nvic=true` |
+| IRQ（M1.2） | `hal::stm32f4::IrqLine::claim(irq)`（持 `hal::irq::Claim`）；`irq::Controller` trait 仅 mock 测试桩 `MockIrq` 实现 | `arch::armv7m::nvic`（H5） | ✅ `nvic=true`（含重复 claim 拒绝）；handler 仍是静态向量表，无动态注册 |
 
 ## 5. 新增 Platform 的步骤（概要）
 

@@ -1,5 +1,7 @@
 # 当前架构调查（Architecture Refactoring M1 · 第二阶段，依据真实源码）
 
+> **M1.1/M1.2 后续更新**：本文是 M1 开始前的架构调查快照（表中的 `GpioPin`/`Board::take`/`Nvic` 等为当时形态）。M1.1 Board feature 强制与 M1.2 资源所有权加固后的现状以 [architecture-spec.md](architecture-spec.md) §7/§8、[m1-2-resource-audit.md](m1-2-resource-audit.md)、[m1-2-ownership-design.md](m1-2-ownership-design.md) 与 `STATUS.md` 为准。
+
 > 基线：`main` @ `938445f`（备份已验证，见 [`backup-record.md`](backup-record.md)）；调查在分支 `refactor/architecture-m1` 上进行。
 > 本文只描述**代码里实际存在的东西**（2026-12-22 逐文件核对）；"目标"与"计划"另见 [architecture-spec.md](architecture-spec.md) 与 [§9 Workspace 迁移方案](#9-未来-workspace-迁移方案w1w4)。
 > 代码量：`src/` + `user/` 共 64 个 `.rs` 文件、约 22,400 行（其中 `src/selftest.rs` 约 4,055 行）。
