@@ -43,7 +43,7 @@
 | --- | --- |
 | QEMU ARM（`./run.sh --selftest`） | **44/44**（原 41 + 3 条新断言，含纯度检查） |
 | QEMU RISC-V（`./run.sh --arch riscv --selftest`） | **35/35**（原 32 + 3） |
-| F405 实机 release selftest | ⛔ **NOT VERIFIED（未取得通过结果）**：run 1（2026-12-23 04:25）与唯一一次重试 run 2（04:33）都在既有 `m7.iwdg_reset_and_cause` 的 IWDG 硬件复位瞬间被 `probe-rs attach` 判成 `Firmware exited unexpectedly: Exception`（KI-037 第四、五次复现）；两次此前 55 项断言全部 `[通过]`（含本阶段三条新断言）、无 `[失败]` 行。按 KI-037 策略停止取证，**不记为通过**；原始日志见 `docs/evidence/f405-release-selftest-60-m3-2-2026-12-23-run{1,2}-transient-attach-exception.log` |
+| F405 实机 release selftest | ✅ **60/60**（`自测结果 : 60/60 通过`、`自测结论：全部通过`；三条新断言 `api.event_group`/`api.mailbox`/`kernel.percpu_single_core` 实机 `[通过]`），`docs/evidence/f405-release-selftest-60-m3-2-2026-12-23.log`；日志头 `尝试 1/3`（第 1 次 attach 即成功）。**此前两次 KI-037 瞬态失败（run 1 + 唯一重试）原始日志保留**：`docs/evidence/f405-release-selftest-60-m3-2-2026-12-23-run{1,2}-transient-attach-exception.log`（同阶段 IWDG 复位瞬间 attach 丢会话，无固件失败行）；用户授权后在 `scripts/hw.sh` 加了仅针对该签名的自动重连（`a0b701c`），随后一次通过 |
 
 > 另：M3-2 新增断言后 F405/F407 release 的 `.bss` 曾溢出 1316 B，修复方式是把只被轮转公平性测试任务使用的 `RR_A_STACK`/`RR_B_STACK`（不参与任何 DMA）在 F4 平台下放进 `.ccmram`（提交 `22e9a77`），DMA 缓冲区仍在 SRAM；release 链接通过（`.bss` 止于 `0x2001e4fc`，RAM 上限 `0x20020000`）。
 
