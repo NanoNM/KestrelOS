@@ -24,6 +24,8 @@
 - `f407-release-selftest-m2-h743fix-2026-12-22.log`：最终代码提交 `d6e98bb` 上 F407 实机 release 自测日志；
 - `f407-app-m2-h743fix-2026-12-22.log`：同一提交上 F407 `--app` 日志。
 
+- `f405-release-selftest-57-m2-freeze-c66016d-2026-12-22.log`：冻结后复跑成功日志（源码 `d6e98bb`，HEAD `c66016d` 仅文档；`--chip f405 --speed 200`，57/57，去占位诊断 `ds_effective=false`）；其配对失败日志 `f405-release-selftest-57-m2-freeze-c66016d-2026-12-22-transient-attach-exception.log`（同阶段 attach 瞬态，KI-037 第二次复现）。
+
 未产出的计划项（如实）：`d6e98bb` 上的 F405 自测/`--app` 日志——F405 板被换下后两次尝试均停在 `probe-rs download` 超时，没有 RTT 日志文件，也没有向 `results.jsonl` 写入任何记录；M2 期间**没有**取得 F405 `--app` 的成功记录（`--app` 实机取证在最终提交上由 F407 完成）。
 
 ## 2. 结论分级（不得越级表述）
@@ -54,6 +56,8 @@
 | f405 | selftest | `57/57` | `2a31b6c` | `f405-release-selftest-57-m2-2026-12-22.log` | 同命令重跑；`supersedes_transient_log` 指向失败日志 |
 | f407 | selftest | `55/55` | `d6e98bb` | `f407-release-selftest-m2-h743fix-2026-12-22.log` | F405 板被换下、用户插回 F407 后在最终代码提交上的实机复测（F407 断言数比 F405 少 2 项，见 STATUS） |
 | f407 | app | `ran` | `d6e98bb` | `f407-app-m2-h743fix-2026-12-22.log` | 应用固件烧录并跑起（仅横幅输出；Kestrel 应用层无打印） |
+| f405 | selftest | `FAIL(transient infrastructure failure; superseded)` | `d6e98bb` | `…-freeze-c66016d-2026-12-22-transient-attach-exception.log` | 冻结后复跑 run 1/2：IWDG 复位瞬间 attach 丢失会话；KI-037 第二次复现 |
+| f405 | selftest | `57/57` | `d6e98bb` | `f405-release-selftest-57-m2-freeze-c66016d-2026-12-22.log` | 冻结后复跑 run 2/2：F405（DEV_ID 0x413 / 1 MiB → STM32F405RG 类）上对最终源码 `d6e98bb` 的 57/57；`supersedes_transient_log` 指向失败日志 |
 
 （`results.jsonl` 的时间顺序上，F407 两条记录排在 F405 的重跑记录之后；F405 的瞬态失败记录排在其对应成功重跑记录之前。）
 
