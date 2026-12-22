@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+- **M3-0 审计文档（2026-12-23）**：新增 [m3-kernel-audit.md](docs/architecture/m3-kernel-audit.md) 与 [m3-hal-audit.md](docs/architecture/m3-hal-audit.md)——基于 F405 release 57/57 @ `d6e98bb` 证据的 Kernel/HAL 成熟度审计（状态、源码位置、未验证项、架构风险与配置分散清单）。仅文档，不改代码。
+
 - **M2 HAL & Platform 增强（M2-01..M2-09，2026-12-22，已收尾并冻结基线）**：代码提交 `2a31b6c`（全部实现）+ `d6e98bb`（H743 `in_isr` 钩子补修；自测去占位字段）。在 [m2-01-hal-api-audit.md](docs/architecture/m2-01-hal-api-audit.md) 审计 → [m2-hal-platform-design.md](docs/architecture/m2-hal-platform-design.md) 设计（两路评审「有条件通过」，M1–M11 全部落实）→ 实施 → 实机/QEMU 取证的基础上：新增向量分发器与 IRQ handler 注册表、EXTI、硬件定时器、RCC/pinmux、UART 中断环形缓冲、I2C repeated START 内核、DMA 外设 API、`deinit`/`close()` 与任务终止资源回收。**证据口径**：F405 实机 `57/57` @ `2a31b6c`（另保留一次 IWDG 阶段 attach 瞬态失败原始日志，KI-037）；F407 实机 `55/55` + `--app` `ran` @ `d6e98bb`；QEMU ARM `41/41` + 三项纯度；RISC-V `32/32`。**明确 NOT VERIFIED（等外部硬件，暂缓）**：SPI 数据面（`BIDIMODE` 内部不回送、`CR2.DS` 写后读回 0）、外设方向 DMA 数据面（USART1 `Err(Timeout)` TX `TCIF` 不置；SPI1 `Err(Bus)` TX `TEIF`）、I2C 数据相位、EXTI 真实引脚边沿。**未实现**：async/Future、UART TX/RX split、SPI 中断、循环/双缓冲/FIFO/中断 DMA、9 脉冲 I2C 恢复、PWM/输入捕获、H743 HAL。平台组织与验证体系见 [m2-07-platform-organization.md](docs/architecture/m2-07-platform-organization.md)、[m2-08-verification-system.md](docs/architecture/m2-08-verification-system.md)。
 
 ### M2 HAL & Platform 增强（2026-12-22）
