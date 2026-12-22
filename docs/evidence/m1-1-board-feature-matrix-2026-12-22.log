@@ -1,0 +1,25 @@
+# KestrelOS M1.1 Board feature matrix (compile checks) @ 2026-12-22 12:05:36 CST base=ff06335 (clean tree; M1.1 board guards committed)
+# POSITIVE = command must succeed (rc=0); NEGATIVE = command must fail with the explicit Board/compile_error message
+[PASS] POSITIVE P1 QEMU ARM app (default: hal+board-qemu-mock) | rc=0 | cargo +stable build --features app
+[PASS] POSITIVE P2 F405 selftest (board-kestrel-f405) | rc=0 | cargo +stable build --release --no-default-features --features platform-stm32f405,hal,board-kestrel-f405,selftest
+[PASS] POSITIVE P3 F405 app (board-kestrel-f405) | rc=0 | cargo +stable build --release --no-default-features --features platform-stm32f405,hal,board-kestrel-f405,app
+[PASS] POSITIVE P4 F407 selftest (board-kestrel-f405 reused) | rc=0 | cargo +stable build --release --no-default-features --features platform-stm32f407,hal,board-kestrel-f405,selftest
+[PASS] POSITIVE P5 H743 selftest (no Board needed) | rc=0 | cargo +stable build --release --no-default-features --features platform-stm32h743,hal,selftest
+[PASS] POSITIVE P6 QEMU RISC-V selftest (no hal, no Board) | rc=0 | cargo +stable build --release --target riscv32imac-unknown-none-elf --no-default-features --features platform-qemu-virt-riscv32,selftest
+[PASS] POSITIVE P7 QEMU RISC-V app (hal+board-qemu-mock) | rc=0 | cargo +stable build --release --target riscv32imac-unknown-none-elf --no-default-features --features platform-qemu-virt-riscv32,app,hal,board-qemu-mock
+[PASS] NEGATIVE N1 both boards selected (F405+mock) | rc=101 | cargo +stable build --release --no-default-features --features platform-stm32f405,hal,selftest,board-kestrel-f405,board-qemu-mock
+  -> error: Board feature 互斥：一个构建目标只能选择一个 Board —— `board-kestrel-f405` 与 `board-qemu-mock` 不能同时启用 error: `board-qemu-mock` 是仅仿真的 Mock Board，不能用于硬件平台构建（STM32F405/F407/H743）；实机请选对应的真实 Board（如 `board-kestrel-f405`），并确保用 `--no-default-features` 去掉默认的 mock 板 error: could not compile `KestrelOS` (lib) due to 2 previous errors; 3 warnings emitted 
+[PASS] NEGATIVE N2 mock board on hardware platform (F405) | rc=101 | cargo +stable build --release --no-default-features --features platform-stm32f405,hal,selftest,board-qemu-mock
+  -> error: `board-qemu-mock` 是仅仿真的 Mock Board，不能用于硬件平台构建（STM32F405/F407/H743）；实机请选对应的真实 Board（如 `board-kestrel-f405`），并确保用 `--no-default-features` 去掉默认的 mock 板 error: could not compile `KestrelOS` (lib) due to 1 previous error; 3 warnings emitted 
+[PASS] NEGATIVE N3 app without any board (F405) | rc=101 | cargo +stable build --release --no-default-features --features platform-stm32f405,hal,app
+  -> error: 应用固件（`app` feature）必须显式选择一个 Board：实机 F405/F407 用 `board-kestrel-f405`（`scripts/hw.sh --chip f405/f407 --app` 自动加）；QEMU（ARM/RISC-V）用 `board-qemu-mock`（`run.sh --app` 自动加）；当前没有其它已验证的 Board（H743 尚无 Board，不支持 `--app`） error[E0433]: cannot find `board` in the crate root error: could not compile `KestrelOS` (lib) due to 2 previous errors; 3 warnings emitted 
+[PASS] NEGATIVE N4 board-kestrel-f405 on QEMU ARM platform | rc=101 | cargo +stable build --release --no-default-features --features platform-qemu-mps2-an386,hal,selftest,board-kestrel-f405
+  -> error: board-kestrel-f405 需要 hal + arch-armv7m + platform-stm32f405/platform-stm32f407 error[E0432]: unresolved import `crate::platform::stm32f4` error: could not compile `KestrelOS` (lib) due to 2 previous errors 
+[PASS] NEGATIVE N5 default features + board-kestrel-f405 | rc=101 | cargo +stable build --features board-kestrel-f405,app
+  -> error: Board feature 互斥：一个构建目标只能选择一个 Board —— `board-kestrel-f405` 与 `board-qemu-mock` 不能同时启用 error: board-kestrel-f405 需要 hal + arch-armv7m + platform-stm32f405/platform-stm32f407 error[E0432]: unresolved import `crate::platform::stm32f4` 
+[PASS] NEGATIVE N6 app without board on H743 (cargo level) | rc=101 | cargo +stable build --release --no-default-features --features platform-stm32h743,hal,app
+  -> error: 应用固件（`app` feature）必须显式选择一个 Board：实机 F405/F407 用 `board-kestrel-f405`（`scripts/hw.sh --chip f405/f407 --app` 自动加）；QEMU（ARM/RISC-V）用 `board-qemu-mock`（`run.sh --app` 自动加）；当前没有其它已验证的 Board（H743 尚无 Board，不支持 `--app`） error[E0433]: cannot find `board` in the crate root error: could not compile `KestrelOS` (lib) due to 2 previous errors 
+[PASS] NEGATIVE N7 app without board/hal on RISC-V (cargo level) | rc=101 | cargo +stable build --release --target riscv32imac-unknown-none-elf --no-default-features --features platform-qemu-virt-riscv32,app
+  -> error: 应用固件（`app` feature）必须显式选择一个 Board：实机 F405/F407 用 `board-kestrel-f405`（`scripts/hw.sh --chip f405/f407 --app` 自动加）；QEMU（ARM/RISC-V）用 `board-qemu-mock`（`run.sh --app` 自动加）；当前没有其它已验证的 Board（H743 尚无 Board，不支持 `--app`） error[E0433]: cannot find `board` in the crate root error[E0433]: cannot find `hal` in the crate root 
+[PASS] NEGATIVE N8 hw.sh --chip h743 --app rejected before build | rc=2
+  -> !! STM32H743 暂无已验证的 Board（board-kestrel-h743 未创建）；不支持 --app。--selftest / --neg / --realtime 仍可用。
