@@ -1,4 +1,4 @@
-//! 架构无关的自测套件（M5 调度器 + M6 IPC + M7 同步原语）。
+﻿//! 架构无关的自测套件（M5 调度器 + M6 IPC + M7 同步原语）。
 //!
 //! # 为什么自测要跑在真实固件里
 //!
@@ -2020,6 +2020,104 @@ fn check_tick_load(tally: &mut Tally) {
         ok
     );
     tally.check("kernel.tick_load_measured", ok);
+}
+/// M3-2：事件组 `Event`、邮箱 `Mailbox`、每核抽象 `PerCpu` 的语义断言（双 ISA、单任务即可验证）。
+///
+/// 覆盖：置位/清位/读、任一/全部等待、立即超时、clear-on-exit、满/空拒绝、阻塞投递与取走、
+/// 以及 `PerCpu` 在 N=1 下的容量与核号。
+fn check_m3_kernel(tally: &mut Tally) {
+    use crate::kernel::event::Event;
+    use crate::kernel::ipc::{RecvError, SendError, Timeout, WaitError};
+    use crate::kernel::mailbox::Mailbox;
+    use crate::kernel::percpu;
+
+    // ---- 事件组 ----
+    static EV: Event = Event::new();
+    let set_prev = EV.set(0b1010);
+    let open_ok = set_prev == 0 && EV.get() == 0b1010;
+    let try_all_ok = EV.try_wait(0b1010, true) == Some(0b1010);
+    let try_any_ok = EV.try_wait(0b0010, false) == Some(0b1010);
+    let try_miss = EV.try_wait(0b0100, true).is_none();
+    let wait_any_ok = EV.wait(0b0010, false, false, Timeout::Immediate) == Ok(0b1010);
+    let wait_miss = EV.wait(0b0100, true, false, Timeout::Immediate) == Err(WaitError::Timeout);
+    let wait_clear = match EV.wait(0b1010, true, true, Timeout::Immediate) {
+        Ok(v) => v & 0b1010 == 0b1010 && EV.get() == 0,
+        Err(_) => false,
+    };
+    let bit_api = {
+        let p = EV.set(0x00FF);
+        let c = EV.clear(0x000F);
+        let ok = p == 0 && c == 0x00FF && EV.get() == 0x00F0;
+        EV.clear(0xFFFF);
+        ok && EV.get() == 0
+    };
+    let event_ok = open_ok
+        && try_all_ok
+        && try_any_ok
+        && try_miss
+        && wait_any_ok
+        && wait_miss
+        && wait_clear
+        && bit_api;
+    crate::kprintln!(
+        "  [diag] m3_event open={} try_all={} try_any={} try_miss={} wait_any={} wait_miss={} wait_clear={} bit_api={} ok={}",
+        open_ok,
+        try_all_ok,
+        try_any_ok,
+        try_miss,
+        wait_any_ok,
+        wait_miss,
+        wait_clear,
+        bit_api,
+        event_ok
+    );
+    tally.check("api.event_group", event_ok);
+
+    // ---- 邮箱 ----
+    static MB: Mailbox<2> = Mailbox::new();
+    let mut out = [0u32; 2];
+    let empty_rej = MB.try_take(&mut out) == Err(RecvError::Empty);
+    let post1 = MB.try_post(&[1, 2]).is_ok();
+    let full_rej = MB.try_post(&[3, 4]) == Err(SendError::Full);
+    let take1 = MB.try_take(&mut out).is_ok() && out == [1, 2] && !MB.is_full();
+    let take_empty = MB.take(&mut out, Timeout::Immediate) == Err(WaitError::Timeout);
+    let post2 = MB.post(&[7, 8], Timeout::Immediate).is_ok();
+    let post_full = MB.post(&[9, 9], Timeout::Immediate) == Err(WaitError::Timeout);
+    let take2 = MB.take(&mut out, Timeout::Immediate).is_ok() && out == [7, 8];
+    let counters = MB.counters() == (2, 2);
+    let mailbox_ok = empty_rej
+        && post1
+        && full_rej
+        && take1
+        && take_empty
+        && post2
+        && post_full
+        && take2
+        && counters;
+    crate::kprintln!(
+        "  [diag] m3_mailbox empty={} post1={} full={} take1={} take_empty={} post2={} post_full={} take2={} counters={} ok={}",
+        empty_rej,
+        post1,
+        full_rej,
+        take1,
+        take_empty,
+        post2,
+        post_full,
+        take2,
+        counters,
+        mailbox_ok
+    );
+    tally.check("api.mailbox", mailbox_ok);
+
+    // ---- PerCpu（N=1）----
+    let percpu_ok = percpu::capacity() == 1 && percpu::cpu_id() == 0;
+    crate::kprintln!(
+        "  [diag] m3_percpu capacity={} cpu_id={} ok={}",
+        percpu::capacity(),
+        percpu::cpu_id(),
+        percpu_ok
+    );
+    tally.check("kernel.percpu_single_core", percpu_ok);
 }
 
 /// T39 的实现：终止**其它**任务（KI-032，仅 ARM——共享内核实现，RISC-V 端口本轮不启用该断言）。
@@ -4332,6 +4430,8 @@ extern "C" fn orch_entry() -> ! {
     // ---------------- T38（仅 ARM）：节拍负载计量（K13）----------------
     #[cfg(feature = "arch-armv7m")]
     check_tick_load(&mut tally);
+    // M3-2：事件组 / 邮箱 / PerCpu（双 ISA，单任务即可验证语义与超时）。
+    check_m3_kernel(&mut tally);
     // HAL 门面（阶段 2）：mock 上的驱动无关代码（双 ISA；`embedded-hal` 1.0 trait + 自研串口/DMA/IRQ trait）。
     #[cfg(feature = "hal")]
     check_hal_mock(&mut tally);

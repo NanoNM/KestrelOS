@@ -1,4 +1,4 @@
-//! 有界异步 IPC：固定容量环形队列 + 阻塞/超时 + ISR 安全。
+﻿//! 有界异步 IPC：固定容量环形队列 + 阻塞/超时 + ISR 安全。
 //!
 //! # 语义（第一版）
 //!
@@ -99,11 +99,7 @@ pub enum Timeout {
 /// 计算绝对截止 tick；`None` 表示无限等待。
 #[inline]
 fn deadline_of(timeout: Timeout) -> Option<u32> {
-    match timeout {
-        Timeout::Immediate => Some(time::ticks()),
-        Timeout::Ticks(n) => Some(time::ticks().wrapping_add(n).max(1)),
-        Timeout::Forever => None,
-    }
+    crate::kernel::wait::deadline_of(timeout)
 }
 
 /// 固定容量环形消息队列。

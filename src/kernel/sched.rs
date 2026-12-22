@@ -1,4 +1,4 @@
-//! 固定优先级抢占式调度器（M5）。
+﻿//! 固定优先级抢占式调度器（M5）。
 //!
 //! # 职责边界
 //!
@@ -47,6 +47,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
+use crate::kernel::percpu::PerCpu;
 use crate::kernel::port;
 use crate::kernel::task::{Task, TaskState, TaskTable, WaitKind, WakeReason};
 use crate::kernel::time;
@@ -62,24 +63,24 @@ pub const MAX_TASKS: usize = 19;
 const _: () = assert!(MAX_TASKS <= 32);
 
 /// 全局任务表。槽位由 [`register`] 在启动阶段填充。
-static TASKS: TaskTable<MAX_TASKS> = TaskTable::empty();
+static TASKS: PerCpu<TaskTable<MAX_TASKS>> = PerCpu::new(TaskTable::empty());
 
 /// 就绪位图：bit i 置位 ⇔ 任务 i 处于 `Ready` 且可以被选中。
 /// **正在运行的任务对应的位必须为 0。**
-static READY: AtomicU32 = AtomicU32::new(0);
+static READY: PerCpu<AtomicU32> = PerCpu::new(AtomicU32::new(0));
 
 /// 当前运行任务的下标。启动前为 0，启动时由 [`start_first`] 重新选定。
-static CURRENT: AtomicUsize = AtomicUsize::new(0);
+static CURRENT: PerCpu<AtomicUsize> = PerCpu::new(AtomicUsize::new(0));
 
 /// 已注册的任务数。
-static COUNT: AtomicUsize = AtomicUsize::new(0);
+static COUNT: PerCpu<AtomicUsize> = PerCpu::new(AtomicUsize::new(0));
 
 /// K12：启用了每任务栈底护栏的任务个数。
-static GUARDED_TASKS: AtomicUsize = AtomicUsize::new(0);
+static GUARDED_TASKS: PerCpu<AtomicUsize> = PerCpu::new(AtomicUsize::new(0));
 
 /// 空闲任务的下标（`usize::MAX` = 尚未登记）。[`terminate`] 拒绝终止它：空闲任务被删掉后，
 /// 一旦所有任务都阻塞就再也没有可运行者（调度器选不出任何就绪任务，系统停摆）。
-static IDLE_INDEX: AtomicUsize = AtomicUsize::new(usize::MAX);
+static IDLE_INDEX: PerCpu<AtomicUsize> = PerCpu::new(AtomicUsize::new(usize::MAX));
 
 /// K15（节拍热路径减负）：**已知最早的有限超时截止 tick**（0 = 当前没有任何有限超时等待）。
 ///
@@ -107,12 +108,12 @@ pub fn deadline_reached(now: u32, deadline: u32) -> bool {
 
 #[inline]
 fn set_ready_bit(index: usize) {
-    READY.fetch_or(1u32 << index, Ordering::AcqRel);
+    READY.get().fetch_or(1u32 << index, Ordering::AcqRel);
 }
 
 #[inline]
 fn clear_ready_bit(index: usize) {
-    READY.fetch_and(!(1u32 << index), Ordering::AcqRel);
+    READY.get().fetch_and(!(1u32 << index), Ordering::AcqRel);
 }
 
 /// 读取任务 `index` 的**有效**优先级（含优先级继承提升）；不存在的槽返回 0。
@@ -121,7 +122,7 @@ fn clear_ready_bit(index: usize) {
 /// 最容易写错、也最难在日志里看出来的地方。
 #[inline]
 fn priority_of(index: usize) -> u8 {
-    TASKS
+    TASKS.get()
         .get(index)
         .map(|t| t.effective_priority())
         .unwrap_or(0)
@@ -129,13 +130,13 @@ fn priority_of(index: usize) -> u8 {
 
 /// 就绪位图里当前最高优先级。空位图返回 `None`。
 pub fn highest_ready_priority() -> Option<u8> {
-    let mask = READY.load(Ordering::Acquire);
+    let mask = READY.get().load(Ordering::Acquire);
     let mut best: Option<u8> = None;
     let mut m = mask;
     while m != 0 {
         let i = m.trailing_zeros() as usize;
         m &= m - 1;
-        if let Some(t) = TASKS.get(i) {
+        if let Some(t) = TASKS.get().get(i) {
             let p = t.effective_priority();
             if best.map_or(true, |b| p > b) {
                 best = Some(p);
@@ -163,20 +164,20 @@ pub fn highest_ready_priority() -> Option<u8> {
 /// 的抢占语义）。
 pub fn register(index: usize, task: Task) -> bool {
     port::critical(|| {
-        let count = COUNT.load(Ordering::Acquire);
+        let count = COUNT.get().load(Ordering::Acquire);
         if index > count {
             return false;
         }
         task.mark_ready();
         if index == count {
             // 先写状态、再置位图：任何看到位图置位的调度决策都能看到 Ready 状态。
-            if !TASKS.install_at(index, task) {
+            if !TASKS.get().install_at(index, task) {
                 return false;
             }
-            COUNT.store(index + 1, Ordering::Release);
+            COUNT.get().store(index + 1, Ordering::Release);
         } else {
             // 槽位复用：replace_at 内部只接受已退役的 TCB（在役任务返回 false）。
-            if !TASKS.replace_at(index, task) {
+            if !TASKS.get().replace_at(index, task) {
                 return false;
             }
         }
@@ -197,12 +198,12 @@ pub fn register(index: usize, task: Task) -> bool {
 /// 同一个临界区内调用（`tasks::task_create` 就是这样做的），以免两个创建者选中同一槽位。
 pub fn vacant_slot() -> Option<usize> {
     port::critical(|| {
-        let count = COUNT.load(Ordering::Acquire);
-        let cur = CURRENT.load(Ordering::Acquire);
+        let count = COUNT.get().load(Ordering::Acquire);
+        let cur = CURRENT.get().load(Ordering::Acquire);
         let mut i = 0;
         while i < count {
             if i != cur
-                && let Some(t) = TASKS.get(i)
+                && let Some(t) = TASKS.get().get(i)
                 && t.is_retired()
             {
                 return Some(i);
@@ -216,7 +217,7 @@ pub fn vacant_slot() -> Option<usize> {
 /// 已注册的任务数。
 #[inline]
 pub fn task_count() -> usize {
-    COUNT.load(Ordering::Acquire)
+    COUNT.get().load(Ordering::Acquire)
 }
 
 /// 任务表容量（编译期上限）。
@@ -228,27 +229,27 @@ pub fn capacity() -> usize {
 /// 当前运行任务的槽位下标。
 #[inline]
 pub fn current_index() -> usize {
-    CURRENT.load(Ordering::Acquire)
+    CURRENT.get().load(Ordering::Acquire)
 }
 
 /// 取当前任务的 TCB。
 pub fn current_task() -> Option<&'static Task> {
-    TASKS.get(current_index())
+    TASKS.get().get(current_index())
 }
 
 /// 取第 `index` 个任务的 TCB。
 pub fn task_at(index: usize) -> Option<&'static Task> {
-    TASKS.get(index)
+    TASKS.get().get(index)
 }
 
 /// 槽位下标 → 调试名字。
 pub fn task_name(index: usize) -> Option<&'static str> {
-    TASKS.get(index).map(|t| t.name())
+    TASKS.get().get(index).map(|t| t.name())
 }
 
 /// 当前就绪位图（诊断用）。
 pub fn ready_mask() -> u32 {
-    READY.load(Ordering::Acquire)
+    READY.get().load(Ordering::Acquire)
 }
 
 /// 调度器是否已经选定首个任务。
@@ -262,11 +263,11 @@ pub fn is_started() -> bool {
 ///
 /// 返回 `None` 表示没有可运行任务（正常运行时不可能：空闲任务永远就绪）。
 fn pick_next(prev: usize) -> Option<usize> {
-    let mask = READY.load(Ordering::Acquire);
+    let mask = READY.get().load(Ordering::Acquire);
     if mask == 0 {
         return None;
     }
-    let count = COUNT.load(Ordering::Acquire);
+    let count = COUNT.get().load(Ordering::Acquire);
     if count == 0 {
         return None;
     }
@@ -279,7 +280,7 @@ fn pick_next(prev: usize) -> Option<usize> {
         if mask & (1u32 << i) == 0 {
             continue;
         }
-        let Some(t) = TASKS.get(i) else { continue };
+        let Some(t) = TASKS.get().get(i) else { continue };
         let p = t.effective_priority();
         match best {
             None => best = Some((p, i)),
@@ -298,19 +299,19 @@ pub fn start_first() -> (usize, usize) {
     let result = port::critical(|| {
         // 初始时所有已注册任务都在就绪位图里，prev 取一个不存在的哨兵位置
         // （COUNT-1）会让轮转从 0 开始扫描；直接用 pick_next 的循环语义：
-        let prev = COUNT.load(Ordering::Acquire).saturating_sub(1);
+        let prev = COUNT.get().load(Ordering::Acquire).saturating_sub(1);
         // 为了让同优先级时从 0 号开始，先把 prev 设为 count-1。
         let index = pick_next_from_zero(prev);
         let Some(index) = index else {
             return (0usize, 0usize);
         };
-        let Some(task) = TASKS.get(index) else {
+        let Some(task) = TASKS.get().get(index) else {
             return (0, 0);
         };
         clear_ready_bit(index);
         task.mark_running();
         task.reload_slice();
-        CURRENT.store(index, Ordering::Release);
+        CURRENT.get().store(index, Ordering::Release);
         STARTED.store(true, Ordering::Release);
         (index, task.context())
     });
@@ -319,13 +320,13 @@ pub fn start_first() -> (usize, usize) {
 
 /// `start_first` 的辅助：从 0 号开始找最高优先级（同优先级取最小下标）。
 fn pick_next_from_zero(_prev: usize) -> Option<usize> {
-    let mask = READY.load(Ordering::Acquire);
-    let count = COUNT.load(Ordering::Acquire);
+    let mask = READY.get().load(Ordering::Acquire);
+    let count = COUNT.get().load(Ordering::Acquire);
     let mut best: Option<(u8, usize)> = None;
     let mut i = 0;
     while i < count {
         if mask & (1u32 << i) != 0
-            && let Some(t) = TASKS.get(i)
+            && let Some(t) = TASKS.get().get(i)
         {
             let p = t.effective_priority();
             if best.map_or(true, |(bp, _)| p > bp) {
@@ -380,10 +381,10 @@ fn recompute_earliest_timeout() {
     let mut best: u32 = 0;
     let mut best_dist: u32 = 0;
     port::critical(|| {
-        let count = COUNT.load(Ordering::Acquire);
+        let count = COUNT.get().load(Ordering::Acquire);
         let mut i = 0;
         while i < count {
-            if let Some(t) = TASKS.get(i) {
+            if let Some(t) = TASKS.get().get(i) {
                 let deadline = t.wake_tick();
                 if t.state() == Some(TaskState::Blocked) && deadline != 0 {
                     let dist = deadline.wrapping_sub(now);
@@ -418,7 +419,7 @@ pub fn on_tick() -> bool {
             return;
         }
         let now = time::ticks();
-        let count = COUNT.load(Ordering::Acquire);
+        let count = COUNT.get().load(Ordering::Acquire);
 
         // 1. 超时唤醒。K15：先查 `EARLIEST_TIMEOUT` 这个保守下界——绝大多数拍里没有任何任务到期
         //    （缓存为 0 或尚未到点），直接跳到软件定时器与时间片；只有到点时才做 O(N) 全表扫描，
@@ -428,7 +429,7 @@ pub fn on_tick() -> bool {
             let mut any = false;
             let mut i = 0;
             while i < count {
-                if let Some(t) = TASKS.get(i) {
+                if let Some(t) = TASKS.get().get(i) {
                     let blocked = t.state() == Some(TaskState::Blocked);
                     let deadline = t.wake_tick();
                     if blocked && deadline != 0 && deadline_reached(now, deadline) {
@@ -451,9 +452,9 @@ pub fn on_tick() -> bool {
         let _fired = crate::kernel::timer::on_tick(now);
 
         // 2. 当前任务的时间片。
-        let cur = CURRENT.load(Ordering::Relaxed);
+        let cur = CURRENT.get().load(Ordering::Relaxed);
         let mut cur_prio: Option<u8> = None;
-        if let Some(t) = TASKS.get(cur) {
+        if let Some(t) = TASKS.get().get(cur) {
             if t.state() == Some(TaskState::Running) {
                 // K11：每一拍把 1 tick 的 CPU 时间记给当时正在运行的任务（按需归账，无副作用）。
                 t.bump_cpu_ticks();
@@ -461,7 +462,7 @@ pub fn on_tick() -> bool {
                 if t.tick_slice() == 0 {
                     t.reload_slice();
                     // 只有存在同优先级就绪同伴时才需要轮转。
-                    let mask = READY.load(Ordering::Acquire);
+                    let mask = READY.get().load(Ordering::Acquire);
                     let mut m = mask;
                     while m != 0 {
                         let j = m.trailing_zeros() as usize;
@@ -491,11 +492,11 @@ pub fn on_tick() -> bool {
 pub fn next_wakeup() -> Option<u32> {
     let now = time::ticks();
     port::critical(|| {
-        let count = COUNT.load(Ordering::Acquire);
+        let count = COUNT.get().load(Ordering::Acquire);
         let mut best: Option<u32> = None;
         let mut i = 0;
         while i < count {
-            if let Some(t) = TASKS.get(i) {
+            if let Some(t) = TASKS.get().get(i) {
                 let deadline = t.wake_tick();
                 if t.state() == Some(TaskState::Blocked)
                     && deadline != 0
@@ -536,10 +537,10 @@ pub fn wake_expired() -> bool {
             return;
         }
         let now = time::ticks();
-        let count = COUNT.load(Ordering::Acquire);
+        let count = COUNT.get().load(Ordering::Acquire);
         let mut i = 0;
         while i < count {
-            if let Some(t) = TASKS.get(i) {
+            if let Some(t) = TASKS.get().get(i) {
                 let blocked = t.state() == Some(TaskState::Blocked);
                 let deadline = t.wake_tick();
                 if blocked && deadline != 0 && deadline_reached(now, deadline) {
@@ -568,10 +569,10 @@ pub fn wake_expired() -> bool {
 /// - 时间片不变（仍为创建时确定的 `base_slice`）。
 pub fn set_priority(index: usize, priority: u8) -> bool {
     port::critical(|| {
-        if index >= COUNT.load(Ordering::Acquire) {
+        if index >= COUNT.get().load(Ordering::Acquire) {
             return false;
         }
-        let Some(t) = TASKS.get(index) else {
+        let Some(t) = TASKS.get().get(index) else {
             return false;
         };
         t.set_priority(priority);
@@ -585,9 +586,9 @@ pub fn set_priority(index: usize, priority: u8) -> bool {
 
 /// 当前是否存在"应当立刻抢占当前任务"的就绪任务。
 pub fn should_preempt() -> bool {
-    let cur = CURRENT.load(Ordering::Acquire);
+    let cur = CURRENT.get().load(Ordering::Acquire);
     match (
-        TASKS.get(cur).and_then(|t| t.state().map(|s| (s, t.effective_priority()))),
+        TASKS.get().get(cur).and_then(|t| t.state().map(|s| (s, t.effective_priority()))),
         highest_ready_priority(),
     ) {
         (Some((TaskState::Running, cp)), Some(hp)) => hp > cp,
@@ -621,13 +622,13 @@ pub fn should_preempt() -> bool {
 /// - 互斥锁解锁/定向移交之后（由 `kernel::sync` 在本函数可见处调用）。
 pub fn recompute_effective_priorities() {
     port::critical(|| {
-        let count = COUNT.load(Ordering::Acquire);
+        let count = COUNT.get().load(Ordering::Acquire);
         if count == 0 {
             return;
         }
         let mut i = 0;
         while i < count {
-            if let Some(t) = TASKS.get(i) {
+            if let Some(t) = TASKS.get().get(i) {
                 t.set_effective_priority(t.priority());
             }
             i += 1;
@@ -639,13 +640,13 @@ pub fn recompute_effective_priorities() {
             let mut changed: bool = false;
             let mut j = 0;
             while j < count {
-                if let Some(t) = TASKS.get(j) {
+                if let Some(t) = TASKS.get().get(j) {
                     if t.state() == Some(TaskState::Blocked)
                         && t.wait_kind() == Some(WaitKind::Mutex)
                     {
                         let owner = t.wait_owner();
                         if owner < count
-                            && let Some(o) = TASKS.get(owner)
+                            && let Some(o) = TASKS.get().get(owner)
                         {
                             let want = t.effective_priority();
                             if o.effective_priority() < want {
@@ -677,7 +678,7 @@ pub fn select_highest_waiter(waiters: u32) -> Option<usize> {
         if i >= MAX_TASKS {
             continue;
         }
-        let Some(t) = TASKS.get(i) else { continue };
+        let Some(t) = TASKS.get().get(i) else { continue };
         if t.state() != Some(TaskState::Blocked) {
             continue;
         }
@@ -701,8 +702,8 @@ pub fn select_highest_waiter(waiters: u32) -> Option<usize> {
 /// 当它返回时，任务已经再次被调度运行（或被伪唤醒后仍可继续运行）。
 pub fn block_current(kind: WaitKind, timeout_ticks: u32, obj: usize) {
     port::critical(|| {
-        let cur = CURRENT.load(Ordering::Relaxed);
-        if let Some(t) = TASKS.get(cur) {
+        let cur = CURRENT.get().load(Ordering::Relaxed);
+        if let Some(t) = TASKS.get().get(cur) {
             let deadline = if timeout_ticks == 0 {
                 0
             } else {
@@ -726,8 +727,8 @@ pub fn block_current(kind: WaitKind, timeout_ticks: u32, obj: usize) {
 /// 让出 CPU（仍为就绪态）。同优先级有同伴时会轮转到下一个；否则继续运行。
 pub fn yield_now() {
     port::critical(|| {
-        let cur = CURRENT.load(Ordering::Relaxed);
-        if let Some(t) = TASKS.get(cur) {
+        let cur = CURRENT.get().load(Ordering::Relaxed);
+        if let Some(t) = TASKS.get().get(cur) {
             if t.state() == Some(TaskState::Running) {
                 // 置为 Ready，但**不**现在就放进 READY 位图：本任务仍在执行，
                 // 直到 on_context_saved 里才真正离开 CPU 并加入位图。
@@ -741,14 +742,14 @@ pub fn yield_now() {
 /// K12：打开/关闭任务 `index` 的每任务栈底护栏（架构端口在切入该任务时据此编程 MPU）。
 /// 返回 `false` 表示下标越界。
 pub fn set_guarded(index: usize, value: bool) -> bool {
-    if let Some(t) = TASKS.get(index) {
+    if let Some(t) = TASKS.get().get(index) {
         let old = t.stack_guarded();
         if old != value {
             t.set_stack_guarded(value);
             if value {
-                GUARDED_TASKS.fetch_add(1, Ordering::AcqRel);
+                GUARDED_TASKS.get().fetch_add(1, Ordering::AcqRel);
             } else {
-                GUARDED_TASKS.fetch_sub(1, Ordering::AcqRel);
+                GUARDED_TASKS.get().fetch_sub(1, Ordering::AcqRel);
             }
         }
         true
@@ -760,14 +761,14 @@ pub fn set_guarded(index: usize, value: bool) -> bool {
 /// 至少有一个任务启用了每任务栈底护栏（端口据此决定是否接管 MPU 区域 0）。
 #[inline]
 pub fn guards_in_use() -> bool {
-    GUARDED_TASKS.load(Ordering::Acquire) != 0
+    GUARDED_TASKS.get().load(Ordering::Acquire) != 0
 }
 
 /// 当前运行任务是否启用了栈底护栏（切换路径查询）。
 #[inline]
 pub fn current_guarded() -> bool {
-    TASKS
-        .get(CURRENT.load(Ordering::Acquire))
+    TASKS.get()
+        .get(CURRENT.get().load(Ordering::Acquire))
         .map(|t| t.stack_guarded())
         .unwrap_or(false)
 }
@@ -775,8 +776,8 @@ pub fn current_guarded() -> bool {
 /// 当前运行任务的栈范围 `(lower, upper)`；没有当前任务时 `None`。供端口编程每任务 MPU 护栏。
 #[inline]
 pub fn current_stack_bounds() -> Option<(usize, usize)> {
-    TASKS
-        .get(CURRENT.load(Ordering::Acquire))
+    TASKS.get()
+        .get(CURRENT.get().load(Ordering::Acquire))
         .map(|t| (t.stack_lower(), t.stack_upper()))
 }
 
@@ -784,7 +785,7 @@ pub fn current_stack_bounds() -> Option<(usize, usize)> {
 ///
 /// 返回 `false` 表示下标越界。
 pub fn set_unprivileged(index: usize, value: bool) -> bool {
-    if let Some(t) = TASKS.get(index) {
+    if let Some(t) = TASKS.get().get(index) {
         t.set_unprivileged(value);
         true
     } else {
@@ -795,8 +796,8 @@ pub fn set_unprivileged(index: usize, value: bool) -> bool {
 /// 当前运行任务是否以非特权线程模式运行（架构端口在每次切入任务时查询）。
 #[inline]
 pub fn current_unprivileged() -> bool {
-    TASKS
-        .get(CURRENT.load(Ordering::Acquire))
+    TASKS.get()
+        .get(CURRENT.get().load(Ordering::Acquire))
         .map(|t| t.unprivileged())
         .unwrap_or(false)
 }
@@ -805,7 +806,7 @@ pub fn current_unprivileged() -> bool {
 #[inline]
 /// KI-001：登记任务 `index` 的私有数据区 `[lower, upper)`（字节；`0,0` = 清除）。
 pub fn set_data_region(index: usize, lower: usize, upper: usize) -> bool {
-    if let Some(t) = TASKS.get(index) {
+    if let Some(t) = TASKS.get().get(index) {
         t.set_data_region(lower, upper);
         true
     } else {
@@ -819,7 +820,7 @@ pub fn current_data_region() -> Option<(usize, usize)> {
 }
 
 pub fn is_unprivileged(index: usize) -> bool {
-    TASKS.get(index).map(|t| t.unprivileged()).unwrap_or(false)
+    TASKS.get().get(index).map(|t| t.unprivileged()).unwrap_or(false)
 }
 
 /// 当前任务永久退出（`SYS_EXIT` / 任务删除 / 违规任务终止的统一内核出口）。
@@ -839,8 +840,8 @@ pub fn is_unprivileged(index: usize) -> bool {
 /// 共享状态的死循环（见 `tasks::task_delete_self`）。
 pub fn exit_current() {
     port::critical(|| {
-        let cur = CURRENT.load(Ordering::Relaxed);
-        if let Some(t) = TASKS.get(cur) {
+        let cur = CURRENT.get().load(Ordering::Relaxed);
+        if let Some(t) = TASKS.get().get(cur) {
             // 先移交锁（此时本任务仍是这些锁的 owner 下标），再退役 TCB。
             let _ = crate::kernel::sync::release_mutexes_owned_by(cur);
             t.mark_dormant();
@@ -873,18 +874,18 @@ pub fn exit_current() {
 /// 登记空闲任务的下标（`tasks::start_scheduler` / 自测套件在注册 idle 后调用）。之后
 /// [`terminate`] 会拒绝终止它。
 pub fn set_idle(index: usize) {
-    IDLE_INDEX.store(index, Ordering::Release);
+    IDLE_INDEX.get().store(index, Ordering::Release);
 }
 
 /// 空闲任务下标（`None` = 尚未登记）。
 pub fn idle_index() -> Option<usize> {
-    let i = IDLE_INDEX.load(Ordering::Acquire);
+    let i = IDLE_INDEX.get().load(Ordering::Acquire);
     if i == usize::MAX { None } else { Some(i) }
 }
 
 pub fn terminate(index: usize) -> bool {
     // 空闲任务不可终止（它是"没有别的任务可跑"时的兜底；删掉它系统就没有可运行者了）。
-    if IDLE_INDEX.load(Ordering::Acquire) == index {
+    if IDLE_INDEX.get().load(Ordering::Acquire) == index {
         return false;
     }
     let me = current_index();
@@ -896,7 +897,7 @@ pub fn terminate(index: usize) -> bool {
     let mut did = false;
     let mut preempt = false;
     port::critical(|| {
-        let Some(t) = TASKS.get(index) else { return };
+        let Some(t) = TASKS.get().get(index) else { return };
         if t.is_retired() || t.state() == Some(TaskState::Dormant) {
             return;
         }
@@ -931,11 +932,11 @@ pub fn terminate(index: usize) -> bool {
 /// 高水位（`COUNT`），任务删除后不会下降；本函数统计 `COUNT` 范围内未退役的 TCB。
 pub fn live_task_count() -> usize {
     port::critical(|| {
-        let count = COUNT.load(Ordering::Acquire);
+        let count = COUNT.get().load(Ordering::Acquire);
         let mut live = 0;
         let mut i = 0;
         while i < count {
-            if let Some(t) = TASKS.get(i)
+            if let Some(t) = TASKS.get().get(i)
                 && !t.is_retired()
             {
                 live += 1;
@@ -956,7 +957,7 @@ pub fn wake(index: usize) -> bool {
     }
     let mut preempt = false;
     let woke = port::critical(|| {
-        let Some(t) = TASKS.get(index) else { return false };
+        let Some(t) = TASKS.get().get(index) else { return false };
         if t.state() != Some(TaskState::Blocked) {
             return false;
         }
@@ -985,7 +986,7 @@ pub fn wake_highest_waiter(waiters: u32) -> Option<usize> {
         let Some(index) = select_highest_waiter(waiters) else {
             return None;
         };
-        let t = TASKS.get(index)?;
+        let t = TASKS.get().get(index)?;
         t.set_wake_reason(WakeReason::Event);
         t.clear_wait();
         t.mark_ready();
@@ -1014,7 +1015,7 @@ pub fn wake_all(waiters: u32) {
             if i >= MAX_TASKS {
                 continue;
             }
-            let Some(t) = TASKS.get(i) else { continue };
+            let Some(t) = TASKS.get().get(i) else { continue };
             if t.state() != Some(TaskState::Blocked) {
                 continue;
             }
@@ -1100,12 +1101,12 @@ pub fn delay_until(deadline: u32) {
 /// 5. 返回其上下文句柄。
 pub fn on_context_saved(saved: usize) -> usize {
     port::critical(|| {
-        let prev = CURRENT.load(Ordering::Acquire);
-        let count = COUNT.load(Ordering::Acquire);
+        let prev = CURRENT.get().load(Ordering::Acquire);
+        let count = COUNT.get().load(Ordering::Acquire);
         if count == 0 || !STARTED.load(Ordering::Acquire) {
             return saved;
         }
-        if let Some(prev_task) = TASKS.get(prev) {
+        if let Some(prev_task) = TASKS.get().get(prev) {
             // K3 运行时栈溢出检测：被换出的任务栈底哨兵必须完好。任务在运行期间把栈
             // 用到越过下界时，最低一个字会被覆盖 → 在这里（每次换出）发现并快速失败，
             // 而不是让栈悄悄踩坏相邻的静态量。正常路径只多一次 volatile 读 + 比较。
@@ -1134,11 +1135,11 @@ pub fn on_context_saved(saved: usize) -> usize {
             return saved;
         };
         clear_ready_bit(next);
-        if let Some(next_task) = TASKS.get(next) {
+        if let Some(next_task) = TASKS.get().get(next) {
             next_task.mark_running();
             // 被选中的任务总是获得完整的新时间片。
             next_task.reload_slice();
-            CURRENT.store(next, Ordering::Release);
+            CURRENT.get().store(next, Ordering::Release);
             next_task.context()
         } else {
             saved
@@ -1158,7 +1159,7 @@ pub fn on_context_saved(saved: usize) -> usize {
 /// `wait_obj`：通知等待者登记的是**自己 TCB 的地址**（见 [`notify_wait_bits`]），信号量
 /// 等待者登记的是信号量对象地址，两者不会相等。
 fn notify_wake_if_waiting(index: usize) {
-    let Some(t) = TASKS.get(index) else { return };
+    let Some(t) = TASKS.get().get(index) else { return };
     if t.state() == Some(TaskState::Blocked)
         && t.wait_kind() == Some(WaitKind::Notification)
         && t.wait_obj() == t as *const Task as usize
@@ -1175,7 +1176,7 @@ fn notify_wake_if_waiting(index: usize) {
 pub fn notify_bits(index: usize, bits: u32) -> bool {
     let mut done = false;
     port::critical(|| {
-        let Some(t) = TASKS.get(index) else { return };
+        let Some(t) = TASKS.get().get(index) else { return };
         if t.is_retired() {
             return;
         }
@@ -1194,7 +1195,7 @@ pub fn notify_bits(index: usize, bits: u32) -> bool {
 pub fn notify_give(index: usize) -> bool {
     let mut done = false;
     port::critical(|| {
-        let Some(t) = TASKS.get(index) else { return };
+        let Some(t) = TASKS.get().get(index) else { return };
         if t.is_retired() {
             return;
         }
@@ -1210,7 +1211,7 @@ pub fn notify_give(index: usize) -> bool {
 pub fn notify_set(index: usize, value: u32) -> bool {
     let mut done = false;
     port::critical(|| {
-        let Some(t) = TASKS.get(index) else { return };
+        let Some(t) = TASKS.get().get(index) else { return };
         if t.is_retired() {
             return;
         }
@@ -1223,7 +1224,7 @@ pub fn notify_set(index: usize, value: u32) -> bool {
 
 /// 读任务 `index` 的当前通知值（诊断/自测用；不消费）。`None` = 下标非法或已退役。
 pub fn notify_value(index: usize) -> Option<u32> {
-    TASKS
+    TASKS.get()
         .get(index)
         .filter(|t| !t.is_retired())
         .map(|t| t.notify_value())
@@ -1357,7 +1358,7 @@ pub fn notify_take(
 
 /// 以人类可读的名字返回状态（只用 ASCII 标识符，供自测/日志用）。
 pub fn state_tag(index: usize) -> &'static str {
-    match TASKS.get(index).and_then(|t| t.state()) {
+    match TASKS.get().get(index).and_then(|t| t.state()) {
         Some(TaskState::Dormant) => "DORMANT",
         Some(TaskState::Ready) => "READY",
         Some(TaskState::Running) => "RUNNING",

@@ -1,4 +1,4 @@
-//! 架构无关的内核核心。
+﻿//! 架构无关的内核核心。
 //!
 //! # 目录职责（本项目最重要的分层约束之一）
 //!
@@ -42,7 +42,11 @@
 //! 这些模块的同一份代码在 Cortex-M4（QEMU mps2-an386）与 RISC-V RV32（QEMU virt）
 //! 上被同一套自测套件验证（见 `src/selftest.rs` 与 `docs/`）。
 
+pub mod event;
 pub mod ipc;
+pub mod mailbox;
+pub mod wait;
+pub mod percpu;
 pub mod port;
 pub mod sched;
 pub mod sync;

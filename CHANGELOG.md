@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+- **M3-2 Kernel 成熟化（2026-12-23）**：新增 `src/kernel/percpu.rs`（`PerCpu<T>`/`MAX_CPUS=1`/`cpu_id`），`sched` 的 `TASKS/READY/CURRENT/COUNT/GUARDED_TASKS/IDLE_INDEX` 与 `port` 的 `CRITICAL_DEPTH/SWITCH_PENDING` 迁入 `PerCpu`（公开 API 与单核行为不变）；新增 `src/kernel/wait.rs`（`deadline_of`/`remaining_ticks`/`arm_wait`/`disarm_wait`/`wake_one`/`wake_all` 统一等待模型，`ipc::deadline_of` 委托）；新增 `src/kernel/event.rs`（`Event` 事件组）与 `src/kernel/mailbox.rs`（`Mailbox<WORDS>` 单槽邮箱），`WaitKind` 增 `Event`；selftest 增 `api.event_group`/`api.mailbox`/`kernel.percpu_single_core`（双 ISA）。验证：QEMU ARM 44/44（含纯度）、RISC-V 35/35、F405 实机见 evidence。
+
 - **M3-1 外设配置规整化（2026-12-23）**：`boards/kestrel_f405/peripherals.rs::BOARD_PERIPHERALS` 成为唯一外设事实来源（实例+引脚+`default_cfg`），删除 `config.rs` 的 `has_usart1/has_spi1/has_i2c1` 重复能力布尔；`src/platform/stm32f4/pinmux.rs` 新增 `af_for_usart/af_for_spi/af_for_i2c` 作为 AF 号唯一来源（驱动不再写死 7/5/4）；新增 `src/platform/config.rs`（`UartConfig`/`I2cConfig`/`TimerConfig` + `SpiConfig`/`DmaConfig` 别名）并由 `hal::config` 统一再导出；HAL 新增 `Serial::init_with`/`I2c::init_with`/`HardwareTimer::start_with`，Board 资源包装改用配置结构并加 `*_default()`；文档 `docs/architecture/m3-1-peripheral-config.md`。验证：QEMU ARM 41/41（含纯度）、RISC-V 32/32、F405 实机 57/57（一次 KI-037 瞬态重跑后；日志见 evidence）。
 
 - **M3-0 审计文档（2026-12-23）**：新增 [m3-kernel-audit.md](docs/architecture/m3-kernel-audit.md) 与 [m3-hal-audit.md](docs/architecture/m3-hal-audit.md)——基于 F405 release 57/57 @ `d6e98bb` 证据的 Kernel/HAL 成熟度审计（状态、源码位置、未验证项、架构风险与配置分散清单）。仅文档，不改代码。

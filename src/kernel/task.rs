@@ -102,6 +102,8 @@ pub enum WaitKind {
     Mutex,
     /// 等待计数信号量（`Semaphore::take`）。
     Notification,
+    /// 等待事件组（`Event::wait`，M3-2）。
+    Event,
 }
 
 impl WaitKind {
@@ -113,6 +115,7 @@ impl WaitKind {
             WaitKind::Receive => 3,
             WaitKind::Mutex => 4,
             WaitKind::Notification => 5,
+            WaitKind::Event => 6,
         }
     }
 
@@ -124,6 +127,7 @@ impl WaitKind {
             3 => Some(WaitKind::Receive),
             4 => Some(WaitKind::Mutex),
             5 => Some(WaitKind::Notification),
+            6 => Some(WaitKind::Event),
             _ => None,
         }
     }

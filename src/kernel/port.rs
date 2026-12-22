@@ -1,4 +1,4 @@
-//! 内核与架构端口之间的唯一契约：**函数指针**，不是类型或寄存器。
+﻿//! 内核与架构端口之间的唯一契约：**函数指针**，不是类型或寄存器。
 //!
 //! # 为什么用钩子而不是直接调用 `arch`
 //!
@@ -30,6 +30,8 @@
 //! 立刻显形，而不是表现为"任务永远不让出"。
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+
+use crate::kernel::percpu::PerCpu;
 
 /// 一次"请在本安全边界重新调度"的请求。
 type SwitchHook = fn();
@@ -131,10 +133,10 @@ pub fn is_installed() -> bool {
 }
 
 /// 当前嵌套临界区深度。只有最外层退出时才允许真正请求切换。
-static CRITICAL_DEPTH: AtomicU32 = AtomicU32::new(0);
+static CRITICAL_DEPTH: PerCpu<AtomicU32> = PerCpu::new(AtomicU32::new(0));
 
 /// 在临界区内被请求、尚未提交给端口的切换。
-static SWITCH_PENDING: AtomicBool = AtomicBool::new(false);
+static SWITCH_PENDING: PerCpu<AtomicBool> = PerCpu::new(AtomicBool::new(false));
 
 /// 直接调用端口注册的切换钩子（不做延迟）。
 fn invoke_switch_hook() {
@@ -165,8 +167,8 @@ fn invoke_switch_hook() {
 ///   让后续任务在 `MIE = 0` 下运行 —— 表现为"一切正常，但定时器再也不触发"。
 #[inline]
 pub fn request_switch() {
-    if CRITICAL_DEPTH.load(Ordering::Acquire) > 0 {
-        SWITCH_PENDING.store(true, Ordering::Release);
+    if CRITICAL_DEPTH.get().load(Ordering::Acquire) > 0 {
+        SWITCH_PENDING.get().store(true, Ordering::Release);
         return;
     }
     invoke_switch_hook();
@@ -204,12 +206,12 @@ pub fn critical<T>(f: impl FnOnce() -> T) -> T {
     // 增减深度，不碰中断寄存器；从中断里调用 `critical` 时 `save_fn()` 读到的本来就是
     // 屏蔽态，忽略其令牌也是正确的。
     let token = save_fn();
-    let prev_depth = CRITICAL_DEPTH.fetch_add(1, Ordering::AcqRel);
+    let prev_depth = CRITICAL_DEPTH.get().fetch_add(1, Ordering::AcqRel);
     let result = f();
-    let depth = CRITICAL_DEPTH.fetch_sub(1, Ordering::AcqRel) - 1;
+    let depth = CRITICAL_DEPTH.get().fetch_sub(1, Ordering::AcqRel) - 1;
     if prev_depth == 0 {
         restore_fn(token);
-        if depth == 0 && SWITCH_PENDING.swap(false, Ordering::AcqRel) {
+        if depth == 0 && SWITCH_PENDING.get().swap(false, Ordering::AcqRel) {
             // 最外层临界区已退出、中断已恢复：此刻才是安全的切换点。
             invoke_switch_hook();
         }
