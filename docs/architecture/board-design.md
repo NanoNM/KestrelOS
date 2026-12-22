@@ -1,4 +1,4 @@
-# Board 层设计（board-design）
+﻿# Board 层设计（board-design）
 
 > 状态：M1 已落地 `boards/kestrel_f405/`（真实板）与 `boards/qemu_mock/`（仅仿真）。**M1.2 起**：`Board::claim()` 全局唯一、
 > `Board: !Copy`、`split() -> BoardResources` 给出 move-only 资源包装（详见 [m1-2-ownership-design.md](m1-2-ownership-design.md) §3 与本文 §4.1/§6）。
@@ -22,8 +22,8 @@ Board 是**一块具体开发板的硬件描述与资源组织层**：
 | --- | --- | --- |
 | `mod.rs` | `Board`（字段私有、`!Copy`）+ `Board::claim()`（`AtomicBool` 全局一次）+ `name()/config()/split()` + 资源包装 `LedResource/ButtonResource/Spi1Resource/Usart1Resource/I2c1Resource`（消费式 `into_output/into_input/into_bus/into_parts/into_device/into_serial/into_i2c`）+ `BoardError{NotPresent,Unsupported,AlreadyClaimed}` + 类型别名 `HalLedOutput/HalButtonInput` | 模板固定；换板一般只改下面三个私有模块 |
 | `pins.rs`（私有模块） | 板级引脚常量：`LED1=PB12`、`LED2=PB13`、`BUTTON=PD8`、`USART1_TX/RX`、`SPI1_SCK/MISO/MOSI/CS`、`I2C1_SCL/SDA` | ✅ 主要修改处 |
-| `peripherals.rs`（私有模块） | 外设实例选择 + 引脚组：`BoardPeripherals{usart1,spi1,i2c1}`、`UartPins/SpiPins/I2cPins`、`BOARD_PERIPHERALS`（不对外公开，应用只能经 `split()` 拿资源包装） | ✅ 选实例/换脚时改 |
-| `config.rs` | `BOARD_NAME`、`BoardConfig`（节拍、HSE、控制台、能力声明 `has_usart1/has_spi1/has_i2c1/has_i2c_devices/led_count/has_button`） | ✅ 改时钟/能力声明处 |
+| `peripherals.rs`（私有模块） | **M3-1 单一外设事实来源**：外设实例 + 引脚组 + 默认配置：`BoardPeripherals{usart1,spi1,i2c1}`、`UartPins/SpiPins/I2cPins`（含 `default_cfg`）、`BOARD_PERIPHERALS`（不对外公开，应用只能经 `split()` 拿资源包装） | ✅ 选实例/换脚/改默认配置时只改这里 |
+| `config.rs` | `BOARD_NAME`、`BoardConfig`（节拍、HSE、控制台、板载人机部件 `led_count/has_button`、`has_i2c_devices`）；**M3-1 起不再有 `has_usart1/has_spi1/has_i2c1`**（外设有无只看 `BOARD_PERIPHERALS`） | ✅ 改板级事实处 |
 
 QEMU mock 板（`boards/qemu_mock/`）只有 `mod.rs/pins.rs/config.rs`：没有真实外设实例，`HalPin = hal::mock::MockPin`，`BOARD_NAME` 明确写 `simulation only … NOT hardware`。
 
@@ -77,8 +77,8 @@ Board 只写**有实机证据的板级事实**；`has_i2c_devices=false`、无�
 | `LedResource`（PB12 / PB13，低有效） | `into_output() -> Result<GpioOutput, HalError>` | `PinClaim` PB12/PB13；推挽输出，初始高（熄灭） |
 | `ButtonResource`（PD8，上拉） | `into_input() -> Result<GpioInput, HalError>` | `PinClaim` PD8；输入上拉 |
 | `Spi1Resource`（SPI1 + PA5/6/7 + CS PA4） | `into_bus(cfg)` / `into_parts(cfg) -> (Spi, GpioOutput)` / `into_device(cfg) -> SpiDeviceCs` | `PeripheralClaim(Spi,0)` + PA5/6/7（`into_parts`/`into_device` 还占 PA4） |
-| `Usart1Resource`（USART1 + PA9/PA10） | `into_serial(baud) -> Result<Serial, HalError>` | `PeripheralClaim(Usart,0)` + PA9/PA10 |
-| `I2c1Resource`（I2C1 + PB6/PB7） | `into_i2c(speed_hz) -> Result<I2c, HalError>` | `PeripheralClaim(I2c,0)` + PB6/PB7 |
+| `Usart1Resource`（USART1 + PA9/PA10） | `into_serial(cfg: UartConfig) -> Result<Serial, HalError>`（另有 `into_serial_default()`） | `PeripheralClaim(Usart,0)` + PA9/PA10 |
+| `I2c1Resource`（I2C1 + PB6/PB7） | `into_i2c(cfg: I2cConfig) -> Result<I2c, HalError>`（另有 `into_i2c_default()`） | `PeripheralClaim(I2c,0)` + PB6/PB7 |
 
 - 未消费的资源直接 `Drop`：不占位图、不写寄存器、不改变引脚状态。
 - `into_*` 失败（引脚被占用/平台不支持/参数非法）时，已取得的局部占用随 Rust `Drop` 自动释放；该包装已被消费，不能重试。

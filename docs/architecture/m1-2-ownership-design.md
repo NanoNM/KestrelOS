@@ -1,4 +1,4 @@
-# KestrelOS M1.2 资源所有权设计（Phase B，已评审，已实施）
+﻿# KestrelOS M1.2 资源所有权设计（Phase B，已评审，已实施）
 
 > 日期：2026-12-22。输入：[m1-2-resource-audit.md](m1-2-resource-audit.md)（Phase A 现状审计，基线 `1505762`）。
 > 本文是 M1.2 的**所有权设计 + 实施结果对照**；状态标注与代码/证据一致：已实现 / 未实现（明确标注）。
@@ -138,7 +138,7 @@ runtime::boot()
 | 位置 | M1.1 | M1.2 |
 | --- | --- | --- |
 | Board | `Board::take() -> Board`（const，任意次），`Board: Copy`；公开字段 `leds/button/peripherals/config/name` | `Board::claim() -> Result<Board, BoardError>`（全局一次）；`Board: !Copy` 字段私有；`name()`/`config()`/`split()` |
-| Board 资源 | `board.led_output(led) -> Option<HalPin>`、`button_input(button)`（可重复调用、每次重新 init） | `split() -> BoardResources { led1: LedResource, led2, button, spi1, usart1, i2c1 }`；`LedResource::into_output() -> Result<HalLedOutput, HalError>`、`ButtonResource::into_input()`、`Spi1Resource::{into_bus, into_parts, into_device}`、`Usart1Resource::into_serial(baud)`、`I2c1Resource::into_i2c(speed)`（全部消费式一次） |
+| Board 资源 | `board.led_output(led) -> Option<HalPin>`、`button_input(button)`（可重复调用、每次重新 init） | `split() -> BoardResources { led1: LedResource, led2, button, spi1, usart1, i2c1 }`；`LedResource::into_output() -> Result<HalLedOutput, HalError>`、`ButtonResource::into_input()`、`Spi1Resource::{into_bus, into_parts, into_device}`、`Usart1Resource::into_serial(cfg: UartConfig)`、`I2c1Resource::into_i2c(cfg: I2cConfig)`（全部消费式一次） |
 | GPIO | `hal::stm32f4::GpioPin`（Copy，输入输出同一个类型），`GpioPin::new(pin)` 不初始化 | `GpioOutput`（OutputPin+StatefulOutputPin）/`GpioInput`（InputPin），`!Copy`；`::new(pin, …) -> Result<_, HalError>`；`into_input(pull)`/`into_output(initial)`；`pin()` |
 | 引脚/外设占用 | 无 | `hal::pin::{PinClaim::claim(port,pin), PeripheralClaim::claim(kind,index), is_claimed, is_peripheral_claimed}` |
 | SPI | `hal::stm32f4::Spi: Copy`；`spi_device(bus, cs_pin: Pin) -> Option<SpiDeviceCs>`；`CsSpiDevice`（总线可复制） | `Spi: !Copy`（占实例+3 引脚，`init -> Result`）；`spi_device(bus: Spi, cs: GpioOutput) -> SpiDeviceCs`；新增 `SharedSpiBus::new/device/with_bus/contention/is_locked`、`SharedSpiDevice::{stats,cs,delay,is_active_low,bus_contention,active_high}`；`CsSpiDevice`/`SharedSpiDevice` 失败后尽力 flush 再释放 CS |

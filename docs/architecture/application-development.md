@@ -1,4 +1,4 @@
-# 应用开发指南（application-development，M1 版）
+﻿# 应用开发指南（application-development，M1 版）
 
 > 状态：M1 把应用代码从 `user/` 迁到 **`applications/`**，默认示例改为通过 **Board** 取资源。**M1.2（本文件末尾「M1.2 资源传递」）**：应用从 Runtime 接收唯一 `Board`、`board.split()` 拆分、把每个任务所需的唯一句柄放进该任务专用的 `DeviceSlot<T>`；任务入口 `take()` 一次；任务**不得**再 `Board::claim()/take()`。下方 M1 章节里的 `Board::take()`/`led_output`/`GpioPin`/`board.peripherals` 写法是历史描述，**当前 API 以文末 M1.2 章节为准**。
 > 注意：应用目前仍是 `kestrel` 库内的模块（由 `src/lib.rs` `#[path = "../applications/mod.rs"]` 挂入，仅 `app` feature），
@@ -54,7 +54,7 @@ _reset / _start（bin/arm.rs 或 bin/riscv.rs）
 1. 新建 `applications/examples/<name>.rs`；`applications/mod.rs` 里 `#[path = "examples/<name>.rs"] mod <name>;`（替换或并存 `my_led`）。
 2. 入口签名 `pub fn main(board: Board) -> !`；创建任务后 `start_scheduler()`（`crate::tasks::*`）。
 3. ~~任务里 `let board = Board::take();`~~（M1 历史写法，**M1.2 已禁止**）；当前写法见文末「M1.2 资源传递」：`main` 里 `board.split()`，任务入口 `SLOT.take()`。
-4. 外设（M1.2）：`let board::BoardResources { spi1, .. } = board.split();` → `let (bus, cs) = spi1.into_parts(spi::Config::mode0(4))?;` → 独占用 `hal::stm32f4::spi_device(bus, cs)`；多设备用 `SharedSpiBus::new(bus)` + 各设备 `GpioOutput` 片选；UART/I2C 类似（`res.usart1.into_serial(baud)`、`res.i2c1.into_i2c(speed)`）。
+4. 外设（M1.2）：`let board::BoardResources { spi1, .. } = board.split();` → `let (bus, cs) = spi1.into_parts(spi::Config::mode0(4))?;` → 独占用 `hal::stm32f4::spi_device(bus, cs)`；多设备用 `SharedSpiBus::new(bus)` + 各设备 `GpioOutput` 片选；UART/I2C 类似（`res.usart1.into_serial(hal::config::UartConfig::new(115_200))`、`res.i2c1.into_i2c(hal::config::I2cConfig::new(100_000))`；也可用 `*_default()` 取板级默认配置）。
 5. 构建/运行：
    - QEMU ARM（mock board）：`./run.sh --app --timeout 3`
    - QEMU RISC-V（mock board；`run.sh` 自动加 `hal,board-qemu-mock`）：`./run.sh --arch riscv --app --timeout 3`
