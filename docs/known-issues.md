@@ -224,6 +224,7 @@
 - **第四、五次复现（2026-12-23 04:25 / 04:33，M3-2 源码 `77480ea` + selftest 布局修复 `22e9a77`）**：两次运行（run 1 + 允许的 1 次重试）**都在同一阶段失败**，此前 55 项断言（含 M3-2 三条新断言 `api.event_group`/`api.mailbox`/`kernel.percpu_single_core`）全部 `[通过]`、无 `[失败]` 行，两次都**没有**输出结论行。原始日志保留：`docs/evidence/f405-release-selftest-60-m3-2-2026-12-23-run1-transient-attach-exception.log`、`…-run2-transient-attach-exception.log`；`results.jsonl` 两条 FAIL 记录**未标 superseded**（没有成功重跑可配对）。按取证件口径只允许重试一次，已停止取证 → **M3-2 的 F405 实机结果：NOT VERIFIED**。
 - **根因补充（2026-12-23，基于日志时序）**：日志能区分两次启动——`hw.sh` 先 `probe-rs reset`，固件启动（boot #1）跑完全部断言到 `m7.iwdg_reset_and_cause` 停喂狗，约 101 ms 后被 IWDG 复位；再启动（boot #2）时该断言读到 `cause=IndependentWatchdog` 后继续跑完整个套件。**失败样例的日志从 boot #1 的横幅开始**（即 `probe-rs attach` 在 boot #1 的 IWDG 复位之前连上），**成功样例只有 boot #2 的完整日志**（attach 在复位之后才连上，故未踩到“目标自复位”这一刻）。所以该偶发取决于「`probe-rs attach` 启动延迟」与「boot #1 跑到 IWDG 复位所需时间」的竞速，与具体断言内容无关；M3-2 新增 3 条断言让 boot #1 略长，只会让竞态窗口略微变大，属概率问题（不是固件回归）。**未改 `check_iwdg()`/`hw.sh`**；根治需改取证脚本的 attach 时机（等 boot #1 复位后再 attach）或把 IWDG 复位原因校验拆成独立模式，均超出本次授权。
 - **取证侧修复（2026-12-23 05:00，用户明确授权改动 `scripts/hw.sh`）**：提交 `a0b701c`——selftest 模式最多 3 次 attach 尝试，**只有本次尝试以 KI-037 会话丢失签名（`Firmware exited unexpectedly` / `Error: Exception`）结束且仍无结论行时才立即重连**（真实断言失败/超时不重连，避免掩盖真实失败）；每次尝试的原始输出按 `===== probe-rs attach 尝试 N/M（selftest）=====` 分段并入同一日志，判定口径不变。离线冒烟（假 `probe-rs`）验证两条路径：签名 + 第 2 次结论 → 重连一次并判通过；真实 `[失败]` 行 → 只跑 1 次、判 exit 1。**实机验证**：`docs/evidence/f405-release-selftest-60-m3-2-2026-12-23.log`（`尝试 1/3`，一次通过 **60/60**）。至此 KI-037 在取证层被消除，固件与 `check_iwdg()` 未改。
+- **重连条件放宽（2026-12-23 05:40，M3-3 调试中，提交 `b460d1e`）**：M3-3 调试时遇到的是另一种"拿不到结论行"——RTT 会话停摆（日志在 ~8 KiB 处被截断、无 `Exception` 行、attach 进程还活着；根因是 `src/rtt.rs` 上行环 8192 字节被填满后 `write()` 丢弃后续消息，已改为 16384）。因此把重连条件从"只认 KI-037 签名"改为**只要本次尝试没拿到结论行就重连一次（最多 3 次尝试）**，每次尝试仍分段保存；判定口径不变（只认固件打印的「自测结论：全部通过」且日志无失败行）。固件真挂死时每次尝试都拿不到结论，判定不会被放宽；`m3-3-dev` 里迭代 4/5/7 三份日志就是当时的截断现场（重连后也未拿到结论，因为没有 RTT 数据可读）。**M3-3 实机验证**：`docs/evidence/f405-release-selftest-64-m3-3-2026-12-23.log`（`尝试 1/3`，一次通过 **64/64**）。
 - **判定依据**：① 同一命令、同一二进制、同一 commit 立即重跑 → `自测结果 : 57/57 通过`、`自测结论：全部通过`（`docs/evidence/f405-release-selftest-57-m2-2026-12-22.log`，`results.jsonl` 中 `57/57 @ 2a31b6c` 记录带 `supersedes_transient_log` 指回本失败日志）；② 失败点位于 M1 就有的 IWDG 测试的**硬件复位瞬间**，与 M2 新增代码无关；③ 失败模式是调试器会话丢失（Exception 帧栈指向复位），不是断言失败。
 - **根因（定位到层次，未改代码）**：该测试会停止喂狗让 IWDG 触发芯片级复位，`probe-rs attach` 在复位发生的瞬间偶发丢失目标/把复位当作异常退出，`hw.sh` 因日志中没有"全部通过"结论行而判 exit 1。属取证工具与"自测中主动复位芯片"这一用例的时序脆弱性，不是固件行为错误；没有证据表明与 M2 改动相关（修复 H743 钩子与改名诊断字段后的最终提交在 F407 上同阶段一次通过）。
 - **规避/后续**：取证脚本遇到该阶段报 `Firmware exited unexpectedly` 时重跑一次即可；不把该次结果当作固件失败。若要根治可在 `scripts/hw.sh` 对 attach 进程在 IWDG 阶段的重连/重试增加处理，或把 IWDG 复位原因校验拆成独立模式——**不在 M2 范围**，仅登记。
@@ -277,6 +278,24 @@
      —— 覆盖：杀掉阻塞在信号量上的任务（且它持有一把内核互斥锁被内核代释放）；该信号量随后 `give` 必须交给活的等待者（证明死任务等待位被摘掉）；新任务复用同一槽位 16 并运行；杀掉一个还就绪的任务（从未运行）。
 - **证据（2026-12-20，QEMU 实跑）**：ARM debug **39/39** ×5、release **39/39** ×5、英文 `all checks passed`；RISC-V debug/release **32/32**（不变）；负向 7 条全过（`recursive/unlock-not-owner/mpu-guard/unpriv/stack-overflow/usage-fault` + RISC-V `mpu-guard/stack-overflow`）。
 - **未完成**：实机（F407）39/39 复测待板子复位（当前 SWD WAIT）；终止空闲任务/同优先级正在运行的任务的边界只做了"当前任务走自删除"这一条；被终止任务的栈上 `Drop` 不运行（与自删除相同，文档已写明）。
+
+### KI-038
+
+- **状态**：🟩 **FIXED** ｜ 严重度：中（DMA 数据面/超时判定）｜ 登记：2026-12-23 第三十八轮（M3-3 实机调试）
+- **goto**：`src/platform/stm32f4/dma.rs`（`Stream::flag_mask`，符号搜索即可）；回归断言 `m3.dma_lifecycle_errors`（`src/selftest.rs` 的 `mod m3`）。
+- **症状**：M3-3 的 `m3.dma_lifecycle_errors` 在 F405 实机上：`DmaMem2Mem::copy_words` 在 DMA2 **stream 6** 上
+  `res=Err(Timeout)` 但 `data_eq=true`、`NDTR=0`（数据已搬完，等待环看不到 TCIF）。
+- **根因**：RM0090 §10.5 的标志寄存器布局——`LISR/LIFCR` 的 stream0..3 在 bit0/6/12/18；
+  `HISR/HIFCR` 的 stream4/5 在 bit0/6，但 **stream6/7 在 bit16/22**（bit12..15 保留）。
+  旧实现统一用 `(index % 4) * 6`，于是 stream6/7 读到/清到的是错的位。受影响的不只是新断言：
+  USART1 TX 用的 DMA2 stream7 在 M2 的 `m2_dma_dataplane` 里被判 "TCIF 不置位/`Err(Timeout)`"
+  （该现象当时被记为 NOT VERIFIED）。
+- **修复方案**：`flag_mask()` 先按 `index < 4` 判断低/高寄存器，高寄存器里再按 `slot < 2 ? slot*6 : 16+(slot-2)*6`
+  分组（低寄存器仍是 `index*6`）。
+- **验证**：F405 实机 `docs/evidence/f405-release-selftest-64-m3-3-2026-12-23.log` ——
+  `m3.dma_lifecycle_errors … mem2mem(copy=true data_eq=true …) ok=true`；同一日志里 M2 的诊断
+  `m2_dma_dataplane` 从 `exchange/write/read` 全 `Err(Timeout)` 变为 `write=Ok(()) read=Ok(1) exchange=Err(Bus)`
+  （仍只是诊断字段，不改成判定）。中间失败日志保留在 `docs/evidence/m3-3-dev/`。
 
 ### KI-031
 - **状态**：🟥 **未修复（OPEN）** ｜ 严重度：高（实机自测证据） ｜ 登记：2026-12-19 第五轮（STM32H743 实机端口）
@@ -545,6 +564,7 @@
 
 | 编号 | 状态 | 一句话 | goto 锚点 |
 | --- | --- | --- | --- |
+| [KI-038](#ki-038) | 🟩 FIXED（第三十八轮，2026-12-23，M3-3：F405 实机验证 64/64） | `platform::stm32f4::dma::Stream::flag_mask()` 把 stream6/7 的标志组按 `(index%4)*6` 算，而 RM0090 §10.5 的 `HISR/HIFCR` 里 stream4/5 在 bit0/6、**stream6/7 在 bit16/22**（bit12..15 保留）→ stream6/7 的 TCIF/错误标志读错位：DMA2 stream6 的 MEM2MEM 数据已搬完却 `wait_done` 超时，USART1 TX（stream7）被 M2 判成"TCIF 不置位"；改为先按 `index<4` 分低/高寄存器再分组 | `src/platform/stm32f4/dma.rs`（`flag_mask`）、自测 `m3.dma_lifecycle_errors`、`docs/evidence/m3-3-dev/README.md` |
 | [KI-031](#ki-031) | 🟩 FIXED（第三十三轮，2026-12-20：F407 + H743 实机均验证） | 实机 debug 自测停滞（每拍内核记账 > 1 ms 节拍周期 → CPU 常驻 SysTick、线程饿死）→ `[profile.dev] opt-level=1` + `kernel::tickstat` 计量 + 断言 `kernel.tick_load_measured`：F407 debug `max=5128 < budget=16000 overruns=0`、**H743 debug `max=10714 < budget=64000 overruns=0`**，两块板 debug 自测均 **40/40** 实机通过 | `Cargo.toml`（`[profile.dev]`）、`src/kernel/tickstat.rs`、`src/arch/armv7m/mod.rs`（`SysTick` 记账）、`docs/ki-031-reproduction.md`、`docs/evidence/h743-debug-selftest-40-2026-12-20.log` |
 | [KI-036](#ki-036) | 🟩 FIXED（第三十六轮，2026-12-20） | tickless 批量到期后未立即重装 SysTick → 空闲任务来不及 `resume()` 时，定时器长期按拉长的 RVR 走（F405 实测 336000 周期/拍 = 500 Hz），`ticks()` 前进速度只有真实时间一半、所有 tick 延时被拉长 → 批量分支补记后立刻 `cpu::tick_rearm()` | `src/arch/armv7m/mod.rs`（`SysTick` 批量分支）、`docs/evidence/f405-release-selftest-42-gpio-nvic-2026-12-20.log` |
 | [KI-033](#ki-033) | 🟩 FIXED（第十六轮，2026-12-20） | MPU `set_region` 的 `RASR` 把 `TEX/C/S/B` 留 0 → 区域是 **Strongly-ordered**；Cortex-M7 对它的非对齐访问报 UsageFault(UNALIGNED)，`core::fmt` 扫描格式串时的 `ldr.w r1,[r2,#1]` 让 H743 release 自测在打印 `[diag] unpriv_bad …` 时升级成 HardFault 死循环 → 加 `TEX=0b001`（Normal、不可缓存）；H743 release 由"停住"变 **37/37**，QEMU 双 ISA/负向全回归 | `src/arch/armv7m/mpu.rs:167`（`set_region` 的 `rasr`） |
