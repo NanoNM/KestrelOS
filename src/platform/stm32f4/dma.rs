@@ -223,9 +223,22 @@ impl Stream {
     }
 
     /// 本 stream 在状态寄存器里的 6 位组掩码。
+    ///
+    /// **寄存器事实（RM0090 §10.5.1/§10.5.2，M3-3 修正）**：低寄存器 `LISR/LIFCR` 的
+    /// stream0..3 依次在 bit0/6/12/18；高寄存器 `HISR/HIFCR` 的 stream4/5 在 **bit0/6**，
+    /// stream6/7 在 **bit16/22** —— bit12..15 是**保留位**，不是 stream6 的组。
+    /// 之前按 `index%4` 一律算 `slot*6`，在 stream 6/7 上会读到/清掉错的位
+    /// （症状：MEM2MEM 拷贝数据搬完但 `wait_done` 永远看不到 TCIF → `Err(Timeout)`；
+    /// 以及 USART1 TX 用的 stream7 被判"TCIF 不置位"）。
     fn flag_mask(&self) -> (u32, u32) {
-        let slot = (self.index % 4) as u32;
-        let shift = slot * 6;
+        let shift = if self.index < 4 {
+            // 低寄存器 `LISR/LIFCR`：stream0..3 依次在 bit0/6/12/18。
+            (self.index as u32) * 6
+        } else {
+            // 高寄存器 `HISR/HIFCR`：stream4/5 在 bit0/6，stream6/7 在 **bit16/22**（bit12..15 保留）。
+            let slot = (self.index - 4) as u32;
+            if slot < 2 { slot * 6 } else { 16 + (slot - 2) * 6 }
+        };
         // 组内：bit0 FE、bit2 DME、bit3 TE、bit4 HT、bit5 TC；清标志时要把 6 位整体写 1。
         (shift, 0b11_1111 << shift)
     }

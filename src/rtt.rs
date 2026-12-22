@@ -31,7 +31,12 @@
 use core::cell::UnsafeCell;
 
 /// 上行缓冲大小（字节）。调试器刷新越慢，能容忍的突发日志越长；代价只是 RAM。
-pub const UP_BUFFER_SIZE: usize = 8192;
+///
+/// M3-3：8192 → 16384。自测套件一次启动的输出已达 ~11 KiB（M3-3 新增 3 条断言后更多），
+/// 8 KiB 环在调试器刷新稍慢时会被填满，`write()` 随即丢弃后续整条消息（实机取证日志在
+/// 约 8 KiB 处截断、且缺结论行）。F4 上这块在 CCM（`link/stm32f4*/memory.x` 的 `.ccmram`，
+/// 仅 CPU 与调试器可访问），CCM 还有 36 KiB 余量，加大不占 SRAM。
+pub const UP_BUFFER_SIZE: usize = 16_384;
 
 /// 环形上行缓冲本体。
 struct UpBuf(UnsafeCell<[u8; UP_BUFFER_SIZE]>);

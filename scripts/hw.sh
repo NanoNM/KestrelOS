@@ -32,10 +32,11 @@
 # - 实机没有退出码：selftest 的通过/失败由日志里的「自测结论」行判定，脚本据此返回成功/失败码。
 # - 每次判定后自动调用 scripts/status.sh --record 追加一条机器记录到 docs/evidence/results.jsonl（设 KESTREL_NO_RECORD=1 可关闭）。
 # - 抓日志时 probe-rs attach 会占住探针；脚本结束会结束 attach 进程。
-# - KI-037（取证侧规避）：selftest 模式下若 attach 在芯片自复位（IWDG 复位）瞬间丢会话
-#   （日志出现 `Firmware exited unexpectedly: Exception` 且无结论行），脚本立即重连，
-#   最多 3 次尝试；真实断言失败/超时不重连。每次尝试的输出按
-#   `===== probe-rs attach 尝试 N/M（selftest）=====` 分段保存在同一日志里；判定口径不变。
+# - KI-037（取证侧规避）：selftest 模式下一次 attach 没拿到结论行（芯片自复位瞬间丢会话
+#   `Firmware exited unexpectedly: Exception`，或 RTT 会话停摆/输出被丢弃）时立即重连，
+#   最多 3 次尝试。每次尝试的输出按
+#   `===== probe-rs attach 尝试 N/M（selftest）=====` 分段保存在同一日志里；判定口径不变
+#   （仍只认「自测结论：全部通过」且无失败行；固件真挂死时重连同样拿不到结论）。
 
 set -u
 cd "$(dirname "$0")/.."
@@ -250,14 +251,18 @@ if [[ "$MODE" == "selftest" ]]; then
             printf '\n'
         } >> "$LOG"
         if [[ "$GOT_CONCLUSION" -eq 1 ]]; then rm -f "$ATTEMPT_LOG"; break; fi
-        if [[ "$ATTEMPT" -lt "$ATTACH_ATTEMPTS_MAX" ]] && attach_session_lost "$ATTEMPT_LOG"; then
-            echo "  提示：第 ${ATTEMPT} 次 attach 在芯片自复位瞬间丢失会话（KI-037 签名）→ 立即重连（固件已重启并在跑同一套件）" >&2
+        if [[ "$ATTEMPT" -lt "$ATTACH_ATTEMPTS_MAX" ]]; then
+            if attach_session_lost "$ATTEMPT_LOG"; then
+                echo "  提示：第 ${ATTEMPT} 次 attach 在芯片自复位瞬间丢失会话（KI-037 签名）→ 立即重连（固件已重启并在跑同一套件）" >&2
+            else
+                echo "  提示：第 ${ATTEMPT} 次 attach 没拿到结论行（无 KI-037 签名：可能是 RTT 会话停摆）→ 重连一次；固件真挂死时重连同样拿不到结论，判定不会被放宽" >&2
+            fi
             rm -f "$ATTEMPT_LOG"
             ATTEMPT=$(( ATTEMPT + 1 ))
             sleep 0.1
             continue
         fi
-        echo "  提示：第 ${ATTEMPT} 次 attach 未拿到结论行，且不是 KI-037 的会话丢失签名 → 不重连（避免掩盖真实失败）" >&2
+        echo "  提示：已用完 ${ATTACH_ATTEMPTS_MAX} 次 attach 尝试仍未拿到结论行" >&2
         rm -f "$ATTEMPT_LOG"
         break
     done

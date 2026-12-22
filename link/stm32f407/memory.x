@@ -20,7 +20,7 @@ MEMORY
     CCM   : ORIGIN = 0x10000000, LENGTH = 64K
 }
 
-/* CCM 里的 `.ccmram` 段：目前只放 SEGGER RTT 的上行环形缓冲（8 KiB）。
+/* CCM 里的 `.ccmram` 段：目前只放 SEGGER RTT 的上行环形缓冲（16 KiB，M3-3 起）。
  * 该段是 NOLOAD：上电不初始化（环形缓冲的初值无关紧要，WrOff/RdOff 由控制块给出 0）。
  * 这样把 8 KiB 从 SRAM 挪到 CCM，自测固件的 .bss 才装得进 128 KiB SRAM。
  * 注意：CCM 不能被 DMA 访问；RTT 缓冲由 CPU 写、调试器经 SWD 读（已实测可读写）。 */

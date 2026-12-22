@@ -1203,6 +1203,8 @@ impl Serial {
         self.ensure_irq()?;
         let idx = self.idx();
         RX_IRQ_ON[idx].store(true, Ordering::Release);
+        // M3-3：清掉上一次会话遗留的"RX 有数据"通知（环内容保留），避免 `read_block` 被旧事件空唤。
+        RX_EVENTS[idx].clear(RX_EVENT_BIT);
         uart::irq_set_enables(self.inst, true, TX_ACTIVE[idx].load(Ordering::Acquire));
         // 清一次旧错误计数（保留环内已收字节）。
         RX_ERRORS[idx].store(0, Ordering::Relaxed);
@@ -1220,6 +1222,8 @@ impl Serial {
         RX_RINGS[idx].clear();
         TX_RINGS[idx].clear();
         RX_ERRORS[idx].store(0, Ordering::Relaxed);
+        // 环已清空 → 对应的"有数据"通知也作废。
+        RX_EVENTS[idx].clear(RX_EVENT_BIT);
     }
 
     /// 非阻塞取一个已接收字节（中断模式取环；纯轮询模式直接读 RDR）。无数据 → `None`。
