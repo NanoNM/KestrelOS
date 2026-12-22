@@ -18,7 +18,11 @@ use super::{HalError, serial};
 // ============================ GPIO ============================
 
 /// mock 引脚：一个电平位 + 方向位 + 最近 8 次输出变化的历史（验证片选"先拉低、后释放"的时序）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// M1.2：`!Copy`/`!Clone`。它是 mock 板交给应用的"引脚资源"，复制会掩盖唯一性（两个副本各自
+/// 维护电平/历史，却看起来像同一引脚）。注意：mock 引脚**不参与** `hal::pin` 物理引脚位图
+/// （它没有物理引脚），仿真下的唯一性只由类型层保证。
+#[derive(Debug, PartialEq, Eq)]
 pub struct MockPin {
     level: bool,
     output: bool,
@@ -29,11 +33,21 @@ pub struct MockPin {
 impl MockPin {
     /// 输出引脚，初始电平 `initial`。
     pub fn output(initial: bool) -> Self {
-        Self { level: initial, output: true, history: [false; 8], history_len: 0 }
+        Self {
+            level: initial,
+            output: true,
+            history: [false; 8],
+            history_len: 0,
+        }
     }
     /// 输入引脚，外部电平 `level`。
     pub fn input(level: bool) -> Self {
-        Self { level, output: false, history: [false; 8], history_len: 0 }
+        Self {
+            level,
+            output: false,
+            history: [false; 8],
+            history_len: 0,
+        }
     }
     /// 输出引脚最近的电平变化序列（最多 8 次，旧的在前）。输入引脚/未写过时为空。
     pub fn history(&self) -> &[bool] {
@@ -126,7 +140,13 @@ pub struct MockSpiBus {
 impl MockSpiBus {
     /// 新建回环总线（空闲字节 `0xFF`）。
     pub fn new() -> Self {
-        Self { last_write: [0; 8], last_write_len: 0, idle_byte: 0xFF, flushes: 0, fail_next: false }
+        Self {
+            last_write: [0; 8],
+            last_write_len: 0,
+            idle_byte: 0xFF,
+            flushes: 0,
+            fail_next: false,
+        }
     }
     fn record_write(&mut self, words: &[u8]) {
         let n = words.len().min(8);
@@ -208,7 +228,13 @@ pub struct MockI2c {
 impl MockI2c {
     /// 新建从设备：地址 `addr`，寄存器初值全 0。
     pub fn new(addr: u8) -> Self {
-        Self { addr, regs: [0; 8], reg: 0, writes: 0, reads: 0 }
+        Self {
+            addr,
+            regs: [0; 8],
+            reg: 0,
+            writes: 0,
+            reads: 0,
+        }
     }
 }
 
@@ -274,7 +300,14 @@ pub struct MockUart {
 impl MockUart {
     /// 新建串口；`echo=true` 为环回（写出的字节可被读回）。
     pub fn new(echo: bool) -> Self {
-        Self { rx: [0; 16], rx_len: 0, tx: [0; 16], tx_len: 0, flushes: 0, echo }
+        Self {
+            rx: [0; 16],
+            rx_len: 0,
+            tx: [0; 16],
+            tx_len: 0,
+            flushes: 0,
+            echo,
+        }
     }
     /// 读缓冲里可读字节数。
     pub fn available(&self) -> usize {
@@ -370,7 +403,10 @@ pub struct MockIrq {
 impl MockIrq {
     /// 新建（全部禁用、无挂起）。
     pub fn new() -> Self {
-        Self { enabled: [0; 4], pending: [0; 4] }
+        Self {
+            enabled: [0; 4],
+            pending: [0; 4],
+        }
     }
     fn locate(irq: u16) -> Result<(usize, u32), HalError> {
         if irq >= 128 {

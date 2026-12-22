@@ -41,13 +41,19 @@ pub fn boot() -> ! {
 
     // 运行模式互斥：app > selftest > realtime > demo。
     //
-    // 板级初始化（架构重构 M1）：只有应用固件需要板级资源。顺序固定为
-    //   运行时静态 → Platform 芯片初始化（上面已做）→ Board 资源 → Application。
-    // Driver 的设备级初始化由各任务在拿到 Board 资源后自行完成（不塞进这里）。
+    // 板级初始化（M1.2）：只有应用固件需要板级资源。顺序固定为
+    //   运行时静态 → Platform 芯片初始化（上面已做）→ Board 唯一获取 → Application。
+    // `Board::claim()` 全局只成功一次并返回 move-only 的 `Board`；Runtime 把它按值传给
+    // Application，由 Application 拆分并分配给各任务（任务不再自行获取 Board）。
     #[cfg(feature = "app")]
     {
-        let board = crate::board::Board::take();
-        crate::application::main(board)
+        match crate::board::Board::claim() {
+            Ok(board) => crate::application::main(board),
+            Err(_) => {
+                crate::kprintln!("!! Board 已被获取（Board::claim 只允许成功一次）");
+                crate::console::halt()
+            }
+        }
     }
     #[cfg(all(not(feature = "app"), feature = "selftest"))]
     {

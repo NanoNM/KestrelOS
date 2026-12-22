@@ -31,7 +31,3 @@ pub const SPI1_CS: Pin = Pin::new(Port::A, 4);
 pub const I2C1_SCL: Pin = Pin::new(Port::B, 6);
 /// I2C1 数据（AF4 开漏 + 上拉）。
 pub const I2C1_SDA: Pin = Pin::new(Port::B, 7);
-
-/// 板级引脚表（kestrel-f405 的引脚在编译期固定为上面的常量；此类型仅作资源分组/文档用途）。
-#[derive(Clone, Copy)]
-pub struct BoardPins;

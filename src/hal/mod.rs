@@ -19,7 +19,13 @@
 //! | 阻塞延时 | `embedded_hal::delay::DelayNs` |
 //! | 串口收发 | **1.0 已移除 serial 模块** → 本模块自研 [`serial::{Read, Write}`]（与 embedded-io 同形） |
 //! | DMA 内存拷贝 | 标准无 DMA trait → 自研 [`dma::MemCopy`] |
-//! | 中断控制器 | 标准无 IRQ trait → 自研 [`irq::Controller`] |
+//! | 中断控制器 | 标准无 IRQ trait → 自研 [`irq::Controller`]（仅 mock 测试桩实现；实机见 [`stm32f4::IrqLine`]） |
+//!
+//! # 资源所有权（M1.2）
+//!
+//! 本模块的句柄都是唯一所有者（`!Copy`/`!Clone`），构造时经 [`pin`]/[`dma`]/[`irq`] 的占用登记表
+//! 占用物理资源，`Drop` 释放；[`spi::SharedSpiBus`]/[`i2c::SharedI2c`] 用 [`lock::BusLock`]
+//! 提供"整段事务互斥"的共享总线。规则与边界见 `docs/architecture/m1-2-ownership-design.md`。
 //!
 //! # 用法（面向驱动无关代码）
 //!
@@ -37,8 +43,8 @@
 
 pub use embedded_hal::delay::DelayNs;
 pub use embedded_hal::digital::{
-    Error as DigitalError, ErrorKind as DigitalErrorKind, ErrorType as DigitalErrorType,
-    InputPin, OutputPin, PinState, StatefulOutputPin,
+    Error as DigitalError, ErrorKind as DigitalErrorKind, ErrorType as DigitalErrorType, InputPin,
+    OutputPin, PinState, StatefulOutputPin,
 };
 pub use embedded_hal::i2c::{
     Error as I2cErrorTrait, ErrorKind as I2cErrorKind, ErrorType as I2cErrorType, I2c,
@@ -50,11 +56,15 @@ pub use embedded_hal::spi::{
 };
 
 pub mod dma;
+pub mod i2c;
 pub mod irq;
+pub mod lock;
 pub mod mock;
+pub mod pin;
 pub mod serial;
 pub mod spi;
-pub use spi::{CsSpiDevice, CsStats};
+pub use i2c::SharedI2c;
+pub use spi::{CsSpiDevice, CsStats, SharedSpiBus, SharedSpiDevice};
 #[cfg(all(
     feature = "arch-armv7m",
     any(feature = "platform-stm32f405", feature = "platform-stm32f407")

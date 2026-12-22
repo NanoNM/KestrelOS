@@ -19,12 +19,19 @@
 //! **没有的东西不会写在这里**：本板未验证任何传感器/I2C 从器件/SPI 从器件（I2C 扫描
 //! 实测 `NoAck`），因此 Board **不虚构** MPU/气压计等资源（见 `docs/architecture/board-design.md`）。
 //!
-//! # 用法
+//! # 用法（M1.2 资源所有权）
 //!
 //! ```ignore
-//! let board = kestrel::board::Board::take();   // 板级资源（纯描述，无寄存器访问）
-//! let led1 = kestrel::hal::stm32f4::GpioPin::output(board.leds.led1, false); // 交给 HAL 适配器
+//! // 只由 runtime::boot 调用；第二次返回 Err(BoardError::AlreadyClaimed)。
+//! let board = kestrel::board::Board::claim()?;
+//! // Application 拆分成 move-only 资源（不写寄存器、不占用引脚），再逐个消费：
+//! let res = board.split();
+//! let led1: HalLedOutput = res.led1.into_output()?;      // 占用 PB12（PinClaim）并配成输出
+//! let spi1 = res.spi1.into_device(cfg)?;                 // 占用 SPI1 实例 + PA5/6/7 + PA4(CS)
 //! ```
+//!
+//! `Board` 本身 `!Copy`/`!Clone`、字段私有；`Led/SpiPins/...` 描述类型不再对外公开，应用只能
+//! 经 `split()` 得到资源包装并消费之。所有占用规则见 `docs/architecture/m1-2-ownership-design.md`。
 //!
 //! 用户换板只需新增一个同样形状的 Board 模块，并在 `Cargo.toml` 里选对应 `board-*` feature。
 
@@ -35,112 +42,276 @@
 )))]
 compile_error!("board-kestrel-f405 需要 hal + arch-armv7m + platform-stm32f405/platform-stm32f407");
 
-pub mod config;
-pub mod peripherals;
-pub mod pins;
+mod config;
+mod peripherals;
+mod pins;
 
 pub use config::BoardConfig;
-pub use peripherals::{BoardPeripherals, I2cPins, SpiPins, UartPins};
-pub use pins::BoardPins;
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::hal::HalError;
+use crate::hal::stm32f4::{GpioInput, GpioOutput, I2c, Serial, Spi, SpiDeviceCs, spi_device};
 use crate::platform::Pin;
+use crate::platform::gpio::Pull;
 
-/// LED 资源（引脚 + 有效电平）。
+use peripherals::{BoardPeripherals, I2cPins, SpiPins, UartPins};
+
+// ---------------------------------------------------------------------------
+// 板级描述（私有：不对外暴露可复制的"资源描述"，只能经 Board::split 得到资源包装）
+// ---------------------------------------------------------------------------
+
+/// LED 资源描述（引脚 + 有效电平）。
 #[derive(Clone, Copy)]
-pub struct Led {
+struct Led {
     /// 引脚标号（由 Platform 翻译成寄存器地址）。
-    pub pin: Pin,
+    pin: Pin,
     /// 低电平点亮（板上确认）。
-    pub active_low: bool,
+    active_low: bool,
 }
 
-/// 按键资源（引脚 + 内部上拉/按下电平）。
+/// 按键资源描述（引脚 + 内部上拉/按下电平）。
 #[derive(Clone, Copy)]
-pub struct Button {
+struct Button {
     /// 引脚标号。
-    pub pin: Pin,
+    pin: Pin,
     /// 使用内部上拉（按键另一端接地）。
-    pub pull_up: bool,
+    pull_up: bool,
 }
 
 /// 板级 LED 集合。
 #[derive(Clone, Copy)]
-pub struct Leds {
-    /// LED1。
-    pub led1: Led,
-    /// LED2。
-    pub led2: Led,
+struct Leds {
+    led1: Led,
+    led2: Led,
 }
 
-/// 一块板子的全部资源描述（纯数据，无寄存器访问、无状态）。
+// ---------------------------------------------------------------------------
+// Board：全局唯一获取（!Copy/!Clone）
+// ---------------------------------------------------------------------------
+
+/// 本板通过 HAL 适配器提供的 LED 输出句柄类型（STM32F4 真实引脚，`!Copy`）。
+pub type HalLedOutput = GpioOutput;
+/// 本板通过 HAL 适配器提供的按键输入句柄类型（STM32F4 真实引脚，`!Copy`）。
+pub type HalButtonInput = GpioInput;
+
+/// 本人才可获取一次的板级资源令牌。
 ///
-/// `Board::take()` 只是把板级常量打包返回；真正的外设初始化在
-/// `runtime` 的 `platform::init`（芯片级）与各 HAL/Driver 的 `init`（设备级）里发生。
-#[derive(Clone, Copy)]
+/// **不再 `Copy`/`Clone`，字段私有**：`Board::claim()` 全局只成功一次；之后只能 `split()` 成
+/// move-only 的资源包装并逐个消费。无法再通过 `Board::take().led_output(..)` 反复取同一引脚。
 pub struct Board {
-    /// 板名（启动横幅/日志用）。
-    pub name: &'static str,
-    /// LED。
-    pub leds: Leds,
-    /// 按键。
-    pub button: Button,
-    /// 板级外设实例与引脚。
-    pub peripherals: BoardPeripherals,
-    /// 板级配置（节拍/时钟/能力声明）。
-    pub config: BoardConfig,
+    name: &'static str,
+    config: BoardConfig,
+    leds: Leds,
+    button: Button,
+    peripherals: BoardPeripherals,
 }
 
-impl Board {
-    /// 取本板资源（纯数据）。
-    pub const fn take() -> Board {
-        Board {
-            name: config::BOARD_NAME,
-            leds: Leds {
-                led1: Led {
-                    pin: pins::LED1,
-                    active_low: true,
-                },
-                led2: Led {
-                    pin: pins::LED2,
-                    active_low: true,
-                },
-            },
-            button: Button {
-                pin: pins::BUTTON,
-                pull_up: true,
-            },
-            peripherals: peripherals::BOARD_PERIPHERALS,
-            config: config::BOARD_CONFIG,
-        }
-    }
-}
-
-/// 板级错误（当前只需表达"板上没有这项资源"）。
+/// 板级错误。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoardError {
     /// 板上没有该资源（未焊接/未验证）。
     NotPresent,
     /// 该资源需要的外设在这个芯片/平台不可用。
     Unsupported,
+    /// `Board::claim()` 已经成功调用过一次（Board 是全局唯一资源）。
+    AlreadyClaimed,
+}
+
+/// `Board::claim()` 的全局唯一标志（单核原子即可；不依赖内核，保持 Board→HAL 的分层方向）。
+static BOARD_CLAIMED: AtomicBool = AtomicBool::new(false);
+
+impl Board {
+    /// 获取本板资源：**全局只成功一次**；第二次返回 `Err(BoardError::AlreadyClaimed)`。
+    ///
+    /// 只由 `runtime::boot` 在平台初始化之后调用，并立即按值传给 `application::main(board)`。
+    /// 应用/任务不得调用本函数（`run.sh --check` 的纯度检查会拒绝 applications/ 里出现它）。
+    pub fn claim() -> Result<Board, BoardError> {
+        match BOARD_CLAIMED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => Ok(Board {
+                name: config::BOARD_NAME,
+                config: config::BOARD_CONFIG,
+                leds: Leds {
+                    led1: Led {
+                        pin: pins::LED1,
+                        active_low: true,
+                    },
+                    led2: Led {
+                        pin: pins::LED2,
+                        active_low: true,
+                    },
+                },
+                button: Button {
+                    pin: pins::BUTTON,
+                    pull_up: true,
+                },
+                peripherals: peripherals::BOARD_PERIPHERALS,
+            }),
+            Err(_) => Err(BoardError::AlreadyClaimed),
+        }
+    }
+
+    /// 板名（启动横幅/日志用）。
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// 板级配置快照（纯值，无资源）。
+    pub fn config(&self) -> BoardConfig {
+        self.config
+    }
+
+    /// 拆分成 move-only 的板级资源（**纯描述 → 资源包装；不写寄存器、不占用引脚**）。
+    ///
+    /// 每个资源只能被消费一次（`into_output`/`into_input`/`into_bus`/`into_device`/`into_serial`/
+    /// `into_i2c`）；未消费的资源直接 `Drop` 即可，不产生任何硬件动作。
+    pub fn split(self) -> BoardResources {
+        let Board {
+            leds,
+            button,
+            peripherals,
+            ..
+        } = self;
+        BoardResources {
+            led1: LedResource { led: leds.led1 },
+            led2: LedResource { led: leds.led2 },
+            button: ButtonResource { button },
+            spi1: Spi1Resource {
+                pins: peripherals.spi1,
+            },
+            usart1: Usart1Resource {
+                pins: peripherals.usart1,
+            },
+            i2c1: I2c1Resource {
+                pins: peripherals.i2c1,
+            },
+        }
+    }
+}
+
+/// `Board::split()` 的产物：每项都是 `!Copy` 的资源包装，只能被一个任务/驱动消费一次。
+pub struct BoardResources {
+    /// LED1（PB12，低有效）。
+    pub led1: LedResource,
+    /// LED2（PB13，低有效）。
+    pub led2: LedResource,
+    /// 按键（PD8，上拉输入）。
+    pub button: ButtonResource,
+    /// SPI1（PA5/6/7 + 软件片选 PA4）。
+    pub spi1: Spi1Resource,
+    /// USART1（PA9/PA10）。
+    pub usart1: Usart1Resource,
+    /// I2C1（PB6/PB7）。
+    pub i2c1: I2c1Resource,
 }
 
 // ---------------------------------------------------------------------------
-// Board → HAL 资源句柄（板级把它"提供"给 Application / Driver）
+// 资源包装（!Copy/!Clone；消费式初始化）
 // ---------------------------------------------------------------------------
 
-/// 本板通过 HAL 适配器提供的 GPIO 句柄类型（STM32F4 真实引脚）。
-pub type HalPin = crate::hal::stm32f4::GpioPin;
+/// LED 资源包装（`!Copy`）。`into_output()` 消费它：占用引脚、配置推挽输出、初始为熄灭电平。
+pub struct LedResource {
+    led: Led,
+}
 
-impl Board {
-    /// 把板载 LED 配置成推挽输出并返回 HAL 句柄（初始为**熄灭**：低电平点亮 → 初始高）。
-    ///
-    /// 只调用 `GpioPin::output`（HAL 适配器），不直接写寄存器。
-    pub fn led_output(&self, led: Led) -> Option<HalPin> {
-        HalPin::output(led.pin, led.active_low)
+impl LedResource {
+    /// 引脚标号（只读诊断）。
+    pub fn pin(&self) -> Pin {
+        self.led.pin
     }
+    /// 是否低电平点亮（只读诊断）。
+    pub fn is_active_low(&self) -> bool {
+        self.led.active_low
+    }
+    /// 占用引脚并配置为推挽输出（初始电平 = 熄灭：低有效 → 输出高）。
+    pub fn into_output(self) -> Result<HalLedOutput, HalError> {
+        HalLedOutput::new(self.led.pin, self.led.active_low)
+    }
+}
 
-    /// 把板载按键配置成输入（内部上拉）并返回 HAL 句柄。
-    pub fn button_input(&self, button: Button) -> Option<HalPin> {
-        HalPin::input(button.pin, crate::platform::gpio::Pull::Up)
+/// 按键资源包装（`!Copy`）。`into_input()` 消费它：占用引脚并配置输入（上拉）。
+pub struct ButtonResource {
+    button: Button,
+}
+
+impl ButtonResource {
+    /// 引脚标号（只读诊断）。
+    pub fn pin(&self) -> Pin {
+        self.button.pin
+    }
+    /// 占用引脚并配置为输入（板上按键另一端接地 → 内部上拉）。
+    pub fn into_input(self) -> Result<HalButtonInput, HalError> {
+        let pull = if self.button.pull_up {
+            Pull::Up
+        } else {
+            Pull::None
+        };
+        HalButtonInput::new(self.button.pin, pull)
+    }
+}
+
+/// SPI1 资源包装（`!Copy`）。
+///
+/// 硬件占用发生在消费时：`into_bus` 占用 SPI1 实例 + PA5/6/7；`into_parts` 额外占用 PA4（CS 输出）；
+/// `into_device` = 二者合一，得到**独占**总线 + 片选的 `SpiDevice`（单设备场景）。
+/// 多设备共享同一总线需要额外的片选引脚（本板只描述了一路已验证的 CS = PA4），由应用自行
+/// 通过 `GpioOutput::new` 占用空闲引脚后用 `hal::spi::SharedSpiBus` 组合（HAL 能力演示，不属于
+/// Board 已验证资源）。
+pub struct Spi1Resource {
+    pins: SpiPins,
+}
+
+impl Spi1Resource {
+    /// 只初始化并占用 SPI1 总线（PA5/6/7）；PA4 留给调用方自行处理。
+    pub fn into_bus(self, cfg: crate::platform::stm32f4::spi::Config) -> Result<Spi, HalError> {
+        Spi::init(
+            self.pins.instance,
+            self.pins.sck,
+            self.pins.miso,
+            self.pins.mosi,
+            cfg,
+        )
+    }
+    /// 占用 SPI1 总线 + PA4 片选输出（初始高 = 未选中），返回 `(总线, 片选)`。
+    pub fn into_parts(
+        self,
+        cfg: crate::platform::stm32f4::spi::Config,
+    ) -> Result<(Spi, GpioOutput), HalError> {
+        let cs_pin = self.pins.cs;
+        let bus = self.into_bus(cfg)?;
+        let cs = GpioOutput::new(cs_pin, true)?;
+        Ok((bus, cs))
+    }
+    /// 独占式设备：总线 + PA4 片选（`CsSpiDevice`，`!Copy`，总线被 move 进设备）。
+    pub fn into_device(
+        self,
+        cfg: crate::platform::stm32f4::spi::Config,
+    ) -> Result<SpiDeviceCs, HalError> {
+        let (bus, cs) = self.into_parts(cfg)?;
+        Ok(spi_device(bus, cs))
+    }
+}
+
+/// USART1 资源包装（`!Copy`）。`into_serial(baud)` 占用 USART1 实例 + PA9/PA10。
+pub struct Usart1Resource {
+    pins: UartPins,
+}
+
+impl Usart1Resource {
+    /// 占用引脚并初始化 USART1（8N1，轮询阻塞）。
+    pub fn into_serial(self, baud: u32) -> Result<Serial, HalError> {
+        Serial::init(self.pins.instance, self.pins.tx, self.pins.rx, baud)
+    }
+}
+
+/// I2C1 资源包装（`!Copy`）。`into_i2c(speed_hz)` 占用 I2C1 实例 + PB6/PB7。
+pub struct I2c1Resource {
+    pins: I2cPins,
+}
+
+impl I2c1Resource {
+    /// 占用引脚并初始化 I2C1（7 位地址，阻塞轮询）。
+    pub fn into_i2c(self, speed_hz: u32) -> Result<I2c, HalError> {
+        I2c::init(self.pins.instance, self.pins.scl, self.pins.sda, speed_hz)
     }
 }

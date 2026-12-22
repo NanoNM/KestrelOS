@@ -144,10 +144,19 @@ if [[ "$DO_CHECK" -eq 1 ]]; then
         exit 1
     fi
     # HAL 门面与 mock 必须与寄存器/架构无关（只有 stm32f4 平台实现才允许碰寄存器）。
-    if grep -rnE "0x400|0xE000|cortex_m|volatile|core::arch" src/hal/mod.rs src/hal/mock.rs src/hal/serial.rs src/hal/dma.rs src/hal/irq.rs src/hal/spi.rs | grep -v '://!'; then
-        echo "!! HAL 门面/mock 中出现寄存器或架构相关符号" >&2
-        exit 1
-    fi
+    # M1.2：检查覆盖 src/hal/ 下全部平台无关文件（新增 lock/pin/i2c 等自动纳入，白名单只排除 stm32f4.rs）。
+    for f in src/hal/*.rs; do
+        [[ "$f" == "src/hal/stm32f4.rs" ]] && continue
+        if grep -nE "0x400|0xE000|cortex_m|volatile|core::arch" "$f" | grep -v '://!'; then
+            echo "!! HAL 门面/mock 中出现寄存器或架构相关符号（$f）" >&2
+            exit 1
+        fi
+        # 平台无关 HAL 不得反向依赖 Board（M1.2 分层约束）。
+        if grep -nE "board::|crate::board" "$f" | grep -v '://!'; then
+            echo "!! HAL 门面/mock 中出现 Board 依赖（$f）" >&2
+            exit 1
+        fi
+    done
     echo "OK: arch/kernel 不依赖 HAL；HAL 门面与 mock 无寄存器/架构依赖"
     echo "== Board/Driver 分层纯度检查（应无输出）=="
     # Driver 层不得出现平台/寄存器/芯片符号（只能依赖 hal trait）。
@@ -165,7 +174,13 @@ if [[ "$DO_CHECK" -eq 1 ]]; then
         echo "!! applications 中出现平台/寄存器/裸引脚声明" >&2
         exit 1
     fi
-    echo "OK: drivers 只依赖 HAL；boards 无寄存器访问；applications 不碰平台寄存器/裸引脚"
+    # M1.2：Application 不得自行获取整块 Board，也不得绕过 Board/HAL 适配器直接构造硬件句柄
+    # （资源只能由 runtime 注入的 Board 经 split() 得到）。
+    if grep -rnE "Board::claim|Board::take|hal::stm32f4|hal::mock|board::pins|BOARD_PERIPHERALS" applications/ | grep -v '://!'; then
+        echo "!! applications 中出现自行获取 Board / 直连 HAL 适配器 / 板级原始引脚" >&2
+        exit 1
+    fi
+    echo "OK: drivers 只依赖 HAL；boards 无寄存器访问；applications 不碰平台寄存器/裸引脚且不自行获取 Board"
     echo
 fi
 

@@ -10,10 +10,18 @@
 //! | 行为 | LED1 500 ms 翻转、LED2 200 ms 翻转、按键低有效翻转使能并以 200 ms 消抖、每 10 ms 扫描 | **不变**（未改消抖逻辑） |
 //!
 //! 任务循环只依赖 `embedded-hal` 1.0 trait：`blink_loop<P: OutputPin + StatefulOutputPin>`、
-//! `button_loop<P: InputPin>`。底层是真引脚（F405：`hal::stm32f4::GpioPin`）还是 mock 引脚
-//! （QEMU：`hal::mock::MockPin`）由 Board feature 决定，应用代码完全相同。
+//! `button_loop<P: InputPin>`。底层是真引脚（F405：`hal::stm32f4::GpioOutput`/`GpioInput`）还是
+//! mock 引脚（QEMU：`hal::mock::MockPin`）由 Board feature 决定，应用代码完全相同。
+//!
+//! # 资源传递（M1.2）
+//!
+//! `runtime::boot` → `Board::claim()` → `application::main(board)` → `board.split()` →
+//! [`start`] 把 LED1/LED2/BUTTON 三个资源分别 `into_output`/`into_input` 成独立句柄，放入**各自
+//! 任务专用**的 [`DeviceSlot`]；任务入口 `take()` 一次把句柄 move 到自己的栈上独占使用。
+//! 任务**不再**调用 `Board::take()/claim()`，也没有"全部硬件资源"的全局变量。
 
-use crate::board::Board;
+use super::DeviceSlot;
+use crate::board::{self, HalButtonInput, HalLedOutput};
 use crate::tasks::*;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -51,50 +59,84 @@ where
     }
 }
 
+// 每个任务一个私有槽：只放该任务需要的那一个设备句柄，由 `start()` 放入、任务入口取走一次。
+static LED1_SLOT: DeviceSlot<HalLedOutput> = DeviceSlot::new();
+static LED2_SLOT: DeviceSlot<HalLedOutput> = DeviceSlot::new();
+static BUTTON_SLOT: DeviceSlot<HalButtonInput> = DeviceSlot::new();
+
 #[unsafe(no_mangle)]
 extern "C" fn blinker1(_param: *mut u8) -> ! {
-    let board = Board::take();
-    match board.led_output(board.leds.led1) {
-        Some(led) => blink_loop(led, 500),
-        None => {
-            crate::kprintln!("[my_led] LED1 引脚不可用");
-            loop {
-                delay_ms(500);
-            }
+    // 句柄由 `start()` 放进本任务专用的槽；这里取走唯一所有权（第二次取为 None）。
+    let Some(led) = LED1_SLOT.take() else {
+        crate::kprintln!("[my_led] LED1 句柄未分配");
+        loop {
+            delay_ms(500);
         }
-    }
+    };
+    blink_loop(led, 500)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn blinker2(_param: *mut u8) -> ! {
-    let board = Board::take();
-    match board.led_output(board.leds.led2) {
-        Some(led) => blink_loop(led, 200),
-        None => {
-            crate::kprintln!("[my_led] LED2 引脚不可用");
-            loop {
-                delay_ms(500);
-            }
+    let Some(led) = LED2_SLOT.take() else {
+        crate::kprintln!("[my_led] LED2 句柄未分配");
+        loop {
+            delay_ms(500);
         }
-    }
+    };
+    blink_loop(led, 200)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn button_watch(_param: *mut u8) -> ! {
-    let board = Board::take();
-    match board.button_input(board.button) {
-        Some(button) => button_loop(button),
-        None => {
-            crate::kprintln!("[my_led] BUTTON 引脚不可用");
-            loop {
-                delay_ms(500);
-            }
+    let Some(button) = BUTTON_SLOT.take() else {
+        crate::kprintln!("[my_led] BUTTON 句柄未分配");
+        loop {
+            delay_ms(500);
         }
-    }
+    };
+    button_loop(button)
 }
 
-/// 创建三个任务（名称/栈/优先级与迁移前一致）。
-pub fn start() -> bool {
+/// 拆分并分配设备资源，然后创建三个任务（名称/栈/优先级与迁移前一致）。
+///
+/// `resources` 是 Runtime 传入的唯一 `Board` 经 `Board::split()` 得到的 move-only 资源集合；
+/// 本函数只消费自己需要的 LED1/LED2/BUTTON，其余资源（SPI1/USART1/I2C1）保持未初始化并被丢弃
+/// （不占引脚、不写寄存器）。
+pub fn start(resources: board::BoardResources) -> bool {
+    let board::BoardResources {
+        led1, led2, button, ..
+    } = resources;
+
+    // 每个资源只能消费一次：成功即得到该任务专用的唯一句柄。
+    let led1 = match led1.into_output() {
+        Ok(v) => v,
+        Err(e) => {
+            crate::kprintln!("[my_led] LED1 引脚不可用: {:?}", e);
+            return false;
+        }
+    };
+    let led2 = match led2.into_output() {
+        Ok(v) => v,
+        Err(e) => {
+            crate::kprintln!("[my_led] LED2 引脚不可用: {:?}", e);
+            return false;
+        }
+    };
+    let button = match button.into_input() {
+        Ok(v) => v,
+        Err(e) => {
+            crate::kprintln!("[my_led] BUTTON 引脚不可用: {:?}", e);
+            return false;
+        }
+    };
+
+    // 每个任务一个槽、一个句柄（一次性交接）。
+    if !LED1_SLOT.put(led1) || !LED2_SLOT.put(led2) || !BUTTON_SLOT.put(button) {
+        crate::kprintln!("[my_led] 设备槽重复分配");
+        return false;
+    }
+
     let ok1 = task_create(blinker1, "blinker1", 512, core::ptr::null_mut(), 3);
     let ok2 = task_create(blinker2, "blinker2", 512, core::ptr::null_mut(), 3);
     let ok_btn = task_create(button_watch, "button_watch", 512, core::ptr::null_mut(), 3);

@@ -74,7 +74,7 @@ impl Instance {
         }
     }
     /// NVIC 中断号（STM32F4：USART1=37、USART2=38、USART3=39）。
-    pub fn irq(self) -> u16 {
+    pub fn irq(&self) -> u16 {
         match self {
             Instance::Usart1 => 37,
             Instance::Usart2 => 38,
@@ -93,7 +93,8 @@ pub enum UartError {
 }
 
 /// 一个已初始化的 USART（零成本句柄：仅保存实例与基址）。
-#[derive(Clone, Copy)]
+// M1.2：句柄 `!Copy`/`!Clone`（唯一所有者）；平台驱动只保存寄存器视图。
+#[derive(Debug)]
 pub struct Uart {
     inst: Instance,
     base: u32,
@@ -163,30 +164,30 @@ pub fn init(inst: Instance, tx: Pin, rx: Pin, baud: u32) -> Result<Uart, UartErr
 impl Uart {
     /// 外设实例。
     #[inline]
-    pub fn instance(self) -> Instance {
+    pub fn instance(&self) -> Instance {
         self.inst
     }
     /// 写入的 BRR 值（读回硬件寄存器）。
     #[inline]
-    pub fn brr(self) -> u32 {
+    pub fn brr(&self) -> u32 {
         rd(self.base + 0x08)
     }
     /// 由 BRR 反推的实际波特率（`pclk / BRR`，四舍五入到整数）。
-    pub fn effective_baud(self) -> u32 {
+    pub fn effective_baud(&self) -> u32 {
         let pclk = self.inst.pclk_hz();
         let brr = self.brr().max(1);
         (pclk + brr / 2) / brr
     }
     /// 读回 `SR` 状态寄存器（TXE/TC/RXNE/ORE/FE/NE/PE）。
-    pub fn status(self) -> u32 {
+    pub fn status(&self) -> u32 {
         rd(self.base)
     }
     /// 读回 `CR1`。
-    pub fn cr1(self) -> u32 {
+    pub fn cr1(&self) -> u32 {
         rd(self.base + 0x0C)
     }
     /// 发送一个字节（等 TXE，再写 DR），带回自旋上限。返回 `false` 表示 TXE 超时。
-    pub fn write_byte(self, b: u8) -> bool {
+    pub fn write_byte(&self, b: u8) -> bool {
         let mut n = 0u32;
         while rd(self.base) & SR_TXE == 0 {
             n = n.wrapping_add(1);
@@ -199,7 +200,7 @@ impl Uart {
         true
     }
     /// 等到发送完成（`TC` 置位）。返回是否在自旋上限内置位。
-    pub fn flush(self) -> bool {
+    pub fn flush(&self) -> bool {
         let mut n = 0u32;
         while rd(self.base) & SR_TC == 0 {
             n = n.wrapping_add(1);
@@ -211,7 +212,7 @@ impl Uart {
         true
     }
     /// 非阻塞读：有数据（RXNE）就取出一个字节，否则 `None`。
-    pub fn try_read_byte(self) -> Option<u8> {
+    pub fn try_read_byte(&self) -> Option<u8> {
         if rd(self.base) & SR_RXNE != 0 {
             Some((rd(self.base + 0x04) & 0xFF) as u8)
         } else {
@@ -219,7 +220,7 @@ impl Uart {
         }
     }
     /// 阻塞读（带自旋上限）：等到 RXNE 取一个字节；超时或出现帧/噪声/溢出错误返回 `None`。
-    pub fn read_byte_timeout(self, spin_limit: u32) -> Option<u8> {
+    pub fn read_byte_timeout(&self, spin_limit: u32) -> Option<u8> {
         let mut n = 0u32;
         loop {
             let sr = rd(self.base);
@@ -239,7 +240,7 @@ impl Uart {
         }
     }
     /// 发送一段字节；返回实际写入 DR 的字节数（TXE 超时会提前停止）。
-    pub fn write(self, data: &[u8]) -> usize {
+    pub fn write(&self, data: &[u8]) -> usize {
         let mut sent = 0;
         for &b in data {
             if !self.write_byte(b) {
@@ -251,7 +252,7 @@ impl Uart {
     }
     /// 使能 RXNE 中断（CR1.RXNEIE + NVIC 对应 IRQ）。中断服务函数由外设用户自行提供
     /// （当前平台还没有外设 ISR 注册表；H9/DMA 阶段再统一）。
-    pub fn enable_rx_irq(self) {
+    pub fn enable_rx_irq(&self) {
         let base = self.base;
         wr(base + 0x0C, rd(base + 0x0C) | CR1_RXNEIE);
         self.inst.irq();
@@ -260,7 +261,7 @@ impl Uart {
         crate::arch::armv7m::nvic::enable(irq);
     }
     /// 关闭 RXNE 中断（CR1.RXNEIE + NVIC）。
-    pub fn disable_rx_irq(self) {
+    pub fn disable_rx_irq(&self) {
         let base = self.base;
         wr(base + 0x0C, rd(base + 0x0C) & !CR1_RXNEIE);
         crate::arch::armv7m::nvic::disable(self.inst.irq());

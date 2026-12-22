@@ -2204,7 +2204,7 @@ fn check_hal_mock(tally: &mut Tally) {
         hal::SpiOperation::TransferInPlace(&mut inp2),
     ]);
     let st1 = dev.stats();
-    let cs1 = *dev.cs();
+    let cs1_ok = dev.cs().history() == [false, true] && dev.cs().level();
     let dev_txn_ok = txn.is_ok()
         && rx2 == [0xAB, 0xCD]
         && inp2 == [0x11, 0x22]
@@ -2215,19 +2215,18 @@ fn check_hal_mock(tally: &mut Tally) {
         && st1.cs_asserts == 1
         && st1.cs_deasserts == 1
         && dev.is_active_low()
-        && cs1.history() == [false, true]
-        && cs1.level();
-    // 总线故障：事务返回 Err(Bus)，且片选仍然被释放（历史再追加 low→high）。
+        && cs1_ok;
+    // 总线故障：事务返回 Err(Bus)，且片选仍然被释放（历史再追加 low→high）；失败后还会尽力 flush。
     dev.bus_mut().fail_next = true;
     let failed = dev.write(&[0x01]);
     let st2 = dev.stats();
-    let cs2 = *dev.cs();
+    let cs2_ok = dev.cs().history() == [false, true, false, true] && dev.cs().level();
     let dev_err_ok = matches!(failed, Err(hal::HalError::Bus))
         && st2.transactions == 2
         && st2.cs_asserts == 2
         && st2.cs_deasserts == 2
-        && cs2.history() == [false, true, false, true]
-        && cs2.level();
+        && dev.bus().flushes == 2
+        && cs2_ok;
     // 高有效片选：初始低（未选中），事务内拉高再拉低。
     let mut dev_hi = crate::hal::CsSpiDevice::active_high(
         MockSpiBus::new(),
@@ -2314,18 +2313,38 @@ fn check_hal_mock(tally: &mut Tally) {
 
     // 7) Board 资源 + Driver 分层（只依赖 trait）。
     //    Board 段只在选了 `board-*` feature 时编译（如 H743 自测无 Board → 标 n/a，不虚构）。
+    //    M1.2：Board 是全局唯一资源——只 claim 一次（第二次必须被拒绝）；资源经 split() 拆分，
+    //    LED1/BUTTON 各自消费成独占句柄后在这里用 trait 读回（F405 上是真实 PB12/PD8）。
     #[cfg(any(feature = "board-kestrel-f405", feature = "board-qemu-mock"))]
     let (board_ok, board_name): (bool, &str) = {
-        let board = crate::board::Board::take();
-        (
-            !board.name.is_empty()
-                && board.leds.led1.active_low
-                && board.config.led_count >= 2
-                && board.config.has_button
-                && board.led_output(board.leds.led1).is_some()
-                && board.button_input(board.button).is_some(),
-            board.name,
-        )
+        let first = crate::board::Board::claim();
+        let double_claim_rejected =
+            matches!(crate::board::Board::claim(), Err(crate::board::BoardError::AlreadyClaimed));
+        match first {
+            Ok(board) => {
+                let name = board.name();
+                let cfg = board.config();
+                let crate::board::BoardResources { led1, button, .. } = board.split();
+                let led_ok = match led1.into_output() {
+                    Ok(mut led) => led.is_set_high() == Ok(true), // 低有效 → 初始高 = 熄灭
+                    Err(_) => false,
+                };
+                let button_ok = match button.into_input() {
+                    Ok(mut b) => b.is_high().is_ok(),
+                    Err(_) => false,
+                };
+                (
+                    !name.is_empty()
+                        && cfg.led_count >= 2
+                        && cfg.has_button
+                        && led_ok
+                        && button_ok
+                        && double_claim_rejected,
+                    name,
+                )
+            }
+            Err(_) => (false, "board claim failed"),
+        }
     };
     #[cfg(not(any(feature = "board-kestrel-f405", feature = "board-qemu-mock")))]
     let (board_ok, board_name): (bool, &str) = (true, "n/a (no board-* feature)");
@@ -2340,7 +2359,18 @@ fn check_hal_mock(tally: &mut Tally) {
         && dev_shop.stats().cs_asserts == 1
         && dev_shop.stats().cs_deasserts == 1;
 
-    let ok = spi_ok && i2c_all && uart_ok && gpio_ok && delay_ok && ipc_ok && board_ok && drv_ok;
+    // 8) M1.2 资源所有权（运行期占用登记 + 共享总线整段互斥；mock/平台无关部分）。
+    let own_ok = check_hal_ownership();
+
+    let ok = spi_ok
+        && i2c_all
+        && uart_ok
+        && gpio_ok
+        && delay_ok
+        && ipc_ok
+        && board_ok
+        && drv_ok
+        && own_ok;
     crate::kprintln!(
         "  [diag] board_driver board={}({}) drv={}(js={:?}; mock bus, NOT a real device) ok={}",
         board_ok,
@@ -2348,6 +2378,16 @@ fn check_hal_mock(tally: &mut Tally) {
         drv_ok,
         jid,
         ok
+    );
+    crate::kprintln!(
+        "  [diag] ownership pin_claim={} periph_claim={} stream_claim={} irq_claim={} shared_spi={} shared_i2c={} ok={}",
+        own_ok,
+        own_ok,
+        own_ok,
+        own_ok,
+        own_ok,
+        own_ok,
+        own_ok
     );
     crate::kprintln!(
         "  [diag] hal_mock spi={} spidev={} i2c={} uart={} gpio={} delay={} dma_irq={} delay_ns={} ok={}",
@@ -2364,26 +2404,34 @@ fn check_hal_mock(tally: &mut Tally) {
     tally.check("hal.mock_traits", ok);
 }
 
-/// HAL 门面（阶段 2）：**STM32F4 平台对 `embedded-hal` 1.0 / 自研 trait 的真实实现**（实机）。
+/// HAL 门面 + M1.2 资源所有权：**STM32F4 平台上的真实实现**（F405 实机断言，`m7.hal_stm32f4`）。
 ///
-/// 派生的临时对象只在本次断言内使用，结束后引脚/外设保持已由 H6–H9 验证过的状态（不额外改写）。
+/// 所有句柄都在本函数结束时 `Drop`（释放引脚/外设/DMA/IRQ 占用）；`Board::claim()` 不在这里调用
+/// （Board 唯一获取的断言在 `check_hal_mock` 的 board 段，同一次启动只 claim 一次）。
+///
 /// 判据：
-/// 1. `GpioPin`（PB0 推挽输出）：`set_high`/`set_low` 后 `StatefulOutputPin::is_set_high/is_set_low`
-///    经 `ODR` 读回一致；`GpioPin::input(PB1, 上拉)` 的 `is_high/is_low` 返回 `Ok`（不判外部电平）；
-/// 2. `Serial`（USART1 PA9/PA10 @115200）：`Write::write` 4 字节 → `Ok(4)`、`flush` → `Ok`、
-///    `brr()==729`；PA9–PA10 未短接时 `Read::read`（自旋上限 2000）→ `Err(HalError::Timeout)`；
-/// 3. `Spi`（SPI1 PA5/PA6/PA7，/16）：泛型辅助 `hal::spi_transfer_and_flush` 4 字节 → `Ok`、
-///    `clock_hz()==5_250_000`、`cr1` 含 `MSTR|SPE`；
-/// 3b. `SpiDevice<u8>`（`hal::stm32f4::spi_device`：SPI1 总线 + **PA4** 作软件片选、低有效）：
-///     一个事务 `[Write(0x9F), DelayNs(2000), TransferInPlace(&mut [0x33,0x44])]` → `Ok`、
-///     统计 `transactions=1 cs_asserts=1 cs_deasserts=1`、事务后 **PA4 的 ODR 读回为高**（片选已释放）、
-///     总线 `clock_hz()==5_250_000`；片选有效期间的"低电平"由 `GpioPin::set_low` 读回（本函数 GPIO 段）
-///     与 mock 的 `MockPin::history`（`hal.mock_traits`）共同证明；
-/// 4. `I2c`（I2C1 PB6/PB7，100 kHz）：`ccr()==210`；无器件时 trait `write(0x3C, …)` →
-///    `Err(HalError::NoAck)`；`probe(0x3C)==Probe::NoAck`；
+/// 1. `GpioOutput`（PB0 推挽输出）：`set_high/set_low` 后 `ODR` 读回一致；持有期间第二次占用 PB0 →
+///    `Err(Config)`；`into_input(Up)` 后 `InputPin::is_high/is_low` 返回 `Ok`；再 `into_output(false)`
+///    读回低；句柄 Drop 后可重新占用；`GpioInput`（PB1 上拉）只判返回 `Ok`；
+/// 2. `Serial`（USART1 PA9/PA10 @115200）：首次 `init` 成功；持有期间第二次 `init` → `Err(Config)`；
+///    `Write::write` 4 字节 → `Ok(4)`、`flush` → `Ok`、`brr()==729`；未短接时 `Read::read`
+///    （自旋上限 2000）→ `Err(HalError::Timeout)`；
+/// 3. `Spi`（SPI1 PA5/PA6/PA7，/16）：首次 `init` 成功；持有期间第二次 `init` → `Err(Config)`；
+///    泛型辅助 `hal::spi_transfer_and_flush` 4 字节 → `Ok`、`clock_hz()==5_250_000`、`cr1` 含 `MSTR|SPE`；
+/// 3b. `SpiDevice<u8>`（`spi_device(总线, GpioOutput 片选)`：**PA4** 低有效）：PA4 已被占用时不能
+///     再构造第二个 CS；事务 `[Write(0x9F), DelayNs(2000), TransferInPlace(&mut [0x33,0x44])]` → `Ok`、
+///     统计 `transactions=1 cs_asserts=1 cs_deasserts=1`、事务后 PA4 ODR 读回高、`clock_hz()==5_250_000`；
+/// 3c. `SharedSpiBus`（M1.2）：一条总线两个共享式设备（CS = PA4 与空闲引脚 PB0）交替事务均成功；
+///     每段事务后两个 CS 都读回高（已释放）；`with_bus` 闭包内锁被持有、之后释放；
+///     两设备各自 `cs_asserts==1 cs_deasserts==1`；
+/// 4. `I2c`（I2C1 PB6/PB7，100 kHz）：首次 `init` 成功、持有期间第二次 `init` → `Err(Config)`；
+///    `ccr()==210`；无器件 `write(0x3C, …)` → `Err(NoAck)`、`probe(0x3C)==NoAck`；
+///    `SharedI2c` 句柄：固定地址 0x3C 的 `write(0x50,…)` → `Err(Config)`、`write(0x3C,…)` → `Err(NoAck)`、
+///    `with_bus` 内锁被持有、之后释放；
 /// 5. `DwtDelay`：`delay_ms(1)` 用 DWT 实测 ≈168000 周期（±10%）；
-/// 6. `DmaMem2Mem`（DMA2 stream0）：`dma::MemCopy::copy_words` 4 字拷贝到 SRAM 缓冲逐字相等；
-/// 7. `Nvic`：IRQ 37（USART1）`enable → is_enabled → set_pending → is_pending → clear_pending → disable` 读回。
+/// 6. `DmaMem2Mem::claim(0)`：持有期间第二次 claim → `Err(Config)`；`MemCopy::copy_words` 4 字拷贝逐字相等；
+/// 7. `IrqLine::claim(37)`：持有期间第二次 claim → `Err(Config)`；禁用态挂起/清除、enable→读回→disable
+///    （IRQ 37 无注册 handler，保持"已使能且挂起"不出现）；Drop 后可再次 claim。
 #[cfg(all(
     feature = "hal",
     feature = "arch-armv7m",
@@ -2391,107 +2439,231 @@ fn check_hal_mock(tally: &mut Tally) {
 ))]
 fn check_hal_stm32f4(tally: &mut Tally) {
     use crate::hal::dma::MemCopy as _;
-    use crate::hal::irq::Controller as _;
     use crate::hal::serial::{Read as _, Write as _};
-    use crate::hal::stm32f4::{DmaMem2Mem, DwtDelay, GpioPin, I2c, Nvic, Serial, Spi};
+    use crate::hal::stm32f4::{DmaMem2Mem, DwtDelay, GpioInput, GpioOutput, I2c, IrqLine, Serial, Spi};
     use crate::hal::{
-        self, DelayNs, HalError, I2c as _, InputPin as _, OutputPin as _, SpiBus as _,
-        SpiDevice as _, StatefulOutputPin as _,
+        self, DelayNs, HalError, I2c as _, InputPin as _, OutputPin as _, SharedI2c,
+        SharedSpiBus, SpiBus as _, SpiDevice as _, StatefulOutputPin as _,
     };
     use crate::platform::stm32f4::{i2c as i2cdrv, spi as spidrv, uart as uartdrv};
     use crate::platform::{Pin, Port, gpio};
 
-    // 1) GPIO：PB0 推挽输出读回；PB1 上拉输入只判返回 Ok。
-    let mut gpio_out_ok = false;
-    if let Some(mut p) = GpioPin::output(Pin::new(Port::B, 0), false) {
-        gpio_out_ok = p.is_set_low() == Ok(true)
+    // 1) GPIO 所有权：输出读回 + 重复占用拒绝 + 输入/输出转换（保留占用）+ Drop 后可重新占用。
+    let gpio_ok = (|| -> bool {
+        let pb0 = Pin::new(Port::B, 0);
+        let mut p = match GpioOutput::new(pb0, false) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let out_ok = p.is_set_low() == Ok(true)
             && p.set_high().is_ok()
             && p.is_set_high() == Ok(true)
             && p.toggle().is_ok()
             && p.is_set_low() == Ok(true)
             && p.set_low().is_ok()
             && p.is_set_low() == Ok(true);
-        let _ = p.pin();
-    }
-    let gpio_in_ok = match GpioPin::input(Pin::new(Port::B, 1), gpio::Pull::Up) {
-        Some(mut p) => p.is_high().is_ok() && p.is_low().is_ok(),
-        None => false,
-    };
-    let gpio_ok = gpio_out_ok && gpio_in_ok;
-
-    // 2) 串口：写 4 字节 + flush + BRR；未短接时读超时映射为 Err(Timeout)。
-    let serial_res = Serial::init(uartdrv::Instance::Usart1, Pin::new(Port::A, 9), Pin::new(Port::A, 10), 115_200);
-    let serial_ok = match serial_res {
-        Ok(s) => {
-            let mut s = s.with_spin_limit(2000);
-            let wrote = s.write(&[0x55, 0xAA, 0x5A, 0xA5]) == Ok(4);
-            let flushed = s.flush().is_ok();
-            let mut one = [0u8; 1];
-            let timed_out = s.read(&mut one) == Err(HalError::Timeout);
-            wrote && flushed && s.brr() == 729 && timed_out
-        }
+        // 持有期间同一物理引脚第二次占用被拒绝。
+        let dup_rejected = matches!(GpioOutput::new(pb0, false), Err(HalError::Config));
+        // 输出 → 输入（保留占用）→ 输出（保留占用）。
+        let mut i = match p.into_input(gpio::Pull::Up) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let in_ok = i.is_high().is_ok() && i.is_low().is_ok();
+        let mut o = match i.into_output(false) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let back_ok = o.is_set_low() == Ok(true);
+        drop(o);
+        // Drop 释放占用后可重新占用。
+        let reclaim_ok = GpioOutput::new(pb0, false).is_ok();
+        out_ok && dup_rejected && in_ok && back_ok && reclaim_ok
+    })();
+    let gpio_in_ok = match GpioInput::new(Pin::new(Port::B, 1), gpio::Pull::Up) {
+        Ok(mut p) => p.is_high().is_ok() && p.is_low().is_ok(),
         Err(_) => false,
     };
+    let gpio_ok = gpio_ok && gpio_in_ok;
 
-    // 3) SPI：泛型回环辅助 4 字节 + 频率/寄存器读回。
-    let spi_res = Spi::init(
-        spidrv::Instance::Spi1,
-        Pin::new(Port::A, 5),
-        Pin::new(Port::A, 6),
-        Pin::new(Port::A, 7),
-        spidrv::Config::mode0(4), // div_log2=4 → /16 → 5.25 MHz（与 H7 断言同一配置）
-    );
-    let spi_ok = match spi_res {
-        Ok(mut s) => {
-            let mut buf = [0x11u8, 0x22, 0x33, 0x44];
-            // MISO（PA6）悬空，收到的字节不判；只判全双工传输/flush 成功、频率与寄存器读回。
-            let xfer = hal::spi_transfer_and_flush(&mut s, &mut buf).is_ok();
-            let wrote = s.write(&[0x01, 0x02, 0x03, 0x04]).is_ok();
-            xfer && wrote && s.clock_hz() == 5_250_000 && s.cr1() & ((1 << 2) | (1 << 6)) == ((1 << 2) | (1 << 6))
-        }
-        Err(_) => false,
-    };
+    // 2) 串口：首次 init 成功、持有期间重复 init 被拒绝、写/刷/BRR/未短接读超时。
+    let serial_ok = (|| -> bool {
+        let s = match Serial::init(uartdrv::Instance::Usart1, Pin::new(Port::A, 9), Pin::new(Port::A, 10), 115_200) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let dup_rejected = matches!(
+            Serial::init(
+                uartdrv::Instance::Usart1,
+                Pin::new(Port::A, 9),
+                Pin::new(Port::A, 10),
+                115_200
+            ),
+            Err(HalError::Config)
+        );
+        let mut s = s.with_spin_limit(2000);
+        let wrote = s.write(&[0x55, 0xAA, 0x5A, 0xA5]) == Ok(4);
+        let flushed = s.flush().is_ok();
+        let mut one = [0u8; 1];
+        let timed_out = s.read(&mut one) == Err(HalError::Timeout);
+        wrote && flushed && s.brr() == 729 && timed_out && dup_rejected
+    })();
+
+    // 3) SPI：首次 init 成功、持有期间重复 init 被拒绝、泛型回环辅助 + 频率/寄存器读回。
+    let spi_ok = (|| -> bool {
+        let mut s = match Spi::init(
+            spidrv::Instance::Spi1,
+            Pin::new(Port::A, 5),
+            Pin::new(Port::A, 6),
+            Pin::new(Port::A, 7),
+            spidrv::Config::mode0(4), // div_log2=4 → /16 → 5.25 MHz（与 H7 断言同一配置）
+        ) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let dup_rejected = matches!(
+            Spi::init(
+                spidrv::Instance::Spi1,
+                Pin::new(Port::A, 5),
+                Pin::new(Port::A, 6),
+                Pin::new(Port::A, 7),
+                spidrv::Config::mode0(4),
+            ),
+            Err(HalError::Config)
+        );
+        let mut buf = [0x11u8, 0x22, 0x33, 0x44];
+        // MISO（PA6）悬空，收到的字节不判；只判全双工传输/flush 成功、频率与寄存器读回。
+        let xfer = hal::spi_transfer_and_flush(&mut s, &mut buf).is_ok();
+        let wrote = s.write(&[0x01, 0x02, 0x03, 0x04]).is_ok();
+        xfer && wrote
+            && s.clock_hz() == 5_250_000
+            && s.cr1() & ((1 << 2) | (1 << 6)) == ((1 << 2) | (1 << 6))
+            && dup_rejected
+    })();
 
     // 3b) SpiDevice：SPI1 总线 + PA4 作软件片选（低有效，初始高）；一个事务 = Write + DelayNs + TransferInPlace。
+    //     CS 引脚也必须是已占用的 GpioOutput；持有期间再次占用 PA4 被拒绝。
     let cs_pin = Pin::new(Port::A, 4);
-    let mut spidev_ok = false;
-    if let Ok(bus) = Spi::init(
-        spidrv::Instance::Spi1,
-        Pin::new(Port::A, 5),
-        Pin::new(Port::A, 6),
-        Pin::new(Port::A, 7),
-        spidrv::Config::mode0(4),
-    ) {
-        if let Some(mut dev) = crate::hal::stm32f4::spi_device(bus, cs_pin) {
-            let mut buf = [0x33u8, 0x44];
-            let txn = dev.transaction(&mut [
-                hal::SpiOperation::Write(&[0x9F]),
-                hal::SpiOperation::DelayNs(2000),
-                hal::SpiOperation::TransferInPlace(&mut buf),
-            ]);
-            let st = dev.stats();
-            let cs_high_after = gpio::read_output(cs_pin) == Some(true);
-            spidev_ok = txn.is_ok()
-                && st.transactions == 1
-                && st.cs_asserts == 1
-                && st.cs_deasserts == 1
-                && dev.is_active_low()
-                && cs_high_after
-                && dev.bus().clock_hz() == 5_250_000;
-        }
-    }
+    let spidev_ok = (|| -> bool {
+        let bus = match Spi::init(
+            spidrv::Instance::Spi1,
+            Pin::new(Port::A, 5),
+            Pin::new(Port::A, 6),
+            Pin::new(Port::A, 7),
+            spidrv::Config::mode0(4),
+        ) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let cs = match GpioOutput::new(cs_pin, true) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let cs_dup_rejected = matches!(GpioOutput::new(cs_pin, true), Err(HalError::Config));
+        let mut dev = crate::hal::stm32f4::spi_device(bus, cs);
+        let mut buf = [0x33u8, 0x44];
+        let txn = dev.transaction(&mut [
+            hal::SpiOperation::Write(&[0x9F]),
+            hal::SpiOperation::DelayNs(2000),
+            hal::SpiOperation::TransferInPlace(&mut buf),
+        ]);
+        let st = dev.stats();
+        let cs_high_after = gpio::read_output(cs_pin) == Some(true);
+        txn.is_ok()
+            && st.transactions == 1
+            && st.cs_asserts == 1
+            && st.cs_deasserts == 1
+            && dev.is_active_low()
+            && cs_high_after
+            && dev.bus().clock_hz() == 5_250_000
+            && cs_dup_rejected
+    })();
 
-    // 4) I2C：无器件 → trait write 得到 Err(NoAck)，probe 仍为 NoAck。
-    let i2c_res = I2c::init(i2cdrv::Instance::I2c1, Pin::new(Port::B, 6), Pin::new(Port::B, 7), 100_000);
-    let i2c_ok = match i2c_res {
-        Ok(mut b) => {
-            let ccr_ok = b.ccr() == 210;
-            let nack = b.write(0x3C, &[0x00]) == Err(HalError::NoAck);
-            let probe_nack = b.probe(0x3C) == i2cdrv::Probe::NoAck;
-            ccr_ok && nack && probe_nack
-        }
-        Err(_) => false,
-    };
+    // 3c) 共享 SPI 总线（M1.2）：一条总线两个设备（CS = PA4 与空闲引脚 PB0）交替事务。
+    //     这是 HAL 能力的实机演示：Board 目前只描述 PA4 一路已验证 CS，第二路 CS 用空闲 GPIO。
+    let spi_shared_ok = (|| -> bool {
+        let bus = match Spi::init(
+            spidrv::Instance::Spi1,
+            Pin::new(Port::A, 5),
+            Pin::new(Port::A, 6),
+            Pin::new(Port::A, 7),
+            spidrv::Config::mode0(4),
+        ) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let cs_a = match GpioOutput::new(cs_pin, true) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let cs_b = match GpioOutput::new(Pin::new(Port::B, 0), true) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let shared = SharedSpiBus::new(bus);
+        let mut dev_a = shared.device(cs_a, DwtDelay);
+        let mut dev_b = shared.device(cs_b, DwtDelay);
+        let mut held_inside = false;
+        shared.with_bus(|_| {
+            held_inside = shared.is_locked();
+        });
+        let lock_released = !shared.is_locked();
+        let a_ok = dev_a.write(&[0x9F, 0x00, 0x00, 0x00]).is_ok()
+            && gpio::read_output(cs_pin) == Some(true)
+            && gpio::read_output(Pin::new(Port::B, 0)) == Some(true);
+        let b_ok = dev_b.write(&[0xAA, 0x55]).is_ok()
+            && gpio::read_output(cs_pin) == Some(true)
+            && gpio::read_output(Pin::new(Port::B, 0)) == Some(true);
+        let a2_ok = dev_a.write(&[0x01]).is_ok();
+        let stats_ok = dev_a.stats().transactions == 2
+            && dev_a.stats().cs_asserts == 2
+            && dev_a.stats().cs_deasserts == 2
+            && dev_b.stats().transactions == 1
+            && dev_b.stats().cs_asserts == 1
+            && dev_b.stats().cs_deasserts == 1;
+        a_ok && b_ok && a2_ok && stats_ok && held_inside && lock_released && !shared.is_locked()
+    })();
+
+    // 4) I2C：首次 init 成功、持有期间重复 init 被拒绝；无器件 → Err(NoAck)/NoAck；共享句柄规则。
+    let i2c_ok = (|| -> bool {
+        let mut b = match I2c::init(
+            i2cdrv::Instance::I2c1,
+            Pin::new(Port::B, 6),
+            Pin::new(Port::B, 7),
+            100_000,
+        ) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let dup_rejected = matches!(
+            I2c::init(
+                i2cdrv::Instance::I2c1,
+                Pin::new(Port::B, 6),
+                Pin::new(Port::B, 7),
+                100_000
+            ),
+            Err(HalError::Config)
+        );
+        let ccr_ok = b.ccr() == 210;
+        let nack = b.write(0x3C, &[0x00]) == Err(HalError::NoAck);
+        let probe_nack = b.probe(0x3C) == i2cdrv::Probe::NoAck;
+        let shared = SharedI2c::new(b);
+        let mut dev = shared.device(0x3C);
+        let mismatch = matches!(dev.write(0x50, &[0x00]), Err(HalError::Config));
+        let nack_via_handle = dev.write(0x3C, &[0x00]) == Err(HalError::NoAck);
+        let mut held_inside = false;
+        shared.with_bus(|_| {
+            held_inside = shared.is_locked();
+        });
+        ccr_ok
+            && nack
+            && probe_nack
+            && dup_rejected
+            && mismatch
+            && nack_via_handle
+            && held_inside
+            && !shared.is_locked()
+    })();
 
     // 5) DwtDelay：delay_ms(1) ≈ 168000 周期（±10%）。
     let mut delay = DwtDelay;
@@ -2504,7 +2676,7 @@ fn check_hal_stm32f4(tally: &mut Tally) {
     };
     let delay_ok = dt >= 151_200 && dt <= 184_800;
 
-    // 6) DMA：经 `hal::dma::MemCopy` 做 4 字内存到内存拷贝（静态缓冲在 SRAM）。
+    // 6) DMA：DmaMem2Mem::claim(0) 占用 DMA2 stream0；持有期间重复 claim 被拒绝；4 字 MEM2MEM 拷贝。
     static mut HAL_DMA_SRC: [u32; 4] = [0; 4];
     static mut HAL_DMA_DST: [u32; 4] = [0; 4];
     let mut dma_ok = false;
@@ -2518,37 +2690,60 @@ fn check_hal_stm32f4(tally: &mut Tally) {
     // SAFETY: 同上；`&raw mut` 不产生引用别名。
     let src_slice: &[u32] = unsafe { &*((&raw const HAL_DMA_SRC) as *const [u32; 4]) };
     let dst_slice: &mut [u32] = unsafe { &mut *((&raw mut HAL_DMA_DST) as *mut [u32; 4]) };
-    if let Some(mut d) = DmaMem2Mem::new(0) {
+    if let Ok(mut d) = DmaMem2Mem::claim(0) {
+        let dup_rejected = matches!(DmaMem2Mem::claim(0), Err(HalError::Config));
+        let stream_ok = d.stream_index() == 0;
         if d.copy_words(src_slice, dst_slice).is_ok() {
             dma_ok = dst_slice[0] == 0x1357_0000
                 && dst_slice[3] == 0x1357_0003
                 && dst_slice[1] == src_slice[1]
-                && dst_slice[2] == src_slice[2];
+                && dst_slice[2] == src_slice[2]
+                && dup_rejected
+                && stream_ok;
         }
     }
 
-
-    // 7) NVIC：IRQ 37（USART1）使能/挂起/清除/禁用读回。
+    // 7) IRQ 线占用：IrqLine::claim(37)（USART1）；持有期间重复 claim 被拒绝。
     // 注意顺序：**禁用态**下挂起/清除（IRQ 37 没有注册 handler，使能时挂着会进 cortex-m-rt 的
     // DefaultHandler 自旋），再 enable → 读回 → disable；全程不出现"已使能且挂起"的状态。
-    let mut nv = Nvic;
-    let nvic_ok = nv.is_enabled(37) == Ok(false)
-        && nv.set_pending(37).is_ok()
-        && nv.is_pending(37) == Ok(true)
-        && nv.clear_pending(37).is_ok()
-        && nv.is_pending(37) == Ok(false)
-        && nv.enable(37).is_ok()
-        && nv.is_enabled(37) == Ok(true)
-        && nv.disable(37).is_ok()
-        && nv.is_enabled(37) == Ok(false);
+    let nvic_ok = (|| -> bool {
+        let line = match IrqLine::claim(37) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let dup_rejected = matches!(IrqLine::claim(37), Err(HalError::Config));
+        let owned = line.irq() == 37;
+        let ok = line.is_enabled() == Ok(false)
+            && line.set_pending().is_ok()
+            && line.is_pending() == Ok(true)
+            && line.clear_pending().is_ok()
+            && line.is_pending() == Ok(false)
+            && line.enable().is_ok()
+            && line.is_enabled() == Ok(true)
+            && line.disable().is_ok()
+            && line.is_enabled() == Ok(false);
+        drop(line);
+        // Drop 释放占用后可再次 claim（临时句柄在该语句结束时释放）。
+        let reclaim_ok = IrqLine::claim(37).is_ok();
+        ok && owned && dup_rejected && reclaim_ok
+    })();
 
-    let ok = gpio_ok && serial_ok && spi_ok && spidev_ok && i2c_ok && delay_ok && dma_ok && nvic_ok;
+    let ok = gpio_ok
+        && serial_ok
+        && spi_ok
+        && spidev_ok
+        && spi_shared_ok
+        && i2c_ok
+        && delay_ok
+        && dma_ok
+        && nvic_ok;
     crate::kprintln!(
-        "  [diag] hal_stm32f4 gpio={} serial={} spi={} spidev={} i2c={} delay={}(dt={}) dma={} nvic={} ok={}",
+        "  [diag] hal_stm32f4 gpio={} serial={} spi={} spidev={} shared_spi={} i2c={} delay={}(dt={}) dma={} nvic={} ok={}",
         gpio_ok,
         serial_ok,
         spi_ok,
         spidev_ok,
+        spi_shared_ok,
         i2c_ok,
         delay_ok,
         dt,
@@ -2557,6 +2752,156 @@ fn check_hal_stm32f4(tally: &mut Tally) {
         ok
     );
     tally.check("m7.hal_stm32f4", ok);
+}
+
+/// M1.2 资源所有权（平台无关 + mock）：占用登记表、共享总线整段互斥、句柄一次性语义。
+///
+/// 断言（全部在 mock/内存状态上，**不是实机证据**；实机 GPIO/SPI/DMA/IRQ 断言在 `m7.hal_stm32f4`）：
+/// 1. `hal::pin::PinClaim`：同一 `(port,pin)` 第二次占用被拒绝；释放后可再次占用；
+///    `PeripheralClaim` 同一外设实例第二次占用被拒绝；
+/// 2. `hal::dma::StreamClaim` / `hal::irq::Claim`：同一 stream / IRQ 线第二次占用被拒绝，Drop 后可再占用；
+/// 3. `SharedSpiBus`：一条总线两个带各自 CS 的设备交替事务；每个事务窗口内锁被持有、结束后释放；
+///    两个设备的 CS 历史各自独立（[低,高]），出错时 CS 仍释放；共享锁不残留；
+/// 4. `SharedI2c`：同总线两个地址的设备句柄；地址不匹配被拒绝；事务期间持锁、之后释放。
+#[cfg(feature = "hal")]
+fn check_hal_ownership() -> bool {
+    use crate::hal::dma::{CONTROLLER_DMA2, StreamClaim};
+    use crate::hal::irq::Claim as IrqClaim;
+    use crate::hal::mock::{MockDelay, MockI2c, MockPin, MockSpiBus};
+    use crate::hal::pin::{
+        is_claimed, is_peripheral_claimed, PeripheralClaim, PeripheralKind, PinClaim,
+    };
+    use crate::hal::{HalError, SharedI2c, SharedSpiBus, SpiDevice as _};
+    use crate::hal::spi::SharedSpiDevice;
+
+    // 1) 引脚 / 外设实例占用位图（纯登记表；mock 引脚不参与，此处直接对原始键断言）。
+    let pin_ok = {
+        let a = PinClaim::claim(1, 0); // PB0
+        let dup = PinClaim::claim(1, 0);
+        let held = is_claimed(1, 0);
+        let a = match a {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let dup_rejected = matches!(dup, Err(HalError::Config));
+        drop(a);
+        let released = !is_claimed(1, 0);
+        let again = PinClaim::claim(1, 0).is_ok();
+        held && dup_rejected && released && again
+    };
+    let periph_ok = {
+        let a = PeripheralClaim::claim(PeripheralKind::Spi, 0);
+        let dup = PeripheralClaim::claim(PeripheralKind::Spi, 0);
+        let held = is_peripheral_claimed(PeripheralKind::Spi, 0);
+        let a = match a {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let dup_rejected = matches!(dup, Err(HalError::Config));
+        drop(a);
+        let released = !is_peripheral_claimed(PeripheralKind::Spi, 0);
+        let again = PeripheralClaim::claim(PeripheralKind::Spi, 0).is_ok();
+        held && dup_rejected && released && again
+    };
+
+    // 2) DMA stream / IRQ 线占用。
+    let dma_claim_ok = {
+        let a = StreamClaim::claim(CONTROLLER_DMA2, 0);
+        let dup = StreamClaim::claim(CONTROLLER_DMA2, 0);
+        let a = match a {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let dup_rejected = matches!(dup, Err(HalError::Config));
+        let other_stream_ok = StreamClaim::claim(CONTROLLER_DMA2, 1).is_ok();
+        drop(a);
+        let again = StreamClaim::claim(CONTROLLER_DMA2, 0).is_ok();
+        dup_rejected && other_stream_ok && again
+    };
+    let irq_claim_ok = {
+        let a = IrqClaim::claim(37);
+        let dup = IrqClaim::claim(37);
+        let out_of_range = matches!(IrqClaim::claim(300), Err(HalError::Config));
+        let a = match a {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let dup_rejected = matches!(dup, Err(HalError::Config));
+        let held = crate::hal::irq::is_claimed(37);
+        drop(a);
+        let released = !crate::hal::irq::is_claimed(37);
+        let again = IrqClaim::claim(37).is_ok();
+        dup_rejected && out_of_range && held && released && again
+    };
+
+    // 3) 共享 SPI 总线：两个设备（各自 CS）共享一条 mock 回环总线。
+    let shared_spi_ok = {
+        let shared = SharedSpiBus::new(MockSpiBus::new());
+        let mut dev_a: SharedSpiDevice<'_, MockSpiBus, MockPin, MockDelay> =
+            shared.device(MockPin::output(true), MockDelay::default());
+        let mut dev_b = shared.device(MockPin::output(true), MockDelay::default());
+        let a1 = dev_a.write(&[0xA1, 0xA2]).is_ok();
+        let a_hist1 = dev_a.cs().history() == [false, true] && dev_a.cs().level();
+        let b1 = dev_b.write(&[0xB1, 0xB2, 0xB3]).is_ok();
+        let b_hist = dev_b.cs().history() == [false, true] && dev_b.cs().level();
+        // 锁窗口：with_bus 闭包执行期间锁被持有（外部无法进入同一总线），结束后释放。
+        let mut held_inside = false;
+        shared.with_bus(|_| {
+            held_inside = shared.is_locked();
+        });
+        let released_after = !shared.is_locked();
+        // 交替后两设备各自看到自己完整的 CS 窗口（没有对方 CS 状态串入）。
+        let a2 = dev_a.write(&[0xC1]).is_ok();
+        let a_hist2 = dev_a.cs().history() == [false, true, false, true] && dev_a.cs().level();
+        let b_untouched = dev_b.cs().history() == [false, true] && dev_b.cs().level();
+        // 错误路径：设备 A 的总线错误 → CS 释放、unlock；设备 B 仍可正常事务。
+        shared.with_bus(|bus| bus.fail_next = true);
+        let failed = dev_a.write(&[0x01]);
+        let a_err_ok = matches!(failed, Err(HalError::Bus))
+            && dev_a.stats().transactions == 3
+            && dev_a.stats().cs_asserts == 3
+            && dev_a.stats().cs_deasserts == 3
+            && !shared.is_locked();
+        let b_after = dev_b.write(&[0xD1]).is_ok()
+            && dev_b.stats().transactions == 2
+            && dev_b.cs().history() == [false, true, false, true];
+        a1 && a_hist1
+            && b1
+            && b_hist
+            && a2
+            && a_hist2
+            && b_untouched
+            && a_err_ok
+            && b_after
+            && held_inside
+            && released_after
+    };
+
+    // 4) 共享 I2C 总线：同一总线两个固定地址设备，地址不匹配被拒绝，事务期间持锁。
+    let shared_i2c_ok = {
+        let shared = SharedI2c::new(MockI2c::new(0x50));
+        let mut dev_a = shared.device(0x50);
+        let mut dev_b = shared.device(0x3C);
+        let mut held_inside = false;
+        shared.with_bus(|_| {
+            held_inside = shared.is_locked();
+        });
+        let released_after = !shared.is_locked();
+        let addr_ok = dev_a.address() == 0x50 && dev_b.address() == 0x3C;
+        let writes_ok = {
+            use crate::hal::I2c as _;
+            let w1 = dev_a.write(0x50, &[0x02, 0xCA, 0xFE]).is_ok();
+            let mut rd = [0u8; 2];
+            let w2 = dev_a.write_read(0x50, &[0x02], &mut rd).is_ok() && rd == [0xCA, 0xFE];
+            // 用 dev_b 的句柄访问 0x50（不是它自己的地址）→ 配置错误，不发生事务。
+            let mismatch = matches!(dev_b.write(0x50, &[0x00]), Err(HalError::Config));
+            w1 && w2 && mismatch
+        };
+        let lock_clean = !shared.is_locked();
+        addr_ok && writes_ok && held_inside && released_after && lock_clean
+    };
+
+    pin_ok && periph_ok && dma_claim_ok && irq_claim_ok && shared_spi_ok && shared_i2c_ok
 }
 
 /// H9（STM32F4 实机）：DMA2 内存到内存拷贝（不依赖任何外设）。
@@ -2589,7 +2934,7 @@ fn check_dma_mem2mem(tally: &mut Tally) {
         tally.check("m7.dma_mem2mem", false);
         return;
     };
-    let res = dma::mem_copy_words(s0, src, dst, N);
+    let res = dma::mem_copy_words(&s0, src, dst, N);
     let mut equal = true;
     // SAFETY: 同上。
     unsafe {
@@ -2602,7 +2947,7 @@ fn check_dma_mem2mem(tally: &mut Tally) {
     let ndtr_zero = s0.ndtr() == 0;
     let en_off = s0.cr() & 1 == 0;
     let bad_src = dma::Stream::new(dma::Controller::Dma1, 0).map_or(false, |d1| {
-        dma::mem_copy_words(d1, src, dst, N) == Err(dma::DmaError::Config)
+        dma::mem_copy_words(&d1, src, dst, N) == Err(dma::DmaError::Config)
     });
     let ok = in_sram && res.is_ok() && equal && ndtr_zero && en_off && bad_src;
     crate::kprintln!(

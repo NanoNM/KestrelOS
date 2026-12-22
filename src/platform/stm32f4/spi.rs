@@ -127,7 +127,8 @@ impl Config {
 }
 
 /// 已初始化的 SPI 主机。
-#[derive(Clone, Copy)]
+// M1.2：句柄 `!Copy`/`!Clone`（唯一所有者）；平台驱动只保存寄存器视图。
+#[derive(Debug)]
 pub struct Spi {
     inst: Instance,
     base: u32,
@@ -196,30 +197,30 @@ pub fn init(inst: Instance, sck: Pin, miso: Pin, mosi: Pin, cfg: Config) -> Resu
 
 impl Spi {
     #[inline]
-    pub fn instance(self) -> Instance {
+    pub fn instance(&self) -> Instance {
         self.inst
     }
     /// 读回 `CR1`。
-    pub fn cr1(self) -> u32 {
+    pub fn cr1(&self) -> u32 {
         rd(self.base)
     }
     /// 读回 `CR2`。
-    pub fn cr2(self) -> u32 {
+    pub fn cr2(&self) -> u32 {
         rd(self.base + 0x04)
     }
     /// 读回 `SR`。
-    pub fn sr(self) -> u32 {
+    pub fn sr(&self) -> u32 {
         rd(self.base + 0x08)
     }
     /// 实际 SCK 频率（Hz）：`pclk / prescaler`（运行期从硬件读回的分频重算）。
-    pub fn clock_hz(self) -> u32 {
+    pub fn clock_hz(&self) -> u32 {
         let pclk = self.inst.pclk_hz();
         let br = (self.cr1() >> 3) & 0b111;
         let div = 1u32 << (br + 1);
         pclk / div.max(1)
     }
     /// 全双工交换一个字节：等 TXE → 写 DR → 等 RXNE → 读 DR。返回收到的字节。
-    pub fn transfer_byte(self, tx: u8) -> Result<u8, SpiError> {
+    pub fn transfer_byte(&self, tx: u8) -> Result<u8, SpiError> {
         let base = self.base;
         let mut n = 0u32;
         while rd(base + 0x08) & SR_TXE == 0 {
@@ -249,7 +250,7 @@ impl Spi {
         }
     }
     /// 等传输结束（`BSY=0`）。返回是否在自旋上限内结束。
-    pub fn wait_idle(self) -> bool {
+    pub fn wait_idle(&self) -> bool {
         let mut n = 0u32;
         while rd(self.base + 0x08) & SR_BSY != 0 {
             n = n.wrapping_add(1);

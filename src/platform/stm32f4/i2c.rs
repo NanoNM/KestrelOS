@@ -103,7 +103,8 @@ pub enum Probe {
 }
 
 /// 已初始化的 I2C 主机。
-#[derive(Clone, Copy)]
+// M1.2：句柄 `!Copy`/`!Clone`（唯一所有者）；平台驱动只保存寄存器视图。
+#[derive(Debug)]
 pub struct I2c {
     base: u32,
     speed_hz: u32,
@@ -176,35 +177,35 @@ pub fn init(inst: Instance, scl: Pin, sda: Pin, speed_hz: u32) -> Result<I2c, I2
 
 impl I2c {
     /// 读回 `CR1`。
-    pub fn cr1(self) -> u32 {
+    pub fn cr1(&self) -> u32 {
         rd(self.base)
     }
     /// 读回 `CR2`。
-    pub fn cr2(self) -> u32 {
+    pub fn cr2(&self) -> u32 {
         rd(self.base + 0x04)
     }
     /// 读回 `CCR`。
-    pub fn ccr(self) -> u32 {
+    pub fn ccr(&self) -> u32 {
         rd(self.base + 0x1C)
     }
     /// 读回 `TRISE`。
-    pub fn trise(self) -> u32 {
+    pub fn trise(&self) -> u32 {
         rd(self.base + 0x20)
     }
     /// 读回 `SR1`。
-    pub fn sr1(self) -> u32 {
+    pub fn sr1(&self) -> u32 {
         rd(self.base + 0x14)
     }
     /// 读回 `SR2`。
-    pub fn sr2(self) -> u32 {
+    pub fn sr2(&self) -> u32 {
         rd(self.base + 0x18)
     }
     /// 目标速率（Hz）。
-    pub fn speed_hz(self) -> u32 {
+    pub fn speed_hz(&self) -> u32 {
         self.speed_hz
     }
 
-    fn wait_sr1(self, mask: u32, limit: u32) -> Result<u32, I2cError> {
+    fn wait_sr1(&self, mask: u32, limit: u32) -> Result<u32, I2cError> {
         let mut n = 0u32;
         loop {
             let sr = rd(self.base + 0x14);
@@ -220,7 +221,7 @@ impl I2c {
     }
 
     /// 清 `AF` 标志并产生 STOP（释放总线）。返回是否在超时内等到 `BUSY=0`。
-    fn abort_stop(self, limit: u32) -> bool {
+    fn abort_stop(&self, limit: u32) -> bool {
         // 清 AF：读 SR1 再写 CR1（AF 为 rc_w0 位）。
         let sr = rd(self.base + 0x14);
         let _ = sr;
@@ -244,7 +245,7 @@ impl I2c {
     }
 
     /// 探测 7 位地址 `addr7`：START → 发 `addr<<1`（写方向）→ 看 ADDR（ACK）还是 AF（无应答）→ STOP。
-    pub fn probe(self, addr7: u8) -> Probe {
+    pub fn probe(&self, addr7: u8) -> Probe {
         const LIMIT: u32 = 2_000_000;
         // 总线必须空闲。
         if rd(self.base + 0x18) & SR2_BUSY != 0 {
@@ -281,7 +282,7 @@ impl I2c {
     }
 
     /// 写一段数据到 `addr7`（START → 地址 → 字节流 → STOP）。无器件时返回 `NoAck`。
-    pub fn write(self, addr7: u8, data: &[u8]) -> Result<(), I2cError> {
+    pub fn write(&self, addr7: u8, data: &[u8]) -> Result<(), I2cError> {
         const LIMIT: u32 = 2_000_000;
         if rd(self.base + 0x18) & SR2_BUSY != 0 {
             return Err(I2cError::Timeout);
@@ -339,7 +340,7 @@ impl I2c {
     }
 
     /// 从 `addr7` 读 `buf.len()` 字节（START → 地址读 → 收字节 → STOP）。
-    pub fn read(self, addr7: u8, buf: &mut [u8]) -> Result<(), I2cError> {
+    pub fn read(&self, addr7: u8, buf: &mut [u8]) -> Result<(), I2cError> {
         const LIMIT: u32 = 2_000_000;
         if buf.is_empty() {
             return Ok(());

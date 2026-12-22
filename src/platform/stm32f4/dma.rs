@@ -82,7 +82,8 @@ pub enum DmaError {
 }
 
 /// 一个 DMA 流的句柄。
-#[derive(Clone, Copy)]
+// M1.2：句柄 `!Copy`/`!Clone`（唯一所有者）；平台驱动只保存寄存器视图。
+#[derive(Debug)]
 pub struct Stream {
     ctrl: Controller,
     index: u8,
@@ -120,7 +121,7 @@ impl Stream {
     }
 
     /// 状态寄存器地址（stream 0–3 用 LISR，4–7 用 HISR）。
-    fn status_addr(self) -> u32 {
+    fn status_addr(&self) -> u32 {
         let base = self.ctrl.base();
         if self.index < 4 {
             base
@@ -130,7 +131,7 @@ impl Stream {
     }
 
     /// 清标志寄存器地址（stream 0–3 用 LIFCR，4–7 用 HIFCR）。
-    fn clear_addr(self) -> u32 {
+    fn clear_addr(&self) -> u32 {
         let base = self.ctrl.base();
         if self.index < 4 {
             base + 0x08
@@ -140,65 +141,65 @@ impl Stream {
     }
 
     /// 本 stream 在状态寄存器里的 6 位组掩码。
-    fn flag_mask(self) -> (u32, u32) {
+    fn flag_mask(&self) -> (u32, u32) {
         let slot = (self.index % 4) as u32;
         let shift = slot * 6;
         // 组内：bit0 FE、bit2 DME、bit3 TE、bit4 HT、bit5 TC；清标志时要把 6 位整体写 1。
         (shift, 0b11_1111 << shift)
     }
 
-    fn cr_addr(self) -> u32 {
+    fn cr_addr(&self) -> u32 {
         self.ctrl.base() + 0x10 + 0x18 * (self.index as u32)
     }
-    fn ndtr_addr(self) -> u32 {
+    fn ndtr_addr(&self) -> u32 {
         self.ctrl.base() + 0x14 + 0x18 * (self.index as u32)
     }
-    fn par_addr(self) -> u32 {
+    fn par_addr(&self) -> u32 {
         self.ctrl.base() + 0x18 + 0x18 * (self.index as u32)
     }
-    fn m0ar_addr(self) -> u32 {
+    fn m0ar_addr(&self) -> u32 {
         self.ctrl.base() + 0x1C + 0x18 * (self.index as u32)
     }
-    fn fcr_addr(self) -> u32 {
+    fn fcr_addr(&self) -> u32 {
         self.ctrl.base() + 0x24 + 0x18 * (self.index as u32)
     }
 
     /// 读回 `CR`。
-    pub fn cr(self) -> u32 {
+    pub fn cr(&self) -> u32 {
         rd(self.cr_addr())
     }
     /// 读回剩余传输项数 `NDTR`。
-    pub fn ndtr(self) -> u32 {
+    pub fn ndtr(&self) -> u32 {
         rd(self.ndtr_addr())
     }
     /// 读回外设地址 `PAR`。
-    pub fn par(self) -> u32 {
+    pub fn par(&self) -> u32 {
         rd(self.par_addr())
     }
     /// 读回内存地址 `M0AR`。
-    pub fn m0ar(self) -> u32 {
+    pub fn m0ar(&self) -> u32 {
         rd(self.m0ar_addr())
     }
     /// 读回 FIFO 控制 `FCR`。
-    pub fn fcr(self) -> u32 {
+    pub fn fcr(&self) -> u32 {
         rd(self.fcr_addr())
     }
     /// 读回本流的 6 位标志（返回原始位图，低 6 位有效：FE/DME/TE/HT/TC）。
-    pub fn flags(self) -> u32 {
+    pub fn flags(&self) -> u32 {
         let (shift, _) = self.flag_mask();
         (rd(self.status_addr()) >> shift) & 0b11_1111
     }
     /// 清本流的全部标志（写 1 到 LIFCR/HIFCR 对应 6 位）。
-    pub fn clear_flags(self) {
+    pub fn clear_flags(&self) {
         let (_, clear) = self.flag_mask();
         wr(self.clear_addr(), clear);
     }
     /// 使能流（`CR.EN=1`）。
-    pub fn enable(self) {
+    pub fn enable(&self) {
         wr(self.cr_addr(), rd(self.cr_addr()) | CR_EN);
     }
     /// 关闭流并清标志。
-    pub fn disable(self) {
+    pub fn disable(&self) {
         wr(self.cr_addr(), rd(self.cr_addr()) & !CR_EN);
         self.clear_flags();
     }
@@ -207,7 +208,7 @@ impl Stream {
     ///
     /// `dir`/`pinc`/`minc`/`channel` 由调用方给出（接外设时 channel 决定哪个外设请求）。
     pub fn configure(
-        self,
+        &self,
         dir: Dir,
         pinc: bool,
         minc: bool,
@@ -242,7 +243,7 @@ impl Stream {
     }
 
     /// 等本流完成（`TCIF`）。超时或错误返回 `Err`；完成后清标志。
-    pub fn wait_done(self, spin_limit: u32) -> Result<(), DmaError> {
+    pub fn wait_done(&self, spin_limit: u32) -> Result<(), DmaError> {
         let mut n = 0u32;
         loop {
             let f = self.flags();
@@ -272,7 +273,7 @@ impl Stream {
 /// 只有 DMA2 支持 `MEM2MEM`；DMA1 请求该方向返回 `DmaError::Config`。
 /// 完成后源/目的缓冲内容与标志由调用方检查（本函数只负责搬运与错误判定）。
 pub fn mem_copy_words(
-    stream: Stream,
+    stream: &Stream,
     src: usize,
     dst: usize,
     words: usize,

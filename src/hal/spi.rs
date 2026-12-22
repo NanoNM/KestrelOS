@@ -12,13 +12,22 @@
 //!
 //! - `transaction(&mut [Operation])`：片选有效（默认低有效）→ 依次执行 `Read`/`Write`/`Transfer`/
 //!   `TransferInPlace`，`DelayNs(ns)` 交给 `DelayNs` 实现 → 全部成功后 `SpiBus::flush` →
-//!   释放片选。**出错时也会释放片选**，且总线错误优先于释放片选时的错误（embedded-hal 合同）。
+//!   释放片选。**出错时也会释放片选**：失败后先尽力 `flush` 一次（有界等待总线空闲，避免残余
+//!   移位帧影响下一个设备），保留原始总线错误；总线错误优先于释放片选时的错误（embedded-hal 合同）。
+//! - `bus_mut()` 是**独占式**设备专用的故障注入/诊断后门（`&mut self`，不会与事务并行）；
+//!   共享式 [`SharedSpiDevice`] 不提供它，只有显式持锁的 [`SharedSpiBus::with_bus`]。
 //! - `read`/`write`/`transfer`/`transfer_in_place` 走 `SpiDevice` 的默认方法，等价于只含一个
 //!   操作的事务（同样会拉低再释放 CS）。
 //! - 片选极性：默认**低有效**（大多数 SPI 从设备）；高有效器件用 [`CsSpiDevice::active_high`]。
-//! - 并发：`CsSpiDevice` 独占 `bus` 与片选句柄（所有权），同一总线上多从设备时每个设备各持一个
-//!   组合对象；本平台没有共享总线锁（独占所有权即保证不会并发事务）。
+//! - 并发：[`CsSpiDevice`] **独占** `bus` 与片选句柄（`!Copy`，总线被 move 进设备），因此不存在第二个
+//!   访问者；要把**一条总线**分给多个片选设备，使用 [`SharedSpiBus`] + [`SharedSpiDevice`]：
+//!   每个设备有自己的 CS，但总线是共享的，事务期间持有 [`super::lock::BusLock`]。
+//!   **CS 独占不等于总线安全**：互斥点在"总线锁 + CS 窗口"同一临界段里，而不是谁持有 CS。
+//! - 错误路径：CS 释放失败只有在总线操作全部成功时才会作为错误返回；总线错误优先。
 
+use core::cell::UnsafeCell;
+
+use super::lock::BusLock;
 use super::{DelayNs, OutputPin, SpiBus, SpiDevice};
 use embedded_hal::spi::Operation;
 
@@ -52,12 +61,24 @@ where
 {
     /// 新建 **低有效** 片选的设备（多数 SPI 从设备：CS 低电平选中）。
     pub fn new(bus: B, cs: CS, delay: D) -> Self {
-        Self { bus, cs, delay, active_low: true, stats: CsStats::default() }
+        Self {
+            bus,
+            cs,
+            delay,
+            active_low: true,
+            stats: CsStats::default(),
+        }
     }
 
     /// 新建 **高有效** 片选的设备（CS 高电平选中）。
     pub fn active_high(bus: B, cs: CS, delay: D) -> Self {
-        Self { bus, cs, delay, active_low: false, stats: CsStats::default() }
+        Self {
+            bus,
+            cs,
+            delay,
+            active_low: false,
+            stats: CsStats::default(),
+        }
     }
 
     /// 底层 SPI 总线（只读）。
@@ -91,11 +112,19 @@ where
     }
 
     fn assert_cs(&mut self) -> Result<(), B::Error> {
-        if self.active_low { self.cs.set_low() } else { self.cs.set_high() }
+        if self.active_low {
+            self.cs.set_low()
+        } else {
+            self.cs.set_high()
+        }
     }
 
     fn deassert_cs(&mut self) -> Result<(), B::Error> {
-        if self.active_low { self.cs.set_high() } else { self.cs.set_low() }
+        if self.active_low {
+            self.cs.set_high()
+        } else {
+            self.cs.set_low()
+        }
     }
 }
 
@@ -139,9 +168,13 @@ where
             }
         }
 
-        // 3) 成功时 flush 总线（等移位完成）；失败时跳过 flush，直接进入释放片选。
+        // 3) 成功时 flush 总线（等移位完成，错误向上返回）；失败时也**尽力** flush 一次
+        //    （有界等待总线空闲，避免"移位寄存器里还留着上一帧时 CS 已抬高、下一设备接手"），
+        //    但保留原始总线错误、不覆盖它。
         if result.is_ok() {
             result = self.bus.flush();
+        } else {
+            let _ = self.bus.flush();
         }
 
         // 4) 无论成功失败都释放片选；总线错误优先于释放片选时的错误。
@@ -153,5 +186,186 @@ where
             Ok(()) => released,
             Err(e) => Err(e),
         }
+    }
+}
+
+// ===========================================================================
+// 共享 SPI 总线（M1.2）：一条总线 → 多个带各自片选的设备
+// ===========================================================================
+
+/// 可被多个 [`SharedSpiDevice`] 共享的 SPI 总线。
+///
+/// 内部是"总线锁 + 被锁保护的总线"：只有持有 [`BusLock`] 的路径才能得到 `&mut B`。
+/// `!Copy`/`!Clone`；设备通过共享引用借用它（`&SharedSpiBus<B>`），因此共享的是**访问权**，
+/// 不是总线所有权的副本。`SharedSpiBus::with_bus` 的闭包期间独占总线（诊断/整段操作）。
+///
+/// 锁的边界见 [`super::lock`]：自旋、不公平、不可重入、**只在任务上下文使用**。
+pub struct SharedSpiBus<B> {
+    lock: BusLock,
+    bus: UnsafeCell<B>,
+}
+
+// SAFETY: `bus` 只在持有 `lock`（`BusLock`，原子 compare_exchange 获取）时被可变访问；
+// `BusLock` 保证同一时刻至多一个持有者。`with_bus` 与每个共享设备事务都先取锁。
+unsafe impl<B: Send> Sync for SharedSpiBus<B> {}
+
+impl<B> SharedSpiBus<B> {
+    /// 用一条总线创建共享总线对象（此后总线只能经它访问）。
+    pub fn new(bus: B) -> Self {
+        Self {
+            lock: BusLock::new(),
+            bus: UnsafeCell::new(bus),
+        }
+    }
+
+    /// 在持锁状态下独占访问底层总线（整段互斥；诊断或特殊序列用）。
+    pub fn with_bus<R>(&self, f: impl FnOnce(&mut B) -> R) -> R {
+        let _guard = self.lock.acquire();
+        // SAFETY: 持有 lock，无其它路径可同时得到 &mut B。
+        f(unsafe { &mut *self.bus.get() })
+    }
+
+    /// 为这条总线创建一个带片选的设备（每个设备拥有自己的 CS 引脚）。
+    pub fn device<CS, D>(&self, cs: CS, delay: D) -> SharedSpiDevice<'_, B, CS, D> {
+        SharedSpiDevice {
+            bus: self,
+            cs,
+            delay,
+            active_low: true,
+            stats: CsStats::default(),
+        }
+    }
+
+    /// 发生过多少次锁竞争（诊断/自测用：证明共享确实被串行化）。
+    pub fn contention(&self) -> u32 {
+        self.lock.contention()
+    }
+
+    /// 锁当前是否被持有（诊断）。
+    pub fn is_locked(&self) -> bool {
+        self.lock.is_held()
+    }
+}
+
+/// 共享总线上的一个 SPI 设备：`&SharedSpiBus<B>` + 自己的 `CS: OutputPin` + `D: DelayNs`。
+///
+/// `SpiDevice::transaction` 的临界段 = **取总线锁 → 拉 CS → 全部操作 → flush（成功时）→ 释放 CS → 释放锁**。
+/// 整个窗口互斥；任何错误路径都由 RAII（锁守卫）与显式释放保证 CS 与锁都被收回。
+pub struct SharedSpiDevice<'a, B, CS, D> {
+    bus: &'a SharedSpiBus<B>,
+    cs: CS,
+    delay: D,
+    active_low: bool,
+    stats: CsStats,
+}
+
+impl<'a, B, CS, D> SharedSpiDevice<'a, B, CS, D> {
+    /// 高有效片选版本（与 [`CsSpiDevice::active_high`] 对应）。
+    pub fn active_high(bus: &'a SharedSpiBus<B>, cs: CS, delay: D) -> Self {
+        Self {
+            bus,
+            cs,
+            delay,
+            active_low: false,
+            stats: CsStats::default(),
+        }
+    }
+    /// 片选统计（本设备自己的计数）。
+    pub fn stats(&self) -> CsStats {
+        self.stats
+    }
+    /// 片选引脚（只读；读回电平/历史用）。
+    pub fn cs(&self) -> &CS {
+        &self.cs
+    }
+    /// 事务内延时器（只读）。
+    pub fn delay(&self) -> &D {
+        &self.delay
+    }
+    /// 是否低有效片选。
+    pub fn is_active_low(&self) -> bool {
+        self.active_low
+    }
+    /// 底层共享总线的竞争计数（诊断）。
+    pub fn bus_contention(&self) -> u32 {
+        self.bus.lock.contention()
+    }
+}
+
+impl<B, CS, D> embedded_hal::spi::ErrorType for SharedSpiDevice<'_, B, CS, D>
+where
+    B: SpiBus<u8>,
+    CS: OutputPin<Error = B::Error>,
+    D: DelayNs,
+{
+    type Error = B::Error;
+}
+
+impl<B, CS, D> SpiDevice<u8> for SharedSpiDevice<'_, B, CS, D>
+where
+    B: SpiBus<u8>,
+    CS: OutputPin<Error = B::Error>,
+    D: DelayNs,
+{
+    fn transaction(&mut self, operations: &mut [Operation<'_, u8>]) -> Result<(), Self::Error> {
+        self.stats.transactions = self.stats.transactions.wrapping_add(1);
+
+        // 1) 取总线锁：从这里开始直到函数返回都是本设备的独占窗口（CS 窗口在锁内）。
+        let guard = self.bus.lock.acquire();
+        // SAFETY: guard 持有 BusLock；在 guard 释放前没有其它路径能访问总线。
+        let bus = unsafe { &mut *self.bus.bus.get() };
+
+        // 2) 选中设备。CS 设置失败：guard 在此提前返回到达作用域末尾时释放（总线锁不会泄漏）。
+        if self.active_low {
+            self.cs.set_low()?;
+        } else {
+            self.cs.set_high()?;
+        }
+        self.stats.cs_asserts = self.stats.cs_asserts.wrapping_add(1);
+
+        // 3) 按序执行事务操作；第一个错误即停止后续操作。
+        let mut result: Result<(), B::Error> = Ok(());
+        for op in operations.iter_mut() {
+            let step = match op {
+                Operation::Read(buf) => bus.read(buf),
+                Operation::Write(buf) => bus.write(buf),
+                Operation::Transfer(read, write) => bus.transfer(read, write),
+                Operation::TransferInPlace(buf) => bus.transfer_in_place(buf),
+                Operation::DelayNs(ns) => {
+                    self.delay.delay_ns(*ns);
+                    Ok(())
+                }
+            };
+            if let Err(e) = step {
+                result = Err(e);
+                break;
+            }
+        }
+
+        // 4) 成功时 flush（错误向上返回）；失败时也**尽力** flush 一次（有界等待总线空闲，
+        //    避免残余移位帧串到下一个设备），但保留原始错误不覆盖它。
+        if result.is_ok() {
+            result = bus.flush();
+        } else {
+            let _ = bus.flush();
+        }
+
+        // 5) 无论成功失败都释放 CS；总线错误优先于释放 CS 的错误。
+        let released = if self.active_low {
+            self.cs.set_high()
+        } else {
+            self.cs.set_low()
+        };
+        if released.is_ok() {
+            self.stats.cs_deasserts = self.stats.cs_deasserts.wrapping_add(1);
+        }
+        let outcome = match result {
+            Ok(()) => released,
+            Err(e) => Err(e),
+        };
+
+        // 6) 显式释放总线锁（之后才返回；错误路径同样到达这里）。
+        drop(guard);
+        outcome
     }
 }

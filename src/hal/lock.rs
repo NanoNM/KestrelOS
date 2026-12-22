@@ -1,0 +1,104 @@
+//! 平台无关的**总线互斥锁**（M1.2 资源所有权）：把"一条总线同一时刻只能被一个执行上下文使用"变成
+//! 一个可组合的 RAII 原语，供 [`super::spi::SharedSpiBus`] / [`super::i2c::SharedI2c`] 这类共享总线使用。
+//!
+//! # 为什么复用内核互斥锁（而不是自旋锁）
+//!
+//! KestrelOS 是抢占式优先级调度：若用裸自旋锁，低优先级任务持锁时被高优先级任务抢占，后者自旋等待
+//! 永远等不到前者运行（单核死锁）。因此 [`BusLock`] 包装内核的 [`crate::kernel::sync::Mutex`]：
+//!
+//! - 等待者**阻塞让出 CPU**，不空转；
+//! - 带**优先级继承**（持有者被提升到等待者优先级），缩短反转；
+//! - 解锁定向移交给最高优先级的等待者；
+//! - 非递归：同一任务重复加锁会 `fail_fast`（协议错误立即暴露，而不是静默自旋）。
+//!
+//! HAL 门面依赖内核的同步服务是单向的（内核/架构不得依赖 HAL，纯度检查保证），不形成循环。
+//!
+//! # 边界（必须如实理解）
+//!
+//! - **只在任务上下文使用**：`kernel::sync::Mutex` 要求有当前任务（`sched::current_index`），
+//!   中断上下文不得 `acquire`（见 `docs/architecture/m1-2-ownership-design.md` §9）。
+//! - 单核假设；SMP 需要跨核互斥语义（M1.2 不实现）。
+//! - 持锁期间执行 `Operation::DelayNs` / 阻塞轮询会把持有者保持在运行态并继承等待者优先级，
+//!   这是"整段事务互斥"的代价；事务应保持短小。
+//! - 无超时的永久等待（与内核 Mutex 语义一致）；不提供优先级天花板/死锁检测。
+//!
+//! # 诊断
+//!
+//! [`BusLock::contention`] 记录"尝试获取时发现已被占用"的次数，供自测证明**确实发生过竞争**
+//! （而不是"碰巧没并发"）。
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use crate::kernel::sync::Mutex;
+
+/// 总线互斥锁：`const fn new()` 可在 `static` 里初始化。
+pub struct BusLock {
+    inner: Mutex,
+    contention: AtomicU32,
+}
+
+impl BusLock {
+    /// 新建未持有的锁（`const`，可直接用于 `static`）。
+    pub const fn new() -> Self {
+        Self {
+            inner: Mutex::new(),
+            contention: AtomicU32::new(0),
+        }
+    }
+
+    /// 尝试获取（不阻塞）：成功返回 RAII 守卫；已被占用返回 `None`。
+    ///
+    /// 可在中断上下文里安全地**探测**；但成功后返回的守卫若在中断上下文里使用，仍受"ISR 不得使用
+    /// 共享总线"的规则约束（见模块文档）。
+    pub fn try_acquire(&self) -> Option<LockGuard<'_>> {
+        if self.inner.try_lock() {
+            Some(LockGuard { lock: self })
+        } else {
+            self.contention.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    }
+
+    /// 获取锁，必要时阻塞等待（带优先级继承）；**只在任务上下文使用**。
+    pub fn acquire(&self) -> LockGuard<'_> {
+        if !self.inner.try_lock() {
+            self.contention.fetch_add(1, Ordering::Relaxed);
+            self.inner.lock();
+        }
+        LockGuard { lock: self }
+    }
+
+    /// 当前是否被持有（诊断用；`false` 不代表下一条指令时仍空闲）。
+    pub fn is_held(&self) -> bool {
+        self.inner.owner().is_some()
+    }
+
+    /// 记录到的竞争次数（诊断/自测断言用）。
+    pub fn contention(&self) -> u32 {
+        self.contention.load(Ordering::Relaxed)
+    }
+}
+
+impl Default for BusLock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 锁守卫：`Drop` 一定解锁（含提前返回与错误路径）。
+pub struct LockGuard<'a> {
+    lock: &'a BusLock,
+}
+
+impl LockGuard<'_> {
+    /// 守卫对应的锁（诊断/断言用）。
+    pub fn lock(&self) -> &BusLock {
+        self.lock
+    }
+}
+
+impl Drop for LockGuard<'_> {
+    fn drop(&mut self) {
+        self.lock.inner.unlock();
+    }
+}
