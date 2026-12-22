@@ -120,7 +120,11 @@ static ORCH_STACK: TaskStack<1536> = TaskStack::new();
 static IDLE_STACK: TaskStack = TaskStack::new();
 static HI_STACK: TaskStack = TaskStack::new();
 static LO_STACK: TaskStack = TaskStack::new();
+/// M3-2：轮转测试的两个任务栈在 F405/F407 上放 CCM（CPU-only 栈，不参与 DMA；
+/// 与 `UAPP_STACK` 同做法），为 128 KiB SRAM 腾出 8 KiB（新的 M3 断言使 .bss 超出 1.3 KiB）。
+#[cfg_attr(any(feature = "platform-stm32f407", feature = "platform-stm32f405"), unsafe(link_section = ".ccmram"))]
 static RR_A_STACK: TaskStack = TaskStack::new();
+#[cfg_attr(any(feature = "platform-stm32f407", feature = "platform-stm32f405"), unsafe(link_section = ".ccmram"))]
 static RR_B_STACK: TaskStack = TaskStack::new();
 static RESP_STACK: TaskStack = TaskStack::new();
 static WAKEE_STACK: TaskStack = TaskStack::new();
@@ -2032,24 +2036,24 @@ fn check_m3_kernel(tally: &mut Tally) {
     use crate::kernel::percpu;
 
     // ---- 事件组 ----
-    static EV: Event = Event::new();
-    let set_prev = EV.set(0b1010);
-    let open_ok = set_prev == 0 && EV.get() == 0b1010;
-    let try_all_ok = EV.try_wait(0b1010, true) == Some(0b1010);
-    let try_any_ok = EV.try_wait(0b0010, false) == Some(0b1010);
-    let try_miss = EV.try_wait(0b0100, true).is_none();
-    let wait_any_ok = EV.wait(0b0010, false, false, Timeout::Immediate) == Ok(0b1010);
-    let wait_miss = EV.wait(0b0100, true, false, Timeout::Immediate) == Err(WaitError::Timeout);
-    let wait_clear = match EV.wait(0b1010, true, true, Timeout::Immediate) {
-        Ok(v) => v & 0b1010 == 0b1010 && EV.get() == 0,
+    let ev = Event::new();   // 栈上对象：只用 Immediate，不阻塞、不登记 waitreg
+    let set_prev = ev.set(0b1010);
+    let open_ok = set_prev == 0 && ev.get() == 0b1010;
+    let try_all_ok = ev.try_wait(0b1010, true) == Some(0b1010);
+    let try_any_ok = ev.try_wait(0b0010, false) == Some(0b1010);
+    let try_miss = ev.try_wait(0b0100, true).is_none();
+    let wait_any_ok = ev.wait(0b0010, false, false, Timeout::Immediate) == Ok(0b1010);
+    let wait_miss = ev.wait(0b0100, true, false, Timeout::Immediate) == Err(WaitError::Timeout);
+    let wait_clear = match ev.wait(0b1010, true, true, Timeout::Immediate) {
+        Ok(v) => v & 0b1010 == 0b1010 && ev.get() == 0,
         Err(_) => false,
     };
     let bit_api = {
-        let p = EV.set(0x00FF);
-        let c = EV.clear(0x000F);
-        let ok = p == 0 && c == 0x00FF && EV.get() == 0x00F0;
-        EV.clear(0xFFFF);
-        ok && EV.get() == 0
+        let p = ev.set(0x00FF);
+        let c = ev.clear(0x000F);
+        let ok = p == 0 && c == 0x00FF && ev.get() == 0x00F0;
+        ev.clear(0xFFFF);
+        ok && ev.get() == 0
     };
     let event_ok = open_ok
         && try_all_ok
@@ -2074,17 +2078,17 @@ fn check_m3_kernel(tally: &mut Tally) {
     tally.check("api.event_group", event_ok);
 
     // ---- 邮箱 ----
-    static MB: Mailbox<2> = Mailbox::new();
+    let mb = Mailbox::<2>::new();
     let mut out = [0u32; 2];
-    let empty_rej = MB.try_take(&mut out) == Err(RecvError::Empty);
-    let post1 = MB.try_post(&[1, 2]).is_ok();
-    let full_rej = MB.try_post(&[3, 4]) == Err(SendError::Full);
-    let take1 = MB.try_take(&mut out).is_ok() && out == [1, 2] && !MB.is_full();
-    let take_empty = MB.take(&mut out, Timeout::Immediate) == Err(WaitError::Timeout);
-    let post2 = MB.post(&[7, 8], Timeout::Immediate).is_ok();
-    let post_full = MB.post(&[9, 9], Timeout::Immediate) == Err(WaitError::Timeout);
-    let take2 = MB.take(&mut out, Timeout::Immediate).is_ok() && out == [7, 8];
-    let counters = MB.counters() == (2, 2);
+    let empty_rej = mb.try_take(&mut out) == Err(RecvError::Empty);
+    let post1 = mb.try_post(&[1, 2]).is_ok();
+    let full_rej = mb.try_post(&[3, 4]) == Err(SendError::Full);
+    let take1 = mb.try_take(&mut out).is_ok() && out == [1, 2] && !mb.is_full();
+    let take_empty = mb.take(&mut out, Timeout::Immediate) == Err(WaitError::Timeout);
+    let post2 = mb.post(&[7, 8], Timeout::Immediate).is_ok();
+    let post_full = mb.post(&[9, 9], Timeout::Immediate) == Err(WaitError::Timeout);
+    let take2 = mb.take(&mut out, Timeout::Immediate).is_ok() && out == [7, 8];
+    let counters = mb.counters() == (2, 2);
     let mailbox_ok = empty_rej
         && post1
         && full_rej
