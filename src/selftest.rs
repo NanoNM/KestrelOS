@@ -4815,8 +4815,8 @@ mod m2 {
             let mut rx = [0u8; 8];
             let dma_res = sp0.transfer_dma(&tx, &mut rx);
             let dma_flags = sp0.last_dma_flags();
-            // 外设方向 DMA 数据面在 F405 实机未通过（见 [diag] m2_spi_dma）；这里只记录诊断，不当作已验证能力。
-            let dma_ok = true;
+            // 外设方向 DMA 数据面在 F405 实机未通过（见 [diag] m2_spi_dma_fact：Err(Bus) + TX TEIF）；
+            // 这里只记录诊断，不参与 ok 判定，也不当作已验证能力（NOT VERIFIED）。
             let dma_claimed = crate::hal::dma::is_claimed(crate::hal::dma::CONTROLLER_DMA2, 3)
                 && crate::hal::dma::is_claimed(crate::hal::dma::CONTROLLER_DMA2, 2);
             let cr2_after_dma = spidrv::cr2_of(spidrv::Instance::Spi1);
@@ -4850,8 +4850,9 @@ mod m2 {
             let cr2_16 = spidrv::cr2_of(spidrv::Instance::Spi1);
             let dff_ok = cr1_16 & (1 << 11) != 0;
             // STM32F405 上 CR2.DS 位写后读回 0（写不进去，CR2 低两位 DMAEN 可正常读写）；
-            // 16 位帧由 CR1.DFF=1 决定，DS 字段不作为能力依据。
-            let ds_ok = true;
+            // 16 位帧由 CR1.DFF=1 决定，DS 字段不作为能力依据。`ds_effective` 是实测读回值
+            // （预期 false），不是占位 true，也不参与 ok 判定。
+            let ds_effective = cr2_16 & 0x0F00 != 0;
             let mut buf16 = [0x1234u16, 0xABCD];
             let xfer16_ok = sp16.transfer_in_place(&mut buf16).is_ok();
             let sr16 = spidrv::sr_of(spidrv::Instance::Spi1);
@@ -4891,12 +4892,10 @@ mod m2 {
                 && xfer_ok
                 && no_hw_err
                 && flush_ok
-                && dma_ok
                 && dma_claimed
                 && dma_clean
                 && bad_len
                 && dff_ok
-                && ds_ok
                 && xfer16_ok
                 && no_hw_err16
                 && byte_rejected
@@ -4908,9 +4907,9 @@ mod m2 {
                 ds_off, cr2_dma_off, cr2_restore
             );
             crate::kprintln!(
-                "  [diag] m2_spi cr1={:#06x} cfg={} loopback_no_echo={} xfer8={} sr0={:#06x} no_hw_err={} flush={} dma={:?} dma_claimed={} cr2_after_dma={:#06x} dma_clean={} bad_len={} dff={} ds_probe={:?} ds_restore={:?} ds_ok={} xfer16={} sr16={:#06x} byte_rej={} bad_bits={} bad_pins={} unsupported={} ok={}",
+                "  [diag] m2_spi cr1={:#06x} cfg={} loopback_no_echo={} xfer8={} sr0={:#06x} no_hw_err={} flush={} dma={:?} dma_claimed={} cr2_after_dma={:#06x} dma_clean={} bad_len={} dff={} cr2_16={:#06x} ds_probe={:?} ds_restore={:?} ds_effective={} xfer16={} sr16={:#06x} byte_rej={} bad_bits={} bad_pins={} unsupported={} ok={}",
                 cr1, cfg_ok, loopback_not_echo, xfer_ok, sr0, no_hw_err, flush_ok, dma_res, dma_claimed,
-                cr2_after_dma, dma_clean, bad_len, dff_ok, ds_probe, ds_restore, ds_ok, xfer16_ok, sr16,
+                cr2_after_dma, dma_clean, bad_len, dff_ok, cr2_16, ds_probe, ds_restore, ds_effective, xfer16_ok, sr16,
                 byte_rejected, bad_bits, bad_pins, unsupported, ok
             );
             crate::kprintln!("  [diag] m2_spi_dma_fact res={:?} flags={:?} (data-plane NOT VERIFIED)", dma_res, dma_flags);
@@ -5080,7 +5079,7 @@ mod m2 {
                 configured, enabled, stopped, cr_abort, flags_abort, copy_ok, abort_ok
             );
             crate::kprintln!(
-                "  [diag] m2_dma_dataplane exchange={:?} diag={:?} data_ok={} rx={:?} write={:?} w_diag={:?} read={:?}",
+                "  [diag] m2_dma_dataplane (peripheral TX/RX data-plane NOT VERIFIED, diagnostic only, not asserted) exchange={:?} diag={:?} observed_data_ok={} rx={:?} write={:?} w_diag={:?} read={:?}",
                 ex_res, ex_diag, data_plane_ok, rx, wres, w_diag, rres
             );
             s.disable_interrupts();

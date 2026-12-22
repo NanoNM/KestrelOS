@@ -127,6 +127,10 @@ pub fn init() {
         armv7m::cpu::irq_save,
         armv7m::cpu::irq_restore,
     );
+    // M2-05：注册 ISR/task 上下文判别（读 ICSR.VECTACTIVE）。与 STM32F4/QEMU 平台一致：
+    // 不装的话 H743 上 `kernel::port::in_isr()` 恒为 false，HAL BusLock 的 ISR 拒绝与
+    // reclaim 的“仅任务上下文登记”守卫都会失效。
+    crate::kernel::port::install_in_isr(armv7m::irq::in_isr);
 
     time::set_ticks_per_second(TARGET_TICK_HZ);
 
