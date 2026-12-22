@@ -65,7 +65,11 @@
 {"platform":"qemu-riscv","build":"debug","mode":"selftest","result":"superseded (was 32/32)","commit":"cbf396c","date":"2026-12-22","log":"-","note":"run.sh；旧记录（M1 收尾时点），已被 ff06335（M1.1 Board feature 强制 + 实机复跑）取代；日志保留"}
 {"platform":"f405","build":"release","mode":"selftest","result":"superseded (was 49/49)","commit":"cbf396c","date":"2026-12-22","log":"docs/evidence/f405-release-selftest-49-board-2026-12-22.log","note":"hw.sh；旧记录（M1 收尾时点），已被 ff06335（M1.1 Board feature 强制 + 实机复跑）取代；日志保留"}
 {"platform":"f405","build":"release","mode":"app","result":"superseded (was ran)","commit":"cbf396c","date":"2026-12-22","log":"docs/evidence/f405-app-board-my-led-2026-12-22.log","note":"hw.sh；旧记录（M1 收尾时点），已被 ff06335（M1.1 Board feature 强制 + 实机复跑）取代；日志保留"}
-{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"41/41","commit":"ff06335","date":"2026-12-22","log":"-","note":"run.sh"}
-{"platform":"qemu-riscv","build":"debug","mode":"selftest","result":"32/32","commit":"ff06335","date":"2026-12-22","log":"-","note":"run.sh"}
-{"platform":"f405","build":"release","mode":"selftest","result":"49/49","commit":"ff06335","date":"2026-12-22","log":"docs/evidence/f405-release-selftest-49-board-m1_1-2026-12-22.log","note":"hw.sh"}
-{"platform":"f405","build":"release","mode":"app","result":"ran","commit":"ff06335","date":"2026-12-22","log":"docs/evidence/f405-app-board-my-led-m1_1-2026-12-22.log","note":"hw.sh"}
+{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"superseded (was 41/41)","commit":"ff06335","date":"2026-12-22","log":"-","note":"run.sh；旧记录（M1.1 收尾时点），已被 8f1ec40（M1.2 资源所有权）复跑取代；日志保留"}
+{"platform":"qemu-riscv","build":"debug","mode":"selftest","result":"superseded (was 32/32)","commit":"ff06335","date":"2026-12-22","log":"-","note":"run.sh；旧记录（M1.1 收尾时点），已被 8f1ec40（M1.2 资源所有权）复跑取代；日志保留"}
+{"platform":"f405","build":"release","mode":"selftest","result":"superseded (was 49/49)","commit":"ff06335","date":"2026-12-22","log":"docs/evidence/f405-release-selftest-49-board-m1_1-2026-12-22.log","note":"hw.sh；旧记录（M1.1 收尾时点），已被 8f1ec40（M1.2 资源所有权）复跑取代；日志保留"}
+{"platform":"f405","build":"release","mode":"app","result":"superseded (was ran)","commit":"ff06335","date":"2026-12-22","log":"docs/evidence/f405-app-board-my-led-m1_1-2026-12-22.log","note":"hw.sh；旧记录（M1.1 收尾时点），已被 8f1ec40（M1.2 资源所有权）复跑取代；日志保留"}
+{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"41/41","commit":"8f1ec40","date":"2026-12-22","log":"-","note":"run.sh"}
+{"platform":"qemu-riscv","build":"debug","mode":"selftest","result":"32/32","commit":"8f1ec40","date":"2026-12-22","log":"-","note":"run.sh"}
+{"platform":"f405","build":"release","mode":"selftest","result":"49/49","commit":"8f1ec40","date":"2026-12-22","log":"docs/evidence/f405-release-selftest-49-ownership-2026-12-22.log","note":"hw.sh"}
+{"platform":"f405","build":"release","mode":"app","result":"ran","commit":"8f1ec40","date":"2026-12-22","log":"docs/evidence/f405-app-board-my-led-m1_2-2026-12-22.log","note":"hw.sh"}
