@@ -35,6 +35,16 @@ fn main() {
     let dst = std::path::Path::new(&out_dir).join("memory.x");
     std::fs::copy(&src, &dst)
         .unwrap_or_else(|e| panic!("copy {} -> {}: {e}", src.display(), dst.display()));
+    // M2-05：`cortex-m-rt` 的 `device` feature 让 link.x 追加 `INCLUDE device.x`（原本由
+    // svd2rust 生成的器件 crate 提供）。KestrelOS 不用器件 crate；中断向量区由
+    // `src/arch/armv7m/irq.rs` 的 `__INTERRUPTS` 直接提供，因此这里生成一个空的 device.x
+    // 满足链接脚本的 INCLUDE（无任何器件符号定义）。
+    let device_x = std::path::Path::new(&out_dir).join("device.x");
+    std::fs::write(
+        &device_x,
+        "/* KestrelOS: 由 build.rs 生成；本仓库不使用 svd2rust 器件 crate，\n   \n   外部中断向量由 src/arch/armv7m/irq.rs 的 __INTERRUPTS 提供。 */\n",
+    )
+    .unwrap_or_else(|e| panic!("write {}: {e}", device_x.display()));
     println!("cargo:rustc-link-search={out_dir}");
     println!("cargo:rustc-link-search={manifest_dir}");
     println!("cargo:rerun-if-changed={mem_file}");

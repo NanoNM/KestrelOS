@@ -199,6 +199,8 @@ pub fn init() {
         armv7m::cpu::irq_save,
         armv7m::cpu::irq_restore,
     );
+    // M2-05：与 STM32F4 平台一致的上下文判别钩子（QEMU ARM 同属 ARMv7-M）。
+    crate::kernel::port::install_in_isr(armv7m::irq::in_isr);
 
     // 先注入换算基准：内核据此把 tick 换算成毫秒。
     // 内核不硬编码 1000，因为节拍频率是平台选择（见 TARGET_TICK_HZ 文档）。

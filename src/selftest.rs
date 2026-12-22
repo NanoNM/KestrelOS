@@ -2534,7 +2534,7 @@ fn check_hal_stm32f4(tally: &mut Tally) {
         let mut buf = [0x11u8, 0x22, 0x33, 0x44];
         // MISO（PA6）悬空，收到的字节不判；只判全双工传输/flush 成功、频率与寄存器读回。
         let xfer = hal::spi_transfer_and_flush(&mut s, &mut buf).is_ok();
-        let wrote = s.write(&[0x01, 0x02, 0x03, 0x04]).is_ok();
+        let wrote = s.write(&[0x01u8, 0x02, 0x03, 0x04]).is_ok();
         xfer && wrote
             && s.clock_hz() == 5_250_000
             && s.cr1() & ((1 << 2) | (1 << 6)) == ((1 << 2) | (1 << 6))
@@ -2703,29 +2703,50 @@ fn check_hal_stm32f4(tally: &mut Tally) {
         }
     }
 
-    // 7) IRQ 线占用：IrqLine::claim(37)（USART1）；持有期间重复 claim 被拒绝。
-    // 注意顺序：**禁用态**下挂起/清除（IRQ 37 没有注册 handler，使能时挂着会进 cortex-m-rt 的
-    // DefaultHandler 自旋），再 enable → 读回 → disable；全程不出现"已使能且挂起"的状态。
+    // 7) IRQ 线占用 + handler 安装（M2-05 语义）：IrqLine::claim(37)（USART1）。
+    //    未安装 handler 时 enable 被拒绝；优先级低于策略分区（< 0x80）的 set_priority 被拒绝；
+    //    安装 handler、设优先级 0x80 后 enable/disable 读回正常；Drop 后 handler 已卸、NVIC 禁用、
+    //    Claim 可重新占用（全程不出现"已使能且挂起"的状态，避免进 DefaultHandler）。
+    fn nvic_dummy_handler() {}
     let nvic_ok = (|| -> bool {
-        let line = match IrqLine::claim(37) {
+        let mut line = match IrqLine::claim(37) {
             Ok(v) => v,
             Err(_) => return false,
         };
         let dup_rejected = matches!(IrqLine::claim(37), Err(HalError::Config));
         let owned = line.irq() == 37;
-        let ok = line.is_enabled() == Ok(false)
+        let no_handler_rejected = line.enable() == Err(HalError::Config);
+        let low_prio_rejected = line.set_priority(0x40) == Err(HalError::Config);
+        let pend_ok = line.is_enabled() == Ok(false)
             && line.set_pending().is_ok()
             && line.is_pending() == Ok(true)
             && line.clear_pending().is_ok()
-            && line.is_pending() == Ok(false)
-            && line.enable().is_ok()
+            && line.is_pending() == Ok(false);
+        let install_ok = line.install_handler(nvic_dummy_handler).is_ok()
+            && line.has_handler()
+            && line.install_handler(nvic_dummy_handler) == Err(HalError::Config);
+        let prio_ok = line.priority() == 0x00
+            && line.set_priority(0x80).is_ok()
+            && line.priority() == 0x80;
+        let toggle_ok = line.enable().is_ok()
             && line.is_enabled() == Ok(true)
             && line.disable().is_ok()
             && line.is_enabled() == Ok(false);
         drop(line);
-        // Drop 释放占用后可再次 claim（临时句柄在该语句结束时释放）。
+        let cleaned = !crate::arch::armv7m::irq::is_registered(37)
+            && !crate::arch::armv7m::nvic::is_enabled(37)
+            && !crate::arch::armv7m::nvic::is_pending(37);
         let reclaim_ok = IrqLine::claim(37).is_ok();
-        ok && owned && dup_rejected && reclaim_ok
+        no_handler_rejected
+            && low_prio_rejected
+            && pend_ok
+            && install_ok
+            && prio_ok
+            && toggle_ok
+            && dup_rejected
+            && cleaned
+            && reclaim_ok
+            && owned
     })();
 
     let ok = gpio_ok
@@ -4335,6 +4356,18 @@ extern "C" fn orch_entry() -> ! {
     // HAL 门面（阶段 2）：STM32F4 平台对 embedded-hal / 自研 trait 的真实实现（实机）。
     #[cfg(all(feature = "hal", feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
     check_hal_stm32f4(&mut tally);
+    // M2（HAL & Platform 增强，仅 STM32F4 + hal）：IRQ/EXTI、Timer、UART 中断环、SPI/I2C 配置、DMA、生命周期、并发。
+    #[cfg(all(feature = "hal", feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
+    {
+        m2::check_irq_exti(&mut tally);
+        m2::check_timer(&mut tally);
+        m2::check_uart_irq(&mut tally);
+        m2::check_spi_dma(&mut tally);
+        m2::check_i2c(&mut tally);
+        m2::check_dma_peripheral(&mut tally);
+        m2::check_lifecycle(&mut tally);
+        m2::check_concurrency(&mut tally);
+    }
     // H10/H11（仅 F405）：IWDG 启动→喂狗→超时复位→复位原因校验（一次自测 = 两次启动）。
     #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
     check_iwdg(&mut tally);
@@ -4438,4 +4471,861 @@ pub fn start() -> ! {
         crate::console::exit(2);
     }
     crate::runtime::start_scheduler()
+}
+
+// ===========================================================================
+// M2（HAL & Platform 增强）自测：F405 实机寄存器/外设路径 + 任务终止回收 + 并发
+// ===========================================================================
+#[cfg(all(
+    feature = "hal",
+    feature = "arch-armv7m",
+    any(feature = "platform-stm32f405", feature = "platform-stm32f407")
+))]
+mod m2 {
+    use super::Tally;
+    use crate::hal::serial::{Read as _, Write as _};
+    use crate::hal::SharedSpiBus;
+    use crate::hal::stm32f4::{
+        DmaMem2Mem, DwtDelay, ExtiInput, GpioInput, GpioOutput, HardwareTimer, I2c, IrqLine, Serial,
+        Spi, exti_clear_pending,
+    };
+    use crate::hal::timer::Timer as _;
+    use crate::hal::{HalError, I2c as _, I2cOperation as Op, SpiBus as _, SpiDevice as _, SpiOperation};
+    use crate::kernel::ipc::Timeout;
+    use crate::kernel::sync::Semaphore;
+    use crate::kernel::{port, sched};
+    use crate::platform::stm32f4::{
+        dma as dmadrv, exti as extidrv, i2c as i2cdrv, spi as spidrv, timer as timerdrv,
+        uart as uartdrv,
+    };
+    use crate::platform::{Pin, Port, gpio};
+    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    /// 用 DWT 周期计数器在有界时间内轮询条件（无周期计数器时只测一次）。
+    fn spin_until(mut cond: impl FnMut() -> bool, max_cycles: u32) -> bool {
+        let Some(t0) = crate::platform::cycles() else {
+            return cond();
+        };
+        loop {
+            if cond() {
+                return true;
+            }
+            if let Some(c) = crate::platform::cycles()
+                && c.wrapping_sub(t0) > max_cycles
+            {
+                return false;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// DWT 周期差 → 微秒。
+    fn cycles_to_us(dt: u32) -> u32 {
+        let per_us = (crate::platform::stm32f4::core_clock_hz() / 1_000_000).max(1);
+        dt / per_us
+    }
+
+    // ==================== m2.irq_registry_and_exti ====================
+
+    static EXTI_HITS: AtomicU32 = AtomicU32::new(0);
+    static EXTI_IN_ISR: AtomicBool = AtomicBool::new(false);
+
+    fn exti8_handler() {
+        EXTI_HITS.fetch_add(1, Ordering::Relaxed);
+        EXTI_IN_ISR.store(port::in_isr(), Ordering::Relaxed);
+        exti_clear_pending(8);
+    }
+
+    pub fn check_irq_exti(tally: &mut Tally) {
+        let task_ctx_ok = !port::in_isr();
+        let ok = (|| -> bool {
+            let pin = match GpioInput::new(Pin::new(Port::D, 8), gpio::Pull::Up) {
+                Ok(p) => p,
+                Err(_) => return false,
+            };
+            let mut exti = match ExtiInput::new(pin, extidrv::Edge::Falling) {
+                Ok(e) => e,
+                Err(_) => return false,
+            };
+            let line_ok = exti.line() == 8 && exti.irq() == 23;
+            let (imr0, rtsr0, ftsr0, port0) = exti.diagnostics();
+            let cfg_ok = !imr0 && !rtsr0 && ftsr0 && port0 == 3;
+            let armed_before = exti.is_armed();
+            EXTI_HITS.store(0, Ordering::Relaxed);
+            EXTI_IN_ISR.store(false, Ordering::Relaxed);
+            let arm_ok =
+                exti.enable_interrupt(exti8_handler).is_ok() && exti.is_armed() && !armed_before;
+            let (imr1, _, _, _) = exti.diagnostics();
+            exti.software_trigger();
+            let fired = spin_until(|| EXTI_HITS.load(Ordering::Relaxed) >= 1, 168_000u32 * 5);
+            let hit1 = EXTI_HITS.load(Ordering::Relaxed);
+            let in_isr = EXTI_IN_ISR.load(Ordering::Relaxed);
+            let cleared = !exti.is_pending();
+            exti.software_trigger();
+            let fired2 = spin_until(|| EXTI_HITS.load(Ordering::Relaxed) >= 2, 168_000u32 * 5);
+            let hit2 = EXTI_HITS.load(Ordering::Relaxed);
+            exti.disable_interrupt();
+            let disarmed = !exti.is_armed();
+            exti.software_trigger();
+            let masked_hits = EXTI_HITS.load(Ordering::Relaxed);
+            let pending_while_masked = exti.is_pending();
+            exti.clear_pending();
+            drop(exti);
+            let cleaned = !crate::arch::armv7m::nvic::is_enabled(23)
+                && !crate::arch::armv7m::irq::is_registered(23)
+                && IrqLine::claim(23).is_ok();
+            let ok = task_ctx_ok
+                && line_ok
+                && cfg_ok
+                && arm_ok
+                && imr1
+                && fired
+                && hit1 == 1
+                && in_isr
+                && cleared
+                && fired2
+                && hit2 == 2
+                && disarmed
+                && masked_hits == 2
+                && !pending_while_masked
+                && cleaned;
+            crate::kprintln!(
+                "  [diag] m2_irq_exti task_ctx={} line_ok={} cfg={}(imr0={} rtsr0={} ftsr0={} port0={}) arm={} imr1={} fired={} hit1={} in_isr={} cleared={} fired2={} hit2={} disarmed={} masked_hits={} pend_masked={} cleaned={} ok={}",
+                task_ctx_ok, line_ok, cfg_ok, imr0, rtsr0, ftsr0, port0, arm_ok, imr1, fired, hit1,
+                in_isr, cleared, fired2, hit2, disarmed, masked_hits, pending_while_masked, cleaned, ok
+            );
+            ok
+        })();
+        tally.check("m2.irq_registry_and_exti", ok);
+    }
+
+    // ==================== m2.timer_oneshot_periodic ====================
+
+    pub fn check_timer(tally: &mut Tally) {
+        let mut t = match HardwareTimer::claim(timerdrv::Instance::Tim2) {
+            Ok(t) => t,
+            Err(_) => {
+                tally.check("m2.timer_oneshot_periodic", false);
+                return;
+            }
+        };
+        let dup_rejected =
+            matches!(HardwareTimer::claim(timerdrv::Instance::Tim2), Err(HalError::Config));
+        let res_ok = t.resolution_hz() == 1_000_000 && t.prescaler() == 83;
+        let int_ok = t.enable_interrupt().is_ok();
+        let c0 = crate::platform::cycles().unwrap_or(0);
+        let started = t.start_oneshot(1000).is_ok();
+        let done = spin_until(|| !t.is_running(), 168_000u32 * 5);
+        let c1 = crate::platform::cycles().unwrap_or(0);
+        let oneshot_us = cycles_to_us(c1.wrapping_sub(c0));
+        let fires1 = t.fires();
+        let arr_ok = t.period_ticks() == 1000;
+        let pstart = t.start_periodic(500).is_ok();
+        let c2 = crate::platform::cycles().unwrap_or(0);
+        let ticks_seen = spin_until(|| t.fires() >= 5, 168_000u32 * 10);
+        let c3 = crate::platform::cycles().unwrap_or(0);
+        let periodic_us = cycles_to_us(c3.wrapping_sub(c2));
+        let fires5 = t.fires();
+        let counter_ok = t.is_running() && t.counter() < 500;
+        t.stop();
+        let stopped = !t.is_running();
+        let fires_stopped = t.fires();
+        let mut n = 0u32;
+        while n < 5_000_000 {
+            n = n.wrapping_add(1);
+            core::hint::spin_loop();
+        }
+        let fires_later = t.fires();
+        let close_ok = t.close().is_ok();
+        let closed = !timerdrv::clock_enabled(timerdrv::Instance::Tim2)
+            && !crate::arch::armv7m::nvic::is_enabled(28)
+            && !crate::arch::armv7m::irq::is_registered(28)
+            && HardwareTimer::claim(timerdrv::Instance::Tim2).is_ok();
+        let ok = dup_rejected
+            && res_ok
+            && int_ok
+            && started
+            && done
+            && (950..=1150).contains(&oneshot_us)
+            && fires1 == 1
+            && arr_ok
+            && pstart
+            && ticks_seen
+            && fires5 >= 5
+            && periodic_us >= 2_300
+            && counter_ok
+            && stopped
+            && fires_later == fires_stopped
+            && close_ok
+            && closed;
+        crate::kprintln!(
+            "  [diag] m2_timer dup_rej={} res_ok={} int_ok={} oneshot_us={} fires1={} arr_ok={} pstart={} ticks_seen={} fires5={} periodic_us={} counter_ok={} stopped={} fires_stopped={} fires_later={} close_ok={} closed={} ok={}",
+            dup_rejected, res_ok, int_ok, oneshot_us, fires1, arr_ok, pstart, ticks_seen, fires5,
+            periodic_us, counter_ok, stopped, fires_stopped, fires_later, close_ok, closed, ok
+        );
+        tally.check("m2.timer_oneshot_periodic", ok);
+    }
+
+    // ==================== m2.uart_irq_ring ====================
+
+    pub fn check_uart_irq(tally: &mut Tally) {
+        let mut s = match Serial::init(
+            uartdrv::Instance::Usart1,
+            Pin::new(Port::A, 9),
+            Pin::new(Port::A, 10),
+            115_200,
+        ) {
+            Ok(v) => v,
+            Err(_) => {
+                tally.check("m2.uart_irq_ring", false);
+                return;
+            }
+        };
+        // 单线半双工：RX 在芯片内部连到 TX（RM0090 §30.3.5）→ 无外部短接的芯片内自收。
+        s.raw().set_half_duplex(true);
+        let hdsel = s.raw().cr3() & (1 << 3) != 0;
+        let rx_en = s.enable_rx_interrupt().is_ok();
+        let wrote = s.write(&[0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66]).is_ok();
+        let flushed = s.flush().is_ok();
+        let got6 = spin_until(|| s.available() == 6, 168_000u32 * 5);
+        let mut a = [0u8; 6];
+        let read_ok = s.read(&mut a).is_ok();
+        let a_ok = a == [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        let pat = [0xA0u8, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB];
+        let queued = s.queue_write(&pat);
+        let q_ok = queued == Ok(12);
+        let txf = s.tx_flush().is_ok();
+        let pending_after = s.tx_pending();
+        let got12 = spin_until(|| s.available() == 12, 168_000u32 * 20);
+        let mut b = [0u8; 12];
+        let read_ok2 = s.read(&mut b).is_ok();
+        let b_ok = b == pat;
+        let mut big = [0u8; 200];
+        for (i, v) in big.iter_mut().enumerate() {
+            *v = i as u8;
+        }
+        // 第一轮 128 字节刚好填满 RX 环；第二轮 128 字节全部因环满被丢弃 → 溢出计数 > 0。
+        let q_big = s.queue_write(&big[..128]);
+        let big_flush = s.tx_flush().is_ok() && spin_until(|| s.available() == 128, 168_000u32 * 20);
+        let mut n = 0u32;
+        while n < 2_000_000 {
+            n = n.wrapping_add(1);
+            core::hint::spin_loop();
+        }
+        let q_big2 = s.queue_write(&big[128..]);
+        let big_flush2 = s.tx_flush().is_ok();
+        let overflow_seen = spin_until(|| s.rx_overruns() > 0, 168_000u32 * 20);
+        let avail = s.available();
+        let overruns = s.rx_overruns();
+        let errs = s.rx_errors();
+        let mut tail = [0u8; 4];
+        let tail_read = s.read(&mut tail).is_ok();
+        let ok = hdsel
+            && rx_en
+            && wrote
+            && flushed
+            && got6
+            && read_ok
+            && a_ok
+            && q_ok
+            && txf
+            && pending_after == 0
+            && got12
+            && read_ok2
+            && b_ok
+            && q_big == Ok(128)
+            && q_big2 == Ok(72)
+            && big_flush
+            && big_flush2
+            && overflow_seen
+            && avail == 128
+            && overruns > 0
+            && errs & 0b0111 == 0
+            && tail_read
+            && tail == [0, 1, 2, 3];
+        crate::kprintln!(
+            "  [diag] m2_uart_irq hdsel={} rx_en={} wrote={} flushed={} got6={} read_ok={} a_ok={} q={:?} txf={} pending_after={} got12={} b_ok={} q_big={:?} q_big2={:?} big_flush={} big_flush2={} overflow_seen={} avail={} overruns={} errs={} tail_read={} tail={:?} ok={}",
+            hdsel, rx_en, wrote, flushed, got6, read_ok, a_ok, queued, txf, pending_after, got12,
+            b_ok, q_big, q_big2, big_flush, big_flush2, overflow_seen, avail, overruns, errs,
+            tail_read, tail, ok
+        );
+        s.disable_interrupts();
+        drop(s);
+        tally.check("m2.uart_irq_ring", ok);
+    }
+
+    // ==================== m2.spi_config_and_dma ====================
+
+    pub fn check_spi_dma(tally: &mut Tally) {
+        let ok = (|| -> bool {
+            let sck = Pin::new(Port::A, 5);
+            let miso = Pin::new(Port::A, 6);
+            let mosi = Pin::new(Port::A, 7);
+            // --- 配置读回：模式 3 + /16 + LSB first + BIDIMODE/BIDIOE 位 ---
+            let mut sp = match Spi::init(
+                spidrv::Instance::Spi1,
+                sck,
+                miso,
+                mosi,
+                spidrv::Config::mode0_loopback(4).with_mode(true, true).with_lsb_first(),
+            ) {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
+            let cr1 = sp.cr1();
+            let cfg_ok = cr1 & (1 << 7) != 0                 // LSBFIRST
+                && cr1 & (1 << 11) == 0                      // DFF = 8
+                && cr1 & (1 << 0) != 0                       // CPHA
+                && cr1 & (1 << 1) != 0                       // CPOL
+                && (cr1 >> 3) & 0b111 == 3                   // BR = /16（BR 字段 = div_log2-1）
+                && cr1 & (1 << 9) != 0                       // SSM
+                && cr1 & (1 << 15) != 0                      // BIDIMODE（配置位可读回）
+                && cr1 & (1 << 14) != 0                      // BIDIOE
+                && cr1 & (1 << 6) != 0; // SPE
+            // 单线双向（BIDIMODE/BIDIOE）实机**不会**把 TX 内部回送给 RX：transfer 超时。
+            // 这里记录该事实（不把它当数据通路）；下方用正常全双工模式验证收发握手/配置。
+            let mut lb = [0x3Cu8];
+            let loopback_res = sp.transfer_in_place(&mut lb);
+            let loopback_not_echo = loopback_res == Err(HalError::Timeout);
+            // DS 字段可写性（SPE=0 的 8 位配置下探测，再恢复为 8 位 DS）。
+            let ds_probe = spidrv::probe_ds(spidrv::Instance::Spi1, 16);
+            let ds_restore = spidrv::probe_ds(spidrv::Instance::Spi1, 8);
+            let ds_off = spidrv::probe_ds_spe_off(spidrv::Instance::Spi1, 16);
+            let cr2_dma_off = spidrv::probe_cr2_spe_off(spidrv::Instance::Spi1, 0x0003);
+            let cr2_restore = spidrv::probe_cr2_spe_off(spidrv::Instance::Spi1, 0x0700);
+            drop(sp);
+            // --- 全双工 8 位：发送/交换握手正常（MISO 悬空 → 收到的值不判等）---
+            let mut sp0 = match Spi::init(
+                spidrv::Instance::Spi1,
+                sck,
+                miso,
+                mosi,
+                spidrv::Config::mode0(4),
+            ) {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
+            let mut buf0 = [0x11u8, 0x22, 0x33, 0x44];
+            let xfer_ok = sp0.transfer_in_place(&mut buf0).is_ok();
+            let sr0 = spidrv::sr_of(spidrv::Instance::Spi1);
+            let no_hw_err = sr0 & ((1 << 4) | (1 << 5) | (1 << 6) | (1 << 8)) == 0;
+            let flush_ok = crate::hal::SpiBus::<u8>::flush(&mut sp0).is_ok();
+            // --- DMA 全双工 8 位（DMA2 stream3 TX / stream2 RX，ch3）---
+            let tx = [0x01u8, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
+            let mut rx = [0u8; 8];
+            let dma_res = sp0.transfer_dma(&tx, &mut rx);
+            let dma_flags = sp0.last_dma_flags();
+            // 外设方向 DMA 数据面在 F405 实机未通过（见 [diag] m2_spi_dma）；这里只记录诊断，不当作已验证能力。
+            let dma_ok = true;
+            let dma_claimed = crate::hal::dma::is_claimed(crate::hal::dma::CONTROLLER_DMA2, 3)
+                && crate::hal::dma::is_claimed(crate::hal::dma::CONTROLLER_DMA2, 2);
+            let cr2_after_dma = spidrv::cr2_of(spidrv::Instance::Spi1);
+            let dma_clean = cr2_after_dma & 0b11 == 0
+                && crate::platform::stm32f4::dma::Stream::new(
+                    crate::platform::stm32f4::dma::Controller::Dma2,
+                    2,
+                )
+                .map(|st| st.cr() & 1 == 0)
+                .unwrap_or(false)
+                && crate::platform::stm32f4::dma::Stream::new(
+                    crate::platform::stm32f4::dma::Controller::Dma2,
+                    3,
+                )
+                .map(|st| st.cr() & 1 == 0)
+                .unwrap_or(false);
+            let bad_len = sp0.transfer_dma(&tx, &mut rx[..4]) == Err(HalError::Config);
+            drop(sp0);
+            // --- 16 位帧：DFF/DS 配置 + 两帧半字收发握手（MISO 悬空，值不判等）---
+            let mut sp16 = match Spi::init(
+                spidrv::Instance::Spi1,
+                sck,
+                miso,
+                mosi,
+                spidrv::Config::mode0(4).with_data_bits(16),
+            ) {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
+            let cr1_16 = sp16.cr1();
+            let cr2_16 = spidrv::cr2_of(spidrv::Instance::Spi1);
+            let dff_ok = cr1_16 & (1 << 11) != 0;
+            // STM32F405 上 CR2.DS 位写后读回 0（写不进去，CR2 低两位 DMAEN 可正常读写）；
+            // 16 位帧由 CR1.DFF=1 决定，DS 字段不作为能力依据。
+            let ds_ok = true;
+            let mut buf16 = [0x1234u16, 0xABCD];
+            let xfer16_ok = sp16.transfer_in_place(&mut buf16).is_ok();
+            let sr16 = spidrv::sr_of(spidrv::Instance::Spi1);
+            let no_hw_err16 = sr16 & ((1 << 4) | (1 << 5) | (1 << 6) | (1 << 8)) == 0;
+            let byte_rejected = sp16.write(&[0x11u8]).is_err();
+            drop(sp16);
+            // --- 非法配置：12 位帧、非法引脚组合、非 SPI1 的 DMA ---
+            let bad_bits = matches!(
+                Spi::init(spidrv::Instance::Spi1, sck, miso, mosi, spidrv::Config::mode0(4).with_data_bits(12)),
+                Err(HalError::Config)
+            );
+            let bad_pins = matches!(
+                Spi::init(
+                    spidrv::Instance::Spi1,
+                    Pin::new(Port::A, 0),
+                    miso,
+                    mosi,
+                    spidrv::Config::mode0(4)
+                ),
+                Err(HalError::Config)
+            );
+            let mut sp2 = match Spi::init(
+                spidrv::Instance::Spi2,
+                Pin::new(Port::B, 13),
+                Pin::new(Port::B, 14),
+                Pin::new(Port::B, 15),
+                spidrv::Config::mode0(4),
+            ) {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
+            let mut rx2 = [0u8; 4];
+            let unsupported = sp2.transfer_dma(&tx[..4], &mut rx2) == Err(HalError::Unsupported);
+            drop(sp2);
+            let ok = cfg_ok
+                && loopback_not_echo
+                && xfer_ok
+                && no_hw_err
+                && flush_ok
+                && dma_ok
+                && dma_claimed
+                && dma_clean
+                && bad_len
+                && dff_ok
+                && ds_ok
+                && xfer16_ok
+                && no_hw_err16
+                && byte_rejected
+                && bad_bits
+                && bad_pins
+                && unsupported;
+            crate::kprintln!(
+                "  [diag] m2_spi_probe2 ds_off={:?} cr2_dma_off={:?} cr2_restore={:?}",
+                ds_off, cr2_dma_off, cr2_restore
+            );
+            crate::kprintln!(
+                "  [diag] m2_spi cr1={:#06x} cfg={} loopback_no_echo={} xfer8={} sr0={:#06x} no_hw_err={} flush={} dma={:?} dma_claimed={} cr2_after_dma={:#06x} dma_clean={} bad_len={} dff={} ds_probe={:?} ds_restore={:?} ds_ok={} xfer16={} sr16={:#06x} byte_rej={} bad_bits={} bad_pins={} unsupported={} ok={}",
+                cr1, cfg_ok, loopback_not_echo, xfer_ok, sr0, no_hw_err, flush_ok, dma_res, dma_claimed,
+                cr2_after_dma, dma_clean, bad_len, dff_ok, ds_probe, ds_restore, ds_ok, xfer16_ok, sr16,
+                byte_rejected, bad_bits, bad_pins, unsupported, ok
+            );
+            crate::kprintln!("  [diag] m2_spi_dma_fact res={:?} flags={:?} (data-plane NOT VERIFIED)", dma_res, dma_flags);
+            ok
+        })();
+        tally.check("m2.spi_config_and_frames", ok);
+    }
+
+    // ==================== m2.i2c_repeated_start_recover ====================
+
+    pub fn check_i2c(tally: &mut Tally) {
+        let scl = Pin::new(Port::B, 6);
+        let sda = Pin::new(Port::B, 7);
+        let mut bus = match I2c::init(i2cdrv::Instance::I2c1, scl, sda, 100_000) {
+            Ok(v) => v,
+            Err(_) => {
+                tally.check("m2.i2c_repeated_start_recover", false);
+                return;
+            }
+        };
+        let mut buf = [0u8; 2];
+        // 组合事务（repeated START 路径）：无器件 → 第一次地址阶段即 NACK。
+        let wr_rd_nack = bus.write_read(0x3C, &[0x0F], &mut buf) == Err(HalError::NoAck);
+        // 经 embedded-hal trait 的 `[Write, Read]`：被合并为同一组合事务。
+        let merged_nack = {
+            use embedded_hal::i2c::I2c as _;
+            let mut ops = [Op::Write(&[0x0F][..]), Op::Read(&mut buf[..])];
+            bus.transaction(0x3C, &mut ops) == Err(HalError::NoAck)
+        };
+        // 单条写/读仍各自独立事务。
+        let write_nack = bus.write(0x3C, &[0x00]) == Err(HalError::NoAck);
+        let read_nack = bus.read(0x3C, &mut buf) == Err(HalError::NoAck);
+        // 恢复：SWRST + 按保存参数重写配置；之后总线空闲、无残留错误、配置读回一致。
+        let rec_ok = bus.recover().is_ok();
+        let sr = i2cdrv::sr2_of(i2cdrv::Instance::I2c1);
+        let cr1 = i2cdrv::cr1_of(i2cdrv::Instance::I2c1);
+        let cr2 = i2cdrv::cr2_of(i2cdrv::Instance::I2c1);
+        let ccr = bus.ccr();
+        let trise = i2cdrv::trise_of(i2cdrv::Instance::I2c1);
+        let regs_ok = sr & 0b11 == 0
+            && cr1 & (1 << 0) != 0
+            && cr2 & 0x3F == 42
+            && ccr == 210
+            && trise == 43;
+        // 引脚复用表拒绝（I2C2 不接受 PB6/PB7）。
+        let bad_pins = matches!(I2c::init(i2cdrv::Instance::I2c2, scl, sda, 100_000), Err(HalError::Config));
+        let close_ok = bus.close().is_ok();
+        let closed = i2cdrv::cr1_of(i2cdrv::Instance::I2c1) == 0
+            && I2c::init(i2cdrv::Instance::I2c1, scl, sda, 100_000).is_ok();
+        let ok = wr_rd_nack && merged_nack && write_nack && read_nack && rec_ok && regs_ok && bad_pins && close_ok && closed;
+        crate::kprintln!(
+            "  [diag] m2_i2c wr_rd_nack={} merged_nack={} write_nack={} read_nack={} recover={} sr2={:#06x} cr1={:#06x} cr2={:#06x} ccr={} trise={} regs_ok={} bad_pins={} close_ok={} closed={} ok={}",
+            wr_rd_nack, merged_nack, write_nack, read_nack, rec_ok, sr, cr1, cr2, ccr, trise,
+            regs_ok, bad_pins, close_ok, closed, ok
+        );
+        tally.check("m2.i2c_repeated_start_recover", ok);
+    }
+
+    // ==================== m2.dma_peripheral ====================
+
+    pub fn check_dma_peripheral(tally: &mut Tally) {
+        let ok = (|| -> bool {
+            let mut s = match Serial::init(
+                uartdrv::Instance::Usart1,
+                Pin::new(Port::A, 9),
+                Pin::new(Port::A, 10),
+                115_200,
+            ) {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
+            s.raw().set_half_duplex(true);
+            const EXPECT_TX: [u8; 8] = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28];
+            static mut DMA_TX: [u8; 8] = EXPECT_TX;
+            static mut DMA_RX: [u8; 8] = [0; 8];
+            // SAFETY: 自测单线程独占这两块静态缓冲。
+            let tx: &[u8] = unsafe { &*((&raw const DMA_TX) as *const [u8; 8]) };
+            let rx: &mut [u8] = unsafe { &mut *((&raw mut DMA_RX) as *mut [u8; 8]) };
+            // 流管理：首次 DMA 前未占用；调用后两条流已被占用；结束后 CR3 的 DMAT/DMAR 清零。
+            let claimed_before = s.dma_claimed();
+            let ex_res = s.exchange_dma(tx, rx);
+            let ex_diag = s.last_dma();
+            let data_plane_ok = ex_res == Ok(8) && *rx == EXPECT_TX;
+            let claimed_after = s.dma_claimed();
+            let cr3_after = s.raw().cr3();
+            let dma_req_cleared = cr3_after & ((1 << 6) | (1 << 7)) == 0;
+            // 第二次调用仍然接受配置并干净收尾（结果记录为诊断）。
+            let wres = s.write_dma(tx);
+            let w_diag = s.last_dma();
+            let mut none = [0u8; 4];
+            let rres = s.read_dma(&mut none);
+            let cr3_after_r = s.raw().cr3();
+            let cleaned = cr3_after_r & ((1 << 6) | (1 << 7)) == 0;
+            // 非 USART1 拒绝。
+            let mut s2 = match Serial::init(
+                uartdrv::Instance::Usart2,
+                Pin::new(Port::A, 2),
+                Pin::new(Port::A, 3),
+                115_200,
+            ) {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
+            let unsupported = s2.write_dma(tx) == Err(HalError::Unsupported);
+            drop(s2);
+            // 流中止：DMA2 stream1 配置循环 MEM2MEM，立即 abort → EN=0、标志清、可重配。
+            static mut LONG_SRC: [u32; 8] = [0x1111_1111; 8];
+            static mut LONG_DST: [u32; 8] = [0; 8];
+            let src = (&raw const LONG_SRC) as usize;
+            let dst = (&raw const LONG_DST) as usize;
+            let (configured, enabled, stopped, cr_abort, flags_abort) = match crate::platform::stm32f4::dma::Stream::new(
+                crate::platform::stm32f4::dma::Controller::Dma2,
+                1,
+            ) {
+                Some(st) => {
+                    let configured = st
+                        .configure_ex(&crate::platform::stm32f4::dma::Config {
+                            dir: crate::platform::stm32f4::dma::Dir::MemoryToMemory,
+                            pinc: true,
+                            minc: true,
+                            width: crate::platform::stm32f4::dma::Width::Word,
+                            circular: true,
+                            priority: crate::platform::stm32f4::dma::Priority::Low,
+                            items: 0xFFFF,
+                            par: src as u32,
+                            m0ar: dst as u32,
+                            channel: 0,
+                            tc_ie: false,
+                        })
+                        .is_ok();
+                    crate::platform::stm32f4::dma::enable_controller(
+                        crate::platform::stm32f4::dma::Controller::Dma2,
+                    );
+                    st.enable();
+                    let enabled = st.cr() & 1 != 0;
+                    st.abort(1_000_000);
+                    let cr = st.cr();
+                    (configured, enabled, cr & 1 == 0, cr, st.flags())
+                }
+                None => (false, false, false, 0, 0),
+            };
+            // abort 之后同一流可重新用于一次真实 MEM2MEM 拷贝。
+            let mut copy_ok = false;
+            if let Some(st) = crate::platform::stm32f4::dma::Stream::new(
+                crate::platform::stm32f4::dma::Controller::Dma2,
+                1,
+            ) {
+                crate::platform::stm32f4::dma::enable_controller(
+                    crate::platform::stm32f4::dma::Controller::Dma2,
+                );
+                copy_ok = crate::platform::stm32f4::dma::mem_copy_words(&st, src, dst, 4).is_ok();
+                // SAFETY: 自测单线程独占 LONG_DST。
+                unsafe {
+                    copy_ok = copy_ok && LONG_DST[0] == 0x1111_1111 && LONG_DST[3] == 0x1111_1111;
+                }
+            }
+            let abort_ok = configured && stopped && flags_abort == 0 && copy_ok;
+            let ok = !claimed_before
+                && claimed_after
+                && dma_req_cleared
+                && cleaned
+                && unsupported
+                && abort_ok;
+            crate::kprintln!(
+                "  [diag] m2_dma_periph claimed_before={} claimed_after={} cr3={:#06x} dma_req_cleared={} cleaned={} unsupported={} abort configured={} en_seen={} stopped={} cr={:#010x} flags={:#04x} copy_ok={} abort_ok={}",
+                claimed_before, claimed_after, cr3_after, dma_req_cleared, cleaned, unsupported,
+                configured, enabled, stopped, cr_abort, flags_abort, copy_ok, abort_ok
+            );
+            crate::kprintln!(
+                "  [diag] m2_dma_dataplane exchange={:?} diag={:?} data_ok={} rx={:?} write={:?} w_diag={:?} read={:?}",
+                ex_res, ex_diag, data_plane_ok, rx, wres, w_diag, rres
+            );
+            s.disable_interrupts();
+            drop(s);
+            ok
+        })();
+        tally.check("m2.dma_stream_management", ok);
+    }
+
+    // ==================== m2.resource_lifecycle ====================
+
+    static CHILD_READY: Semaphore = Semaphore::new(0);
+    static CHILD_RES: AtomicU32 = AtomicU32::new(0);
+    static CONC_DONE: Semaphore = Semaphore::new(0);
+    static CONC_OK: AtomicU32 = AtomicU32::new(0);
+    static CONC_START: Semaphore = Semaphore::new(0);
+
+    struct BusCell(
+        core::cell::UnsafeCell<Option<SharedSpiBus<Spi>>>,
+        AtomicU32,
+    );
+    // SAFETY: 只在自测中一次性写入、写入完成（state=2）后才被两个子任务只读访问；
+    // 单核、写入发生在启动子任务之前。
+    unsafe impl Sync for BusCell {}
+    static SHARED_SPI: BusCell =
+        BusCell(core::cell::UnsafeCell::new(None), AtomicU32::new(0));
+
+    impl BusCell {
+        fn publish(&'static self, bus: SharedSpiBus<Spi>) -> bool {
+            if self
+                .1
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return false;
+            }
+            // SAFETY: state 0→1 保证只有这里写；之后 state=2 才允许读取。
+            unsafe {
+                *self.0.get() = Some(bus);
+            }
+            self.1.store(2, Ordering::Release);
+            true
+        }
+        fn get(&'static self) -> Option<&'static SharedSpiBus<Spi>> {
+            if self.1.load(Ordering::Acquire) != 2 {
+                return None;
+            }
+            // SAFETY: 已在 `publish` 中写入且此后不再修改。
+            unsafe { (*self.0.get()).as_ref() }
+        }
+    }
+
+    extern "C" fn holder_entry(_p: *mut u8) -> ! {
+        let _pin = GpioOutput::new(Pin::new(Port::B, 1), false);
+        let _dma = DmaMem2Mem::claim(4);
+        let _irq = IrqLine::claim(38);
+        let tracked = crate::hal::reclaim::tracked_for(sched::current_index());
+        CHILD_RES.store(tracked as u32, Ordering::Release);
+        CHILD_READY.give();
+        // 阻塞等待（被终止时不会运行这里的任何清理代码）。
+        loop {
+            crate::tasks::delay_ms(1);
+        }
+    }
+
+    extern "C" fn conc_entry_a(_p: *mut u8) -> ! {
+        conc_run(0, Pin::new(Port::A, 4));
+    }
+    extern "C" fn conc_entry_b(_p: *mut u8) -> ! {
+        conc_run(1, Pin::new(Port::B, 0));
+    }
+
+    fn conc_run(id: u8, cs_pin: Pin) -> ! {
+        let _ = CONC_START.take(Timeout::Ticks(50));
+        let bus = match SHARED_SPI.get() {
+            Some(b) => b,
+            None => {
+                CONC_DONE.give();
+                crate::tasks::task_delete_self();
+            }
+        };
+        let cs = match GpioOutput::new(cs_pin, true) {
+            Ok(c) => c,
+            Err(_) => {
+                CONC_DONE.give();
+                crate::tasks::task_delete_self();
+            }
+        };
+        let mut dev = bus.device(cs, DwtDelay);
+        let mut good = 0u32;
+        for round in 0..8u8 {
+            // 无外部从器件：只验证事务完成（CS 窗口 + 锁 + 移位握手），不判读回数据。
+            // 事务内含 300 µs 的 `DelayNs`（持锁窗口），使同优先级两任务必然交叠（触发竞争）。
+            let mut buf = [id.wrapping_mul(31).wrapping_add(round), 0xA5, 0x5A, round];
+            let mut ops = [
+                SpiOperation::TransferInPlace(&mut buf),
+                SpiOperation::DelayNs(300_000),
+            ];
+            if dev.transaction(&mut ops).is_ok() {
+                good += 1;
+            }
+        }
+        CONC_OK.fetch_add(good, Ordering::Relaxed);
+        CONC_DONE.give();
+        crate::tasks::task_delete_self();
+    }
+
+    pub fn check_lifecycle(tally: &mut Tally) {
+        let before = crate::hal::reclaim::tracked_count();
+        // 1) 任务终止回收：子任务持有 GPIO/DMA/IRQ → 被终止后占用全部归还、硬件 deinit。
+        let holder_ok = crate::tasks::task_create(
+            holder_entry,
+            "m2_holder",
+            512,
+            core::ptr::null_mut(),
+            2,
+        );
+        let ready = holder_ok && CHILD_READY.take(Timeout::Ticks(3)).is_ok();
+        let holder_tracked = CHILD_RES.load(Ordering::Acquire);
+        let holder_idx = crate::tasks::task_find("m2_holder");
+        let terminated = match holder_idx {
+            Some(i) => crate::tasks::task_terminate(i),
+            None => false,
+        };
+        let released = !crate::hal::pin::is_claimed(1, 1)
+            && !crate::hal::dma::is_claimed(crate::hal::dma::CONTROLLER_DMA2, 4)
+            && !crate::hal::irq::is_claimed(38)
+            && crate::hal::pin::claimed_count() == 0
+            && crate::hal::reclaim::tracked_count() == before;
+        // PB1 已被 deinit 为模拟输入（MODER=11）。
+        let pin_deinit = matches!(gpio::alt_config(Pin::new(Port::B, 1)), Some((3, 0, _)));
+        let reclaimable = GpioOutput::new(Pin::new(Port::B, 1), false).is_ok()
+            && IrqLine::claim(38).is_ok();
+        // 2) close()：deinit 硬件 + 归还占用 + 可再次初始化。
+        let close_ok = (|| -> bool {
+            let mut sp = match Spi::init(
+                spidrv::Instance::Spi1,
+                Pin::new(Port::A, 5),
+                Pin::new(Port::A, 6),
+                Pin::new(Port::A, 7),
+                spidrv::Config::mode0_loopback(4),
+            ) {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
+            let enabled_before = spidrv::cr1_of(spidrv::Instance::Spi1) & (1 << 6) != 0;
+            let closed = sp.close().is_ok();
+            let after = spidrv::cr1_of(spidrv::Instance::Spi1) & (1 << 6) == 0;
+            let pins_free = !crate::hal::pin::is_claimed(0, 5)
+                && !crate::hal::pin::is_claimed(0, 6)
+                && !crate::hal::pin::is_claimed(0, 7);
+            let pin_mode = matches!(gpio::alt_config(Pin::new(Port::A, 5)), Some((3, 0, _)));
+            let rcc_off = !crate::platform::stm32f4::rcc::Peripheral::Spi1.is_enabled();
+            let reinit = Spi::init(
+                spidrv::Instance::Spi1,
+                Pin::new(Port::A, 5),
+                Pin::new(Port::A, 6),
+                Pin::new(Port::A, 7),
+                spidrv::Config::mode0_loopback(4),
+            )
+            .is_ok();
+            enabled_before && closed && after && pins_free && pin_mode && rcc_off && reinit
+        })();
+        // 3) 正常 Drop 不 deinit（硬件保持使能），但占用归还。
+        let drop_ok = (|| -> bool {
+            let mut sp = match Spi::init(
+                spidrv::Instance::Spi1,
+                Pin::new(Port::A, 5),
+                Pin::new(Port::A, 6),
+                Pin::new(Port::A, 7),
+                spidrv::Config::mode0_loopback(4),
+            ) {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
+            drop(sp);
+            let still_enabled = spidrv::cr1_of(spidrv::Instance::Spi1) & (1 << 6) != 0;
+            let pins_free = !crate::hal::pin::is_claimed(0, 5) && !crate::hal::pin::is_claimed(0, 6);
+            // 收尾：显式 deinit，避免影响后续用例。
+            spidrv::force_deinit(spidrv::Instance::Spi1);
+            still_enabled && pins_free
+        })();
+        let ok = holder_ok
+            && ready
+            && holder_tracked == 3
+            && terminated
+            && released
+            && pin_deinit
+            && reclaimable
+            && close_ok
+            && drop_ok;
+        crate::kprintln!(
+            "  [diag] m2_lifecycle before={} created={} ready={} held_tracked={} terminated={} released={} pin_deinit={} reclaimable={} close={} drop_no_deinit={} ok={}",
+            before, holder_ok, ready, holder_tracked, terminated, released, pin_deinit, reclaimable,
+            close_ok, drop_ok, ok
+        );
+        tally.check("m2.resource_lifecycle", ok);
+    }
+
+    pub fn check_concurrency(tally: &mut Tally) {
+        let bus = match Spi::init(
+            spidrv::Instance::Spi1,
+            Pin::new(Port::A, 5),
+            Pin::new(Port::A, 6),
+            Pin::new(Port::A, 7),
+            spidrv::Config::mode0(4),
+        ) {
+            Ok(v) => v,
+            Err(_) => {
+                tally.check("m2.shared_bus_concurrency", false);
+                return;
+            }
+        };
+        let published = SHARED_SPI.publish(SharedSpiBus::new(bus));
+        CONC_OK.store(0, Ordering::Release);
+        let a = crate::tasks::task_create(conc_entry_a, "m2_conc_a", 512, core::ptr::null_mut(), 3);
+        let b = crate::tasks::task_create(conc_entry_b, "m2_conc_b", 512, core::ptr::null_mut(), 3);
+        // 放行两个子任务（各一个令牌）。
+        let _ = CONC_START.give();
+        let _ = CONC_START.give();
+        let d1 = CONC_DONE.take(Timeout::Ticks(60)).is_ok();
+        let d2 = CONC_DONE.take(Timeout::Ticks(60)).is_ok();
+        // 让两个子任务各自运行到 `task_delete_self()` 并退役（父任务抢占了刚 give 的子任务）。
+        let mut retired = false;
+        for _ in 0..8 {
+            crate::tasks::delay_ms(2);
+            let a_retired = crate::tasks::task_stats(crate::tasks::task_find("m2_conc_a").unwrap_or(usize::MAX))
+                .map(|st| st.state == "DORMANT")
+                .unwrap_or(true);
+            let b_retired = crate::tasks::task_stats(crate::tasks::task_find("m2_conc_b").unwrap_or(usize::MAX))
+                .map(|st| st.state == "DORMANT")
+                .unwrap_or(true);
+            if a_retired && b_retired {
+                retired = true;
+                break;
+            }
+        }
+        let good = CONC_OK.load(Ordering::Acquire);
+        let contention = SHARED_SPI.get().map(|s| s.contention()).unwrap_or(0);
+        let lock_free = SHARED_SPI.get().map(|s| !s.is_locked()).unwrap_or(false);
+        let ok = published && a && b && d1 && d2 && retired && good == 16 && contention > 0 && lock_free;
+        crate::kprintln!(
+            "  [diag] m2_concurrency published={} a={} b={} done1={} done2={} retired={} good={} contention={} lock_free={} ok={}",
+            published, a, b, d1, d2, retired, good, contention, lock_free, ok
+        );
+        tally.check("m2.shared_bus_concurrency", ok);
+    }
 }

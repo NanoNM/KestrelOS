@@ -21,7 +21,9 @@
 use core::ptr::{read_volatile, write_volatile};
 
 use super::clock;
-use crate::platform::gpio::{self, AltDrive, Pull};
+use super::pinmux;
+use super::rcc::{self, Peripheral};
+use crate::platform::gpio::{self, AltDrive, OutputSpeed, Pull};
 use crate::platform::{Pin, PinMap};
 
 const RCC_APB1ENR: u32 = 0x4002_3800 + 0x40;
@@ -67,11 +69,18 @@ impl Instance {
             Instance::I2c3 => I2C3_BASE,
         }
     }
-    fn rcc_mask(self) -> u32 {
+    fn peripheral(self) -> Peripheral {
         match self {
-            Instance::I2c1 => 1 << 21,
-            Instance::I2c2 => 1 << 22,
-            Instance::I2c3 => 1 << 23,
+            Instance::I2c1 => Peripheral::I2c1,
+            Instance::I2c2 => Peripheral::I2c2,
+            Instance::I2c3 => Peripheral::I2c3,
+        }
+    }
+    fn pinmux(self) -> pinmux::I2c {
+        match self {
+            Instance::I2c1 => pinmux::I2c::I2c1,
+            Instance::I2c2 => pinmux::I2c::I2c2,
+            Instance::I2c3 => pinmux::I2c::I2c3,
         }
     }
     fn pclk_hz(self) -> u32 {
@@ -108,6 +117,10 @@ pub enum Probe {
 pub struct I2c {
     base: u32,
     speed_hz: u32,
+    /// 初始化时读回的 PCLK1 与外设配置（`recover()` 复位后按它重写寄存器）。
+    pclk1_hz: u32,
+    ccr: u32,
+    trise: u32,
 }
 
 #[inline]
@@ -149,21 +162,22 @@ pub fn timing(pclk1: u32, speed_hz: u32) -> Option<(u32, u32)> {
 }
 
 /// H8：初始化 `inst` 为主机，`scl`/`sda` 配成 AF4 开漏 + 上拉。
+///
+/// 校验（复用引脚表、`timing`）先于任何寄存器写。
 pub fn init(inst: Instance, scl: Pin, sda: Pin, speed_hz: u32) -> Result<I2c, I2cError> {
+    if !pinmux::i2c_pins(inst.pinmux(), scl, sda) {
+        return Err(I2cError::Pin);
+    }
+    let pclk1 = inst.pclk_hz();
+    let (ccr, trise) = timing(pclk1, speed_hz).ok_or(I2cError::Speed)?;
     if !gpio::init_alt(scl, 4, AltDrive::OpenDrain, Pull::Up)
         || !gpio::init_alt(sda, 4, AltDrive::OpenDrain, Pull::Up)
     {
         return Err(I2cError::Pin);
     }
-    let pclk1 = inst.pclk_hz();
-    let (ccr, trise) = timing(pclk1, speed_hz).ok_or(I2cError::Speed)?;
-    let en = rd(RCC_APB1ENR);
-    if en & inst.rcc_mask() == 0 {
-        wr(RCC_APB1ENR, en | inst.rcc_mask());
-        for _ in 0..64 {
-            core::hint::spin_loop();
-        }
-    }
+    gpio::set_speed(scl, OutputSpeed::High);
+    gpio::set_speed(sda, OutputSpeed::High);
+    inst.peripheral().enable();
     let base = inst.base();
     // 复位外设（SWRST）以清掉上次遗留状态。
     wr(base, CR1_SWRST);
@@ -172,7 +186,13 @@ pub fn init(inst: Instance, scl: Pin, sda: Pin, speed_hz: u32) -> Result<I2c, I2
     wr(base + 0x1C, ccr & 0x0FFF); // CCR（F/S=0，DUTY=0）
     wr(base + 0x20, trise & 0x3F); // TRISE
     wr(base, CR1_PE | CR1_ACK);
-    Ok(I2c { base, speed_hz })
+    Ok(I2c {
+        base,
+        speed_hz,
+        pclk1_hz: pclk1,
+        ccr,
+        trise,
+    })
 }
 
 impl I2c {
@@ -205,6 +225,7 @@ impl I2c {
         self.speed_hz
     }
 
+    /// 有界等待 `SR1` 某位置位；`BERR/ARLO/OVR` 立即报 `Bus`；超时报 `Timeout`。
     fn wait_sr1(&self, mask: u32, limit: u32) -> Result<u32, I2cError> {
         let mut n = 0u32;
         loop {
@@ -212,6 +233,9 @@ impl I2c {
             if sr & mask != 0 {
                 return Ok(sr);
             }
+            if sr & (SR1_BERR | SR1_ARLO | SR1_OVR) != 0 {
+                return Err(I2cError::Bus);
+            }
             n = n.wrapping_add(1);
             if n >= limit {
                 return Err(I2cError::Timeout);
@@ -220,172 +244,295 @@ impl I2c {
         }
     }
 
-    /// 清 `AF` 标志并产生 STOP（释放总线）。返回是否在超时内等到 `BUSY=0`。
-    fn abort_stop(&self, limit: u32) -> bool {
-        // 清 AF：读 SR1 再写 CR1（AF 为 rc_w0 位）。
-        let sr = rd(self.base + 0x14);
-        let _ = sr;
-        wr(self.base + 0x14, !SR1_AF);
-        wr(self.base, rd(self.base) | CR1_STOP);
+    /// 清 `AF`（rc_w0 位写 0）并产生 STOP，等 `BUSY=0`（有界）后清 `STOPF`。
+    ///
+    /// 用于错误/正常结束路径；幂等。返回是否在超时内看到总线空闲。
+    fn stop_and_release(&self, limit: u32) -> bool {
+        let base = self.base;
+        // AF 为 rc_w0：写 0 清；其它位写 1 无影响。
+        wr(base + 0x14, !SR1_AF);
+        wr(base, rd(base) | CR1_STOP);
         let mut n = 0u32;
+        let mut ok = true;
         loop {
-            if rd(self.base + 0x18) & SR2_BUSY == 0 {
+            if rd(base + 0x18) & SR2_BUSY == 0 {
                 break;
             }
             n = n.wrapping_add(1);
             if n >= limit {
-                return false;
+                ok = false;
+                break;
             }
             core::hint::spin_loop();
         }
         // 清 STOPF：读 SR1 再写 CR1。
-        let _ = rd(self.base + 0x14);
-        wr(self.base, rd(self.base));
-        true
+        let _ = rd(base + 0x14);
+        wr(base, rd(base));
+        ok
     }
 
-    /// 探测 7 位地址 `addr7`：START → 发 `addr<<1`（写方向）→ 看 ADDR（ACK）还是 AF（无应答）→ STOP。
-    pub fn probe(&self, addr7: u8) -> Probe {
-        const LIMIT: u32 = 2_000_000;
-        // 总线必须空闲。
-        if rd(self.base + 0x18) & SR2_BUSY != 0 {
-            return Probe::Timeout;
-        }
-        wr(self.base, rd(self.base) | CR1_START);
-        match self.wait_sr1(SR1_SB, LIMIT) {
-            Ok(_) => {}
-            Err(_) => {
-                let _ = self.abort_stop(LIMIT);
-                return Probe::Timeout;
-            }
-        }
-        wr(self.base + 0x10, ((addr7 as u32) << 1) & 0xFE);
-        let res = loop {
-            let sr = rd(self.base + 0x14);
-            if sr & SR1_ADDR != 0 {
-                // 有设备应答：清 ADDR（读 SR1 再读 SR2），再 STOP。
-                let _ = rd(self.base + 0x18);
-                let _ = self.abort_stop(LIMIT);
-                break Probe::Ack;
-            }
-            if sr & SR1_AF != 0 {
-                let _ = self.abort_stop(LIMIT);
-                break Probe::NoAck;
-            }
-            if sr & (SR1_BERR | SR1_ARLO | SR1_OVR) != 0 {
-                let _ = self.abort_stop(LIMIT);
-                break Probe::BusError;
-            }
-        };
-        // 记录：STOP 之后 BUSY 必须清零（由调用方读 sr2 判定）。
-        res
-    }
-
-    /// 写一段数据到 `addr7`（START → 地址 → 字节流 → STOP）。无器件时返回 `NoAck`。
-    pub fn write(&self, addr7: u8, data: &[u8]) -> Result<(), I2cError> {
-        const LIMIT: u32 = 2_000_000;
-        if rd(self.base + 0x18) & SR2_BUSY != 0 {
-            return Err(I2cError::Timeout);
-        }
-        wr(self.base, rd(self.base) | CR1_START);
-        let _ = self.wait_sr1(SR1_SB, LIMIT)?;
-        wr(self.base + 0x10, ((addr7 as u32) << 1) & 0xFE);
+    /// 等待总线空闲（`BUSY=0`）；超时 `Err(Timeout)`。
+    fn wait_idle(&self, limit: u32) -> Result<(), I2cError> {
         let mut n = 0u32;
-        loop {
-            let sr = rd(self.base + 0x14);
-            if sr & SR1_ADDR != 0 {
-                let _ = rd(self.base + 0x18);
-                break;
-            }
-            if sr & SR1_AF != 0 {
-                let _ = self.abort_stop(LIMIT);
-                return Err(I2cError::NoAck);
-            }
-            if sr & (SR1_BERR | SR1_ARLO | SR1_OVR) != 0 {
-                let _ = self.abort_stop(LIMIT);
-                return Err(I2cError::Bus);
-            }
+        while rd(self.base + 0x18) & SR2_BUSY != 0 {
             n = n.wrapping_add(1);
-            if n >= LIMIT {
-                let _ = self.abort_stop(LIMIT);
+            if n >= limit {
                 return Err(I2cError::Timeout);
             }
             core::hint::spin_loop();
         }
+        Ok(())
+    }
+
+    /// 产生（重复）START 并发送 7 位地址，等 ACK。ADDR 已在返回前清除。
+    ///
+    /// `repeated = true`：在总线仍被本主机占用时直接置 START（生成 repeated START，不写 STOP）。
+    fn start_addr(&self, addr7: u8, read: bool, repeated: bool, limit: u32) -> Result<(), I2cError> {
+        let base = self.base;
+        if !repeated {
+            if self.wait_idle(limit).is_err() {
+                return Err(I2cError::Timeout);
+            }
+        }
+        wr(base, rd(base) | CR1_START);
+        if let Err(e) = self.wait_sr1(SR1_SB, limit) {
+            let _ = self.stop_and_release(limit);
+            return Err(e);
+        }
+        wr(base + 0x10, (((addr7 as u32) << 1) | (read as u32)) & 0xFF);
+        let mut n = 0u32;
+        loop {
+            let sr = rd(base + 0x14);
+            if sr & SR1_ADDR != 0 {
+                // 清 ADDR：读 SR1（上面已读）再读 SR2。
+                let _ = rd(base + 0x18);
+                return Ok(());
+            }
+            if sr & SR1_AF != 0 {
+                let _ = self.stop_and_release(limit);
+                return Err(I2cError::NoAck);
+            }
+            if sr & (SR1_BERR | SR1_ARLO | SR1_OVR) != 0 {
+                let _ = self.stop_and_release(limit);
+                return Err(I2cError::Bus);
+            }
+            n = n.wrapping_add(1);
+            if n >= limit {
+                let _ = self.stop_and_release(limit);
+                return Err(I2cError::Timeout);
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// 写数据字节（地址已 ACK）。每个字节等 TXE；最后一字节后等 BTF（确认已移出），
+    /// 以便随后 STOP 或 repeated START。出错时 `stop_and_release`。
+    fn write_bytes(&self, data: &[u8], limit: u32) -> Result<(), I2cError> {
+        let base = self.base;
         for &b in data {
-            let _ = self.wait_sr1(SR1_TXE, LIMIT)?;
-            wr(self.base + 0x10, (b as u32) & 0xFF);
-            // 每字节后检查 AF（从设备 NACK 数据字节）
-            let mut k = 0u32;
+            if let Err(e) = self.wait_sr1(SR1_TXE, limit) {
+                let _ = self.stop_and_release(limit);
+                return Err(e);
+            }
+            let sr = rd(base + 0x14);
+            if sr & SR1_AF != 0 {
+                let _ = self.stop_and_release(limit);
+                return Err(I2cError::NoAck);
+            }
+            wr(base + 0x10, (b as u32) & 0xFF);
+        }
+        if !data.is_empty() {
+            // 等最后一字节传输完成（BTF）再返回；期间从设备可能 NACK 数据字节。
+            let mut n = 0u32;
             loop {
-                let sr = rd(self.base + 0x14);
+                let sr = rd(base + 0x14);
                 if sr & SR1_AF != 0 {
-                    let _ = self.abort_stop(LIMIT);
+                    let _ = self.stop_and_release(limit);
                     return Err(I2cError::NoAck);
                 }
                 if sr & SR1_BTF != 0 {
-                    break;
+                    return Ok(());
                 }
-                k = k.wrapping_add(1);
-                if k >= LIMIT {
-                    let _ = self.abort_stop(LIMIT);
+                if sr & (SR1_BERR | SR1_ARLO | SR1_OVR) != 0 {
+                    let _ = self.stop_and_release(limit);
+                    return Err(I2cError::Bus);
+                }
+                n = n.wrapping_add(1);
+                if n >= limit {
+                    let _ = self.stop_and_release(limit);
                     return Err(I2cError::Timeout);
                 }
                 core::hint::spin_loop();
             }
         }
-        wr(self.base, rd(self.base) | CR1_STOP);
-        let _ = self.abort_stop(LIMIT);
         Ok(())
+    }
+
+    /// 读数据字节（地址已 ACK、ACK 位置位）。按 RM0090 主机接收序列处理 1 / 2 / N 字节：
+    /// 最后一个字节前发 NACK 并在其后发 STOP。出错时 `stop_and_release`。
+    fn read_bytes(&self, buf: &mut [u8], limit: u32) -> Result<(), I2cError> {
+        let base = self.base;
+        let n = buf.len();
+        if n == 0 {
+            return Ok(());
+        }
+        let clear_ack = || wr(base, rd(base) & !CR1_ACK);
+        let set_stop = || wr(base, rd(base) | CR1_STOP);
+        let wait_n = |mask: u32| -> Result<(), I2cError> { self.wait_sr1(mask, limit).map(|_| ()) };
+        let result: Result<(), I2cError> = (|| {
+            if n == 1 {
+                // 1 字节：清 ACK → 置 STOP → 等 RXNE → 读 DR。
+                clear_ack();
+                set_stop();
+                wait_n(SR1_RXNE)?;
+                buf[0] = (rd(base + 0x10) & 0xFF) as u8;
+            } else if n == 2 {
+                // 2 字节：等 BTF（两字节都已到达）→ 清 ACK → 置 STOP → 连续读两字节。
+                wait_n(SR1_BTF)?;
+                clear_ack();
+                set_stop();
+                wait_n(SR1_RXNE)?;
+                buf[0] = (rd(base + 0x10) & 0xFF) as u8;
+                wait_n(SR1_RXNE)?;
+                buf[1] = (rd(base + 0x10) & 0xFF) as u8;
+            } else {
+                // N>=3：先读 n-3 字节；等 BTF 后清 ACK 读倒数第三字节；再等 BTF 置 STOP 读最后两字节。
+                for slot in buf.iter_mut().take(n - 3) {
+                    wait_n(SR1_RXNE)?;
+                    *slot = (rd(base + 0x10) & 0xFF) as u8;
+                }
+                wait_n(SR1_BTF)?;
+                clear_ack();
+                buf[n - 3] = (rd(base + 0x10) & 0xFF) as u8;
+                wait_n(SR1_BTF)?;
+                set_stop();
+                buf[n - 2] = (rd(base + 0x10) & 0xFF) as u8;
+                wait_n(SR1_RXNE)?;
+                buf[n - 1] = (rd(base + 0x10) & 0xFF) as u8;
+            }
+            Ok(())
+        })();
+        // 恢复 ACK 位；等总线真正空闲。
+        let idle = self.wait_idle(limit);
+        wr(base, rd(base) | CR1_ACK);
+        match result {
+            Err(e) => {
+                let _ = self.stop_and_release(limit);
+                Err(e)
+            }
+            Ok(()) => match idle {
+                Ok(()) => {
+                    // 清 STOPF。
+                    let _ = rd(base + 0x14);
+                    wr(base, rd(base));
+                    Ok(())
+                }
+                Err(e) => {
+                    let _ = self.stop_and_release(limit);
+                    Err(e)
+                }
+            },
+        }
+    }
+
+    /// 探测 7 位地址 `addr7`：START → 发 `addr<<1`（写方向）→ 看 ADDR（ACK）还是 AF（无应答）→ STOP。
+    pub fn probe(&self, addr7: u8) -> Probe {
+        const LIMIT: u32 = 1_000_000;
+        match self.start_addr(addr7, false, false, LIMIT) {
+            Ok(()) => {
+                let _ = self.stop_and_release(LIMIT);
+                Probe::Ack
+            }
+            Err(I2cError::NoAck) => Probe::NoAck,
+            Err(I2cError::Timeout) => Probe::Timeout,
+            Err(_) => Probe::BusError,
+        }
+    }
+
+    /// 写一段数据到 `addr7`（START → 地址 → 字节流 → STOP）。无器件时返回 `NoAck`。
+    pub fn write(&self, addr7: u8, data: &[u8]) -> Result<(), I2cError> {
+        const LIMIT: u32 = 1_000_000;
+        self.start_addr(addr7, false, false, LIMIT)?;
+        self.write_bytes(data, LIMIT)?;
+        if self.stop_and_release(LIMIT) {
+            Ok(())
+        } else {
+            Err(I2cError::Timeout)
+        }
     }
 
     /// 从 `addr7` 读 `buf.len()` 字节（START → 地址读 → 收字节 → STOP）。
     pub fn read(&self, addr7: u8, buf: &mut [u8]) -> Result<(), I2cError> {
-        const LIMIT: u32 = 2_000_000;
+        const LIMIT: u32 = 1_000_000;
         if buf.is_empty() {
             return Ok(());
         }
-        if rd(self.base + 0x18) & SR2_BUSY != 0 {
-            return Err(I2cError::Timeout);
+        self.start_addr(addr7, true, false, LIMIT)?;
+        self.read_bytes(buf, LIMIT)
+    }
+
+    /// **写后重复 START 读**（I2C 组合事务）：`START → addr(W) → wr… → Sr → addr(R) → rd… → STOP`。
+    ///
+    /// 中间不产生 STOP；`wr` 为空退化为 `read`，`rd` 为空退化为 `write`。无器件时在第一次地址
+    /// 阶段即 `NoAck`（`Sr` 不会发生）—— 数据相位需要真实从设备才能验证（`NOT VERIFIED`）。
+    pub fn write_read(&self, addr7: u8, wr: &[u8], rd: &mut [u8]) -> Result<(), I2cError> {
+        const LIMIT: u32 = 1_000_000;
+        if rd.is_empty() {
+            return self.write(addr7, wr);
         }
-        wr(self.base, rd(self.base) | CR1_START);
-        let _ = self.wait_sr1(SR1_SB, LIMIT)?;
-        wr(self.base + 0x10, ((addr7 as u32) << 1) | 1);
-        let mut n = 0u32;
-        loop {
-            let sr = rd(self.base + 0x14);
-            if sr & SR1_ADDR != 0 {
-                let _ = rd(self.base + 0x18);
-                break;
-            }
-            if sr & SR1_AF != 0 {
-                let _ = self.abort_stop(LIMIT);
-                return Err(I2cError::NoAck);
-            }
-            if sr & (SR1_BERR | SR1_ARLO | SR1_OVR) != 0 {
-                let _ = self.abort_stop(LIMIT);
-                return Err(I2cError::Bus);
-            }
-            n = n.wrapping_add(1);
-            if n >= LIMIT {
-                let _ = self.abort_stop(LIMIT);
-                return Err(I2cError::Timeout);
-            }
-            core::hint::spin_loop();
+        if wr.is_empty() {
+            return self.read(addr7, rd);
         }
-        let total = buf.len();
-        for (i, slot) in buf.iter_mut().enumerate() {
-            // 最后一个字节前清 ACK（产生 NACK 结束读），再置 STOP。
-            if i + 1 == total {
-                wr(self.base, rd(self.base) & !CR1_ACK);
-                wr(self.base, rd(self.base) | CR1_STOP);
-            }
-            let _ = self.wait_sr1(SR1_RXNE, LIMIT)?;
-            *slot = (rd(self.base + 0x10) & 0xFF) as u8;
+        // 1) 写方向地址 + 写数据（最后字节后等 BTF）。
+        self.start_addr(addr7, false, false, LIMIT)?;
+        self.write_bytes(wr, LIMIT)?;
+        // 2) repeated START（不写 STOP）：清 ACK 位以准备接收最后字节的 NACK。
+        self.start_addr(addr7, true, true, LIMIT)?;
+        // 3) 读数据 + STOP。
+        self.read_bytes(rd, LIMIT)
+    }
+
+    /// 错误恢复：关闭外设 → 软件复位（`SWRST`）→ 按初始化时保存的参数重写 CR2/CCR/TRISE/CR1。
+    ///
+    /// 不清除引脚复用配置（引脚仍归本句柄）。SWRST 只能复位 I2C 外设状态机，**不能**让被
+    /// 从设备拉死的 SDA 释放 —— 9 个 SCL 脉冲的总线消死锁未实现（需要把 SCL/SDA 临时切回
+    /// GPIO 开漏输出，本平台无此路径且当前硬件无从设备可验证）。
+    pub fn recover(&self) -> Result<(), I2cError> {
+        let base = self.base;
+        wr(base, 0);
+        wr(base, CR1_SWRST);
+        wr(base, 0);
+        wr(base + 0x04, (self.pclk1_hz / 1_000_000) & 0x3F);
+        wr(base + 0x1C, self.ccr & 0x0FFF);
+        wr(base + 0x20, self.trise & 0x3F);
+        wr(base, CR1_PE | CR1_ACK);
+        if rd(base + 0x18) & SR2_BUSY != 0 {
+            Err(I2cError::Timeout)
+        } else {
+            Ok(())
         }
-        wr(self.base, rd(self.base) | CR1_ACK);
-        let _ = self.abort_stop(LIMIT);
-        Ok(())
+    }
+
+    /// 关闭外设：`PE=0`、清 CR1、关外设时钟。幂等。
+    pub fn deinit(&self) {
+        let base = self.base;
+        wr(base, 0);
+        self.inst_for_clock().disable();
+    }
+
+    /// 回收路径：按实例做寄存器级收尾（不要求持有对象）。
+    pub fn force_deinit(inst: Instance) {
+        let base = inst.base();
+        wr(base, 0);
+        inst.peripheral().disable();
+    }
+
+    fn inst_for_clock(&self) -> Peripheral {
+        match self.base {
+            0x4000_5400 => Peripheral::I2c1,
+            0x4000_5800 => Peripheral::I2c2,
+            _ => Peripheral::I2c3,
+        }
     }
 }
 
@@ -395,4 +542,28 @@ pub fn pins_available() -> bool {
         crate::platform::resolve(Pin::new(crate::platform::Port::B, 6)),
         Some(PinMap { .. })
     )
+}
+
+/// 回收/强制关闭路径的模块级入口：`PE=0` 并关时钟。
+pub fn force_deinit(inst: Instance) {
+    I2c::force_deinit(inst);
+}
+/// 诊断：读回实例 `CR1`（不要求持有句柄）。
+pub fn cr1_of(inst: Instance) -> u32 {
+    rd(inst.base())
+}
+
+/// 诊断：读回实例 `SR2`（不要求持有句柄）。
+pub fn sr2_of(inst: Instance) -> u32 {
+    rd(inst.base() + 0x18)
+}
+
+/// 诊断：读回实例 `CR2`。
+pub fn cr2_of(inst: Instance) -> u32 {
+    rd(inst.base() + 0x04)
+}
+
+/// 诊断：读回实例 `TRISE`。
+pub fn trise_of(inst: Instance) -> u32 {
+    rd(inst.base() + 0x20)
 }

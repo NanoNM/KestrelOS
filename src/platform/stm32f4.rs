@@ -35,9 +35,13 @@
 
 pub mod clock;
 pub mod dma;
+pub mod exti;
 pub mod i2c;
 pub mod iwdg;
+pub mod pinmux;
+pub mod rcc;
 pub mod spi;
+pub mod timer;
 pub mod uart;
 
 use cortex_m::peripheral::Peripherals;
@@ -147,6 +151,8 @@ pub fn init() {
         armv7m::cpu::irq_save,
         armv7m::cpu::irq_restore,
     );
+    // M2-05：注册 ISR/task 上下文判别（HAL BusLock 等在 ISR 中拒绝阻塞原语）。
+    crate::kernel::port::install_in_isr(armv7m::irq::in_isr);
 
     // H1/H2：时钟树 HSE 8 MHz → PLL → 168 MHz（AHB 168 / APB1 42 / APB2 84）。任何一步
     // 超时都回退 HSI 16 MHz（系统仍可运行，节拍按实际频率重装）。此时尚未开中断。

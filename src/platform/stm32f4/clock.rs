@@ -332,3 +332,35 @@ pub fn registers() -> (u32, u32, u32, u32) {
 pub fn reset_flags() -> u32 {
     rd(RCC_CSR) & 0xFE00_0000
 }
+
+// ---------------------------------------------------------------------------
+// M2-06：定时器时钟换算（Clock Tree 对外设频率的影响）
+// ---------------------------------------------------------------------------
+
+/// 定时器内核时钟（Hz）：APB1/APB2 定时器组。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TimerClocks {
+    /// APB1 定时器（TIM2..TIM7）的计数时钟。
+    pub apb1_timer_hz: u32,
+    /// APB2 定时器（TIM1、TIM8..TIM11）的计数时钟。
+    pub apb2_timer_hz: u32,
+}
+
+/// 由运行期读回的 `RCC_CFGR` 与总线频率换算定时器时钟。
+///
+/// STM32F4 规则（RM0090 §7.3.3）：APB 预分频为 1 时定时器时钟 = PCLK；否则为 2×PCLK。
+/// 当前 PLL 配置（APB1 /4、APB2 /2）→ TIM2..5 时钟 84 MHz；HSI 回退态（APB1 /4 → 4 MHz、
+/// APB2 /2 → 8 MHz）→ 定时器时钟 8 MHz / 16 MHz —— 因此驱动必须在运行期读本函数的结果
+/// 而不是写死常量。
+pub fn timer_clocks() -> TimerClocks {
+    let info = info();
+    let cfgr = rd(RCC_CFGR);
+    let ppre1_div = ((cfgr >> 10) & 0x7) != 0;
+    let ppre2_div = ((cfgr >> 13) & 0x7) != 0;
+    let apb1_timer_hz = if ppre1_div { info.pclk1_hz * 2 } else { info.pclk1_hz };
+    let apb2_timer_hz = if ppre2_div { info.pclk2_hz * 2 } else { info.pclk2_hz };
+    TimerClocks {
+        apb1_timer_hz,
+        apb2_timer_hz,
+    }
+}

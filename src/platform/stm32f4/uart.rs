@@ -21,7 +21,9 @@
 use core::ptr::{read_volatile, write_volatile};
 
 use super::clock;
-use crate::platform::gpio::{self, AltDrive, Pull};
+use super::pinmux;
+use super::rcc::{self, Peripheral};
+use crate::platform::gpio::{self, AltDrive, OutputSpeed, Pull};
 use crate::platform::{Pin, PinMap};
 
 const RCC_BASE: u32 = 0x4002_3800;
@@ -40,7 +42,13 @@ const SR_ERRORS: u32 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3); // PE|FE|NE|OR
 const CR1_RE: u32 = 1 << 2;
 const CR1_TE: u32 = 1 << 3;
 const CR1_RXNEIE: u32 = 1 << 5;
+const CR1_TCIE: u32 = 1 << 6;
+const CR1_TXEIE: u32 = 1 << 7;
 const CR1_UE: u32 = 1 << 13;
+const CR3_DMAR: u32 = 1 << 6;
+const CR3_DMAT: u32 = 1 << 7;
+const CR3_HDSEL: u32 = 1 << 3;
+const SR_IDLE: u32 = 1 << 4;
 
 /// 外设实例。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,11 +66,26 @@ impl Instance {
             Instance::Usart3 => USART3_BASE,
         }
     }
-    fn rcc_en(self) -> (u32, u32) {
+    fn peripheral(self) -> Peripheral {
         match self {
-            Instance::Usart1 => (RCC_APB2ENR, 1 << 4),
-            Instance::Usart2 => (RCC_APB1ENR, 1 << 17),
-            Instance::Usart3 => (RCC_APB1ENR, 1 << 18),
+            Instance::Usart1 => Peripheral::Usart1,
+            Instance::Usart2 => Peripheral::Usart2,
+            Instance::Usart3 => Peripheral::Usart3,
+        }
+    }
+    fn pinmux(self) -> pinmux::Usart {
+        match self {
+            Instance::Usart1 => pinmux::Usart::Usart1,
+            Instance::Usart2 => pinmux::Usart::Usart2,
+            Instance::Usart3 => pinmux::Usart::Usart3,
+        }
+    }
+    /// 实例下标 0..2（中断适配器的静态数组索引）。
+    pub const fn index(self) -> usize {
+        match self {
+            Instance::Usart1 => 0,
+            Instance::Usart2 => 1,
+            Instance::Usart3 => 2,
         }
     }
     /// 外设所在总线时钟（USART1 在 APB2，USART2/3 在 APB1）——**运行期读回**，随 H2 回退自适应。
@@ -112,17 +135,6 @@ fn wr(addr: u32, value: u32) {
     unsafe { write_volatile(addr as *mut u32, value) }
 }
 
-fn enable_peripheral_clock(inst: Instance) {
-    let (reg, mask) = inst.rcc_en();
-    let v = rd(reg);
-    if v & mask == 0 {
-        wr(reg, v | mask);
-        for _ in 0..64 {
-            core::hint::spin_loop();
-        }
-    }
-}
-
 /// 把 `pclk` 与 `baud` 换算成 `BRR` 寄存器值（= round(pclk / baud)）；超出表示范围返回 `None`。
 pub fn compute_brr(pclk: u32, baud: u32) -> Option<u32> {
     if baud == 0 || pclk == 0 {
@@ -140,14 +152,20 @@ pub fn compute_brr(pclk: u32, baud: u32) -> Option<u32> {
 ///
 /// 顺序：GPIO 复用（AF7）→ 开外设时钟 → 按总线频率算 BRR → 写 CR1（UE|TE|RE，先不开中断）。
 pub fn init(inst: Instance, tx: Pin, rx: Pin, baud: u32) -> Result<Uart, UartError> {
+    // 校验先于寄存器写：实例-引脚复用表（pinmux）与波特率换算都不合法时不触碰 GPIO/RCC/USART。
+    if !pinmux::usart_pins(inst.pinmux(), tx, rx) {
+        return Err(UartError::Pin);
+    }
+    let pclk = inst.pclk_hz();
+    let brr = compute_brr(pclk, baud).ok_or(UartError::Baud)?;
     if !gpio::init_alt(tx, 7, AltDrive::PushPull, Pull::None)
         || !gpio::init_alt(rx, 7, AltDrive::PushPull, Pull::Up)
     {
         return Err(UartError::Pin);
     }
-    enable_peripheral_clock(inst);
-    let pclk = inst.pclk_hz();
-    let brr = compute_brr(pclk, baud).ok_or(UartError::Baud)?;
+    gpio::set_speed(tx, OutputSpeed::Medium);
+    gpio::set_speed(rx, OutputSpeed::Medium);
+    inst.peripheral().enable();
     let base = inst.base();
     wr(base + 0x0C, 0); // CR1：先关，避免配置过程中误发
     wr(base + 0x10, 0); // CR2：1 个停止位、无时钟输出
@@ -159,6 +177,73 @@ pub fn init(inst: Instance, tx: Pin, rx: Pin, baud: u32) -> Result<Uart, UartErr
         base,
         brr,
     })
+}
+
+/// 一次 RX 轮询/中断服务的结果。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RxEvent {
+    /// 取到的字节（RXNE 置位并读了 DR）。
+    pub byte: Option<u8>,
+    /// 读 DR 前观察到的错误位图（PE bit0 | FE bit1 | NE bit2 | ORE bit3）。
+    pub errors: u32,
+}
+
+/// 中断服务用：读 SR；RXNE 就取 DR；有错误位也读 DR 以清标志并返回错误位图。
+///
+/// 只做两次寄存器读（有界）；可在 ISR 中调用。`errors` 是 `SR & (PE|FE|NE|ORE)` 的原始位图。
+pub fn irq_rx_event(inst: Instance) -> RxEvent {
+    let base = inst.base();
+    let sr = rd(base);
+    let errors = sr & SR_ERRORS;
+    if sr & SR_RXNE != 0 {
+        let b = (rd(base + 0x04) & 0xFF) as u8;
+        RxEvent {
+            byte: Some(b),
+            errors,
+        }
+    } else if errors != 0 {
+        // 只有错误没有 RXNE：读 DR 清错误标志（丢弃无效数据）。
+        let _ = rd(base + 0x04);
+        RxEvent {
+            byte: None,
+            errors,
+        }
+    } else {
+        RxEvent {
+            byte: None,
+            errors: 0,
+        }
+    }
+}
+
+/// 中断服务用：发送保持寄存器是否空（TXE）。
+pub fn irq_tx_ready(inst: Instance) -> bool {
+    rd(inst.base()) & SR_TXE != 0
+}
+
+/// 中断服务用：写一个字节到 DR（调用方已确认 TXE）。
+pub fn irq_write_tx(inst: Instance, byte: u8) {
+    wr(inst.base() + 0x04, (byte as u32) & 0xFF);
+}
+
+/// 使能/关闭 RXNE（bit5）与 TXE（bit7）中断源（只改 CR1 的这两位）。
+pub fn irq_set_enables(inst: Instance, rx: bool, tx: bool) {
+    let base = inst.base();
+    let mut cr1 = rd(base + 0x0C) & !(CR1_RXNEIE | CR1_TXEIE);
+    if rx {
+        cr1 |= CR1_RXNEIE;
+    }
+    if tx {
+        cr1 |= CR1_TXEIE;
+    }
+    wr(base + 0x0C, cr1);
+}
+
+/// 清除指定错误标志位（写 0 清 PE/FE/NE/ORE；RXNE 不受影响）。
+pub fn clear_error_flags(inst: Instance, errors: u32) {
+    let base = inst.base();
+    let sr = rd(base);
+    wr(base, sr & !(errors & SR_ERRORS));
 }
 
 impl Uart {
@@ -250,25 +335,93 @@ impl Uart {
         }
         sent
     }
-    /// 使能 RXNE 中断（CR1.RXNEIE + NVIC 对应 IRQ）。中断服务函数由外设用户自行提供
-    /// （当前平台还没有外设 ISR 注册表；H9/DMA 阶段再统一）。
-    pub fn enable_rx_irq(&self) {
-        let base = self.base;
-        wr(base + 0x0C, rd(base + 0x0C) | CR1_RXNEIE);
-        self.inst.irq();
-        let irq = self.inst.irq();
-        crate::arch::armv7m::nvic::set_priority(irq, 0x80);
-        crate::arch::armv7m::nvic::enable(irq);
+    /// 数据寄存器地址（DMA 外设端口地址）。
+    pub fn dr_addr(&self) -> u32 {
+        self.base + 0x04
     }
-    /// 关闭 RXNE 中断（CR1.RXNEIE + NVIC）。
-    pub fn disable_rx_irq(&self) {
+    /// 读回 `SR`（原始）。
+    #[inline]
+    pub fn sr(&self) -> u32 {
+        rd(self.base)
+    }
+    /// 读回 `CR3`（DMA/半双工/流控位）。
+    #[inline]
+    pub fn cr3(&self) -> u32 {
+        rd(self.base + 0x14)
+    }
+    /// 使能/关闭**单线半双工**模式（`CR3.HDSEL`）：TX 引脚在 idle 时高阻，且 RX 在芯片内部
+    /// 连到 TX（RM0090 §30.3.5）。这是真实工作模式，也可用于无外部短接的自收验证。
+    ///
+    /// 注意：真正的单线半双工总线通常要求 TX 引脚配置为**开漏+上拉**（多从共享）；本驱动
+    /// 初始化的是推挽（点对点/自收验证足够）。切换模式不影响已使能的 UE/TE/RE。
+    pub fn set_half_duplex(&self, enable: bool) {
+        let cr3 = rd(self.base + 0x14);
+        wr(self.base + 0x14, if enable { cr3 | CR3_HDSEL } else { cr3 & !CR3_HDSEL });
+    }
+    /// 使能/关闭 DMA 发送（`CR3.DMAT`）与 DMA 接收（`CR3.DMAR`）请求。
+    pub fn set_dma(&self, tx: bool, rx: bool) {
         let base = self.base;
-        wr(base + 0x0C, rd(base + 0x0C) & !CR1_RXNEIE);
-        crate::arch::armv7m::nvic::disable(self.inst.irq());
+        let mut cr3 = rd(base + 0x14) & !(CR3_DMAT | CR3_DMAR);
+        if tx {
+            cr3 |= CR3_DMAT;
+        }
+        if rx {
+            cr3 |= CR3_DMAR;
+        }
+        wr(base + 0x14, cr3);
+    }
+    /// 空闲线检测标志（`SR.IDLE`）是否置位。清它需要读 SR 再读 DR。
+    pub fn idle_pending(&self) -> bool {
+        rd(self.base) & SR_IDLE != 0
+    }
+    /// 清 IDLE 标志：读 SR 再读 DR（会丢弃 RDR 中可能残留的一个字节；DMA 接收时 RDR 已由 DMA 取走）。
+    pub fn clear_idle(&self) {
+        let _ = rd(self.base);
+        let _ = rd(self.base + 0x04);
+    }
+    /// 关闭外设：清 CR1（UE/TE/RE 与全部中断使能）、CR3（DMA/半双工）、关时钟。幂等。
+    pub fn deinit(&self) {
+        let base = self.base;
+        wr(base + 0x0C, 0);
+        wr(base + 0x14, 0);
+        wr(base + 0x08, 0);
+        self.inst.peripheral().disable();
+        let _ = rcc::apb1enr();
+    }
+    /// 回收路径：只清 DMA 请求位（DMAT/DMAR），不动其它配置。
+    pub fn force_dma_off(inst: Instance) {
+        let base = inst.base();
+        wr(base + 0x14, rd(base + 0x14) & !(CR3_DMAT | CR3_DMAR));
+    }
+    /// 回收路径：按实例做寄存器级收尾（不要求持有对象）。
+    pub fn force_deinit(inst: Instance) {
+        let base = inst.base();
+        wr(base + 0x0C, 0);
+        wr(base + 0x14, 0);
+        inst.peripheral().disable();
     }
     /// 诊断：引脚映射是否可用（QEMU 没有 USART 外设 → 调用 init 会返回 `UartError::Pin`）。
     pub fn pins_available() -> bool {
         let a = crate::platform::resolve(Pin::new(crate::platform::Port::A, 9));
         matches!(a, Some(PinMap { .. }))
     }
+}
+
+/// 回收/强制关闭路径的模块级入口：只清 DMA 请求位（DMAT/DMAR）。
+pub fn force_dma_off(inst: Instance) {
+    Uart::force_dma_off(inst);
+}
+
+/// 回收/强制关闭路径的模块级入口：关 USART 并关时钟。
+pub fn force_deinit(inst: Instance) {
+    Uart::force_deinit(inst);
+}
+/// 诊断：读回实例 `CR1`（不要求持有句柄）。
+pub fn cr1_of(inst: Instance) -> u32 {
+    rd(inst.base() + 0x0C)
+}
+
+/// 诊断：读回实例 `CR3`。
+pub fn cr3_of(inst: Instance) -> u32 {
+    rd(inst.base() + 0x14)
 }

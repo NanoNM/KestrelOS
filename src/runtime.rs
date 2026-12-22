@@ -35,6 +35,12 @@ pub fn boot() -> ! {
 
     // 平台初始化：注册钩子、配置优先级、启动节拍源。
     crate::platform::current::init();
+    // M2-09：安装"任务退出资源回收"钩子（在启动任何任务之前；它只登记函数指针，
+    // 不依赖调度器）。未启用 HAL 的构建不做任何事。
+    #[cfg(feature = "hal")]
+    {
+        crate::hal::reclaim::install();
+    }
     crate::kprintln!("{}", TickSourceStarted { hz: time::ticks_per_second() });
 
     timing_check();

@@ -34,6 +34,7 @@ const DMA2_BASE: u32 = 0x4002_6400;
 const CR_EN: u32 = 1 << 0;
 const CR_TCIE: u32 = 1 << 4;
 const CR_DIR_M2M: u32 = 0b10 << 6;
+const CR_CIRC: u32 = 1 << 8;
 const CR_PINC: u32 = 1 << 9;
 const CR_MINC: u32 = 1 << 10;
 const CR_PSIZE_32: u32 = 0b10 << 11;
@@ -68,6 +69,87 @@ pub enum Dir {
     PeripheralToMemory,
     MemoryToPeripheral,
     MemoryToMemory,
+}
+
+/// 传输宽度（`CR.PSIZE/MSIZE`；00 字节、01 半字、10 字）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Width {
+    /// 8 位。
+    Byte,
+    /// 16 位。
+    HalfWord,
+    /// 32 位。
+    Word,
+}
+
+impl Width {
+    fn bits(self) -> u32 {
+        match self {
+            Width::Byte => 0b00,
+            Width::HalfWord => 0b01,
+            Width::Word => 0b10,
+        }
+    }
+    /// 对齐要求（字节）。
+    pub fn alignment(self) -> usize {
+        match self {
+            Width::Byte => 1,
+            Width::HalfWord => 2,
+            Width::Word => 4,
+        }
+    }
+}
+
+/// 流优先级（`CR.PL`：00 低、01 中、10 高、11 极高）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Priority {
+    /// 低。
+    Low,
+    /// 中。
+    Medium,
+    /// 高。
+    High,
+    /// 极高。
+    VeryHigh,
+}
+
+impl Priority {
+    fn bits(self) -> u32 {
+        match self {
+            Priority::Low => 0b00,
+            Priority::Medium => 0b01,
+            Priority::High => 0b10,
+            Priority::VeryHigh => 0b11,
+        }
+    }
+}
+
+/// 通用流配置（不含 `EN`）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Config {
+    /// 传输方向。
+    pub dir: Dir,
+    /// 外设地址自增（内存到内存模式的"源"按外设侧处理）。
+    pub pinc: bool,
+    /// 内存地址自增。
+    pub minc: bool,
+    /// 数据宽度（PSIZE = MSIZE = 本值）。
+    pub width: Width,
+    /// 循环模式（`CR.CIRC`）。**本仓库不提供循环传输 API**（配置位置位后需由调用方自行管理，
+    /// 当前无调用者）—— 保留字段只为如实表达寄存器能力。
+    pub circular: bool,
+    /// 流优先级。
+    pub priority: Priority,
+    /// 传输项数（1..=0xFFFF；循环模式允许 0）。
+    pub items: u32,
+    /// 外设地址（`PAR`）。
+    pub par: u32,
+    /// 内存地址（`M0AR`）。
+    pub m0ar: u32,
+    /// 通道选择（0..=7，决定哪个外设请求能触发本流）。
+    pub channel: u8,
+    /// 传输完成中断使能（`CR.TCIE`）。本仓库不做 DMA 完成中断驱动，恒为 false。
+    pub tc_ie: bool,
 }
 
 /// DMA 错误。
@@ -204,7 +286,79 @@ impl Stream {
         self.clear_flags();
     }
 
-    /// 通用配置：写 `CR`（不含 EN）、`NDTR`、`PAR`、`M0AR`、`FCR=0`（直接模式、无 FIFO）。
+    /// 通用配置（M2-04）：按 [`Config`] 写 `CR`（不含 EN）、`NDTR`、`PAR`、`M0AR`、`FCR=0`。
+    ///
+    /// 校验（先于任何寄存器写）：流未使能、`items` 范围、通道 0..=7、内存/外设地址按宽度对齐。
+    /// 内存到内存只有 DMA2 支持（RM0090 §10.3.3）→ DMA1 返回 `Config`。
+    pub fn configure_ex(&self, cfg: &Config) -> Result<(), DmaError> {
+        if self.cr() & CR_EN != 0 {
+            return Err(DmaError::Config);
+        }
+        if cfg.channel > 7 {
+            return Err(DmaError::Config);
+        }
+        if cfg.circular {
+            if cfg.items > 0xFFFF {
+                return Err(DmaError::Config);
+            }
+        } else if cfg.items == 0 || cfg.items > 0xFFFF {
+            return Err(DmaError::Config);
+        }
+        if matches!(cfg.dir, Dir::MemoryToMemory) && self.ctrl != Controller::Dma2 {
+            return Err(DmaError::Config);
+        }
+        let align = cfg.width.alignment();
+        if (cfg.m0ar as usize) % align != 0 {
+            return Err(DmaError::Config);
+        }
+        if cfg.pinc && (cfg.par as usize) % align != 0 {
+            return Err(DmaError::Config);
+        }
+        let mut cr = (cfg.width.bits() << 11)
+            | (cfg.width.bits() << 13)
+            | (cfg.priority.bits() << 16)
+            | (((cfg.channel as u32) & 0b111) << 25);
+        cr |= match cfg.dir {
+            Dir::PeripheralToMemory => 0b00 << 6,
+            Dir::MemoryToPeripheral => 0b01 << 6,
+            Dir::MemoryToMemory => CR_DIR_M2M,
+        };
+        if cfg.pinc {
+            cr |= CR_PINC;
+        }
+        if cfg.minc {
+            cr |= CR_MINC;
+        }
+        if cfg.circular {
+            cr |= CR_CIRC;
+        }
+        if cfg.tc_ie {
+            cr |= CR_TCIE;
+        }
+        wr(self.cr_addr(), cr);
+        wr(self.ndtr_addr(), cfg.items & 0xFFFF);
+        wr(self.par_addr(), cfg.par);
+        wr(self.m0ar_addr(), cfg.m0ar);
+        wr(self.fcr_addr(), 0);
+        self.clear_flags();
+        Ok(())
+    }
+
+    /// 中止本流（M2-04）：清 `EN` → 有界等 `EN` 读回 0 → 清全部标志。幂等。
+    pub fn abort(&self, spin_limit: u32) {
+        wr(self.cr_addr(), rd(self.cr_addr()) & !CR_EN);
+        let mut n = 0u32;
+        while self.cr() & CR_EN != 0 {
+            n = n.wrapping_add(1);
+            if n >= spin_limit {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        self.clear_flags();
+    }
+
+    /// 通用配置（兼容封装）：固定 32 位宽、直接模式、最高优先级、TCIE。请优先用 [`Stream::configure_ex`]。
     ///
     /// `dir`/`pinc`/`minc`/`channel` 由调用方给出（接外设时 channel 决定哪个外设请求）。
     pub fn configure(

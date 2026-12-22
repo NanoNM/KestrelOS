@@ -209,15 +209,23 @@ pub struct SharedSpiBus<B> {
 // `BusLock` 保证同一时刻至多一个持有者。`with_bus` 与每个共享设备事务都先取锁。
 unsafe impl<B: Send> Sync for SharedSpiBus<B> {}
 
-impl<B> SharedSpiBus<B> {
+impl<B: super::reclaim::TrackedResource> SharedSpiBus<B> {
     /// 用一条总线创建共享总线对象（此后总线只能经它访问）。
+    ///
+    /// M2-09：底层总线句柄从此归共享对象所有（生命周期由借用保证），撤销它的任务终止回收
+    /// 记录——否则创建它的任务退出时会把其它任务仍在使用中的总线 deinit 掉。
     pub fn new(bus: B) -> Self {
+        if let Some(t) = super::reclaim::TrackedResource::token(&bus) {
+            t.disarm();
+        }
         Self {
             lock: BusLock::new(),
             bus: UnsafeCell::new(bus),
         }
     }
+}
 
+impl<B> SharedSpiBus<B> {
     /// 在持锁状态下独占访问底层总线（整段互斥；诊断或特殊序列用）。
     pub fn with_bus<R>(&self, f: impl FnOnce(&mut B) -> R) -> R {
         let _guard = self.lock.acquire();

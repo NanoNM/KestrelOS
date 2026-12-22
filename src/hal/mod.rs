@@ -55,14 +55,17 @@ pub use embedded_hal::spi::{
     Operation as SpiOperation, SpiBus, SpiDevice,
 };
 
+pub mod clock;
 pub mod dma;
 pub mod i2c;
 pub mod irq;
 pub mod lock;
 pub mod mock;
 pub mod pin;
+pub mod reclaim;
 pub mod serial;
 pub mod spi;
+pub mod timer;
 pub use i2c::SharedI2c;
 pub use spi::{CsSpiDevice, CsStats, SharedSpiBus, SharedSpiDevice};
 #[cfg(all(
@@ -95,6 +98,8 @@ pub enum HalError {
     Config,
     /// 该平台/实例不支持此操作（例如 QEMU 上没有外设）。
     Unsupported,
+    /// 接收溢出（UART ORE / SPI OVR）：数据已丢失，调用方应据此重同步。
+    Overrun,
 }
 
 impl core::fmt::Display for HalError {
@@ -106,6 +111,7 @@ impl core::fmt::Display for HalError {
             HalError::Bus => "bus-error",
             HalError::Config => "config",
             HalError::Unsupported => "unsupported",
+            HalError::Overrun => "overrun",
         };
         f.write_str(s)
     }
@@ -120,7 +126,8 @@ impl DigitalError for HalError {
 impl SpiErrorTrait for HalError {
     fn kind(&self) -> SpiErrorKind {
         match self {
-            HalError::Busy | HalError::Timeout => SpiErrorKind::Overrun,
+            HalError::Overrun => SpiErrorKind::Overrun,
+            HalError::Busy | HalError::Timeout => SpiErrorKind::Other,
             HalError::Bus | HalError::NoAck => SpiErrorKind::Other,
             HalError::Config => SpiErrorKind::ModeFault,
             HalError::Unsupported => SpiErrorKind::Other,
@@ -133,6 +140,7 @@ impl I2cErrorTrait for HalError {
         match self {
             HalError::NoAck => I2cErrorKind::NoAcknowledge(NoAcknowledgeSource::Address),
             HalError::Bus => I2cErrorKind::Bus,
+            HalError::Overrun => I2cErrorKind::Overrun,
             HalError::Busy | HalError::Timeout => I2cErrorKind::Other,
             HalError::Config | HalError::Unsupported => I2cErrorKind::Other,
         }
@@ -146,6 +154,7 @@ impl serial::Error for HalError {
             HalError::Timeout => serial::ErrorKind::Timeout,
             HalError::NoAck => serial::ErrorKind::Other,
             HalError::Bus => serial::ErrorKind::Framing,
+            HalError::Overrun => serial::ErrorKind::Overrun,
             HalError::Config | HalError::Unsupported => serial::ErrorKind::Other,
         }
     }

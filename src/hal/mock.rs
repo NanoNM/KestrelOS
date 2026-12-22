@@ -169,6 +169,12 @@ impl Default for MockSpiBus {
     }
 }
 
+impl super::reclaim::TrackedResource for MockSpiBus {
+    fn token(&self) -> Option<&super::reclaim::Tracked> {
+        None
+    }
+}
+
 impl embedded_hal::spi::ErrorType for MockSpiBus {
     type Error = HalError;
 }
@@ -235,6 +241,12 @@ impl MockI2c {
             writes: 0,
             reads: 0,
         }
+    }
+}
+
+impl super::reclaim::TrackedResource for MockI2c {
+    fn token(&self) -> Option<&super::reclaim::Tracked> {
+        None
     }
 }
 

@@ -846,6 +846,10 @@ pub fn exit_current() {
             t.mark_dormant();
             t.clear_wait();
             t.mark_retired();
+            // M2-09：任务已退役（不会再被调度、栈不再有效）→ 在**同一临界区内**（中断仍屏蔽、
+            // 槽位尚未被 `task_create` 复用）通知端口回收它经 HAL 登记的资源。钩子只做有界
+            // 寄存器写与原子操作，不得阻塞/加锁/打印。
+            port::task_exit(cur);
         }
     });
     port::request_switch();
@@ -909,6 +913,9 @@ pub fn terminate(index: usize) -> bool {
         t.clear_wait();
         t.mark_retired();
         clear_ready_bit(index);
+        // M2-09：目标已退役 → 仍在同一临界区内（中断屏蔽、槽位未复用）回收它经 HAL 登记的
+        // 资源。钩子只做有界寄存器写与原子操作，不得阻塞/加锁/打印。
+        port::task_exit(index);
         // 4. 继承链可能因为它不再等待而需要重算；若有更高优先级就绪者则请求切换。
         recompute_effective_priorities();
         preempt = should_preempt();

@@ -16,7 +16,8 @@
 //! # 边界（必须如实理解）
 //!
 //! - **只在任务上下文使用**：`kernel::sync::Mutex` 要求有当前任务（`sched::current_index`），
-//!   中断上下文不得 `acquire`（见 `docs/architecture/m1-2-ownership-design.md` §9）。
+//!   中断上下文不得 `acquire`。M2-05 起 `acquire`/`try_acquire` 在 ISR 中直接 `fail_fast`
+//!   （经 `kernel::port::in_isr`，由各 ARM 平台注册），把"ISR 不得取总线锁"从纪律变成运行时拒绝。
 //! - 单核假设；SMP 需要跨核互斥语义（M1.2 不实现）。
 //! - 持锁期间执行 `Operation::DelayNs` / 阻塞轮询会把持有者保持在运行态并继承等待者优先级，
 //!   这是"整段事务互斥"的代价；事务应保持短小。
@@ -48,9 +49,12 @@ impl BusLock {
 
     /// 尝试获取（不阻塞）：成功返回 RAII 守卫；已被占用返回 `None`。
     ///
-    /// 可在中断上下文里安全地**探测**；但成功后返回的守卫若在中断上下文里使用，仍受"ISR 不得使用
-    /// 共享总线"的规则约束（见模块文档）。
+    /// **中断上下文调用会 `fail_fast`**（M2-05 上下文边界）：ISR 不得使用共享总线，也不得
+    /// 持有内核互斥锁做可能阻塞的手续。
     pub fn try_acquire(&self) -> Option<LockGuard<'_>> {
+        if crate::kernel::port::in_isr() {
+            crate::fail_fast("bus-lock-in-isr");
+        }
         if self.inner.try_lock() {
             Some(LockGuard { lock: self })
         } else {
@@ -60,7 +64,12 @@ impl BusLock {
     }
 
     /// 获取锁，必要时阻塞等待（带优先级继承）；**只在任务上下文使用**。
+    ///
+    /// 中断上下文调用会 `fail_fast`（不会进入可能阻塞的内核互斥锁路径）。
     pub fn acquire(&self) -> LockGuard<'_> {
+        if crate::kernel::port::in_isr() {
+            crate::fail_fast("bus-lock-in-isr");
+        }
         if !self.inner.try_lock() {
             self.contention.fetch_add(1, Ordering::Relaxed);
             self.inner.lock();

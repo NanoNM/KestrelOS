@@ -93,6 +93,18 @@ impl Drop for PinClaim {
     }
 }
 
+impl PinClaim {
+    /// M2-09 回收路径专用：清掉 `(port,pin)` 的占用位（不要求持有原 `PinClaim`）。
+    ///
+    /// `pub(crate)`：只有 `hal::stm32f4` 的回收释放函数调用；普通代码通过 Drop 归还。
+    /// 调用前提：原所有者任务已终止或句柄已被 `close()` 消费，原 `PinClaim` 不会再被 Drop。
+    pub(crate) fn raw_release(port_index: u8, pin_number: u8) {
+        if let Some((port, mask)) = locate(port_index, pin_number) {
+            CLAIMED[port].fetch_and(!mask, Ordering::AcqRel);
+        }
+    }
+}
+
 /// 该引脚当前是否被占用（诊断/自测断言用）。
 pub fn is_claimed(port_index: u8, pin_number: u8) -> bool {
     match locate(port_index, pin_number) {
@@ -114,6 +126,8 @@ pub enum PeripheralKind {
     Usart,
     /// I2C（I2C1..I2C3）。
     I2c,
+    /// 硬件定时器（TIM2..TIM5；实例序号 = `timer::Instance::index()`）。
+    Timer,
 }
 
 impl PeripheralKind {
@@ -122,14 +136,15 @@ impl PeripheralKind {
             PeripheralKind::Spi => 0,
             PeripheralKind::Usart => 1,
             PeripheralKind::I2c => 2,
+            PeripheralKind::Timer => 3,
         }
     }
 }
 
-/// 每类外设的实例数量上限（STM32F4：SPI/SPI2/SPI3、USART1..3、I2C1..3 都是 3 个）。
+/// 每类外设的实例数量上限（STM32F4：SPI/SPI2/SPI3、USART1..3、I2C1..3 都是 3 个；Timer 4 个）。
 const PERIPHERALS_PER_KIND: u8 = 8;
 
-static PERIPHERAL_CLAIMED: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+static PERIPHERAL_CLAIMED: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 /// 一次**外设实例**占用；`!Copy`/`!Clone`，`Drop` 释放。
 ///
@@ -179,6 +194,15 @@ impl Drop for PeripheralClaim {
     }
 }
 
+impl PeripheralClaim {
+    /// M2-09 回收路径专用：清掉外设实例占用位。`pub(crate)`，仅由回收释放函数调用。
+    pub(crate) fn raw_release(kind: PeripheralKind, instance: u8) {
+        if instance < PERIPHERALS_PER_KIND {
+            PERIPHERAL_CLAIMED[kind.index()].fetch_and(!(1u32 << instance), Ordering::AcqRel);
+        }
+    }
+}
+
 /// 该外设实例当前是否被占用（诊断/自测断言用）。
 pub fn is_peripheral_claimed(kind: PeripheralKind, instance: u8) -> bool {
     if instance >= PERIPHERALS_PER_KIND {
@@ -194,4 +218,14 @@ pub fn claimed_count() -> u32 {
         n += bits.load(Ordering::Acquire).count_ones();
     }
     n
+}
+
+/// 强制释放引脚占用位（M2-09 回收路径；`pub(crate)`）。
+pub(crate) fn raw_release_pin(port_index: u8, pin_number: u8) {
+    PinClaim::raw_release(port_index, pin_number);
+}
+
+/// 强制释放外设实例占用位（M2-09 回收路径；`pub(crate)`）。
+pub(crate) fn raw_release_peripheral(kind: PeripheralKind, instance: u8) {
+    PeripheralClaim::raw_release(kind, instance);
 }

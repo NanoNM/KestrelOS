@@ -18,7 +18,9 @@
 use core::ptr::{read_volatile, write_volatile};
 
 use super::clock;
-use crate::platform::gpio::{self, AltDrive, Pull};
+use super::pinmux;
+use super::rcc::{self, Peripheral};
+use crate::platform::gpio::{self, AltDrive, OutputSpeed, Pull};
 use crate::platform::{Pin, PinMap};
 
 const RCC_BASE: u32 = 0x4002_3800;
@@ -33,10 +35,15 @@ const CR1_CPHA: u32 = 1 << 0;
 const CR1_CPOL: u32 = 1 << 1;
 const CR1_MSTR: u32 = 1 << 2;
 const CR1_SPE: u32 = 1 << 6;
+const CR1_LSBFIRST: u32 = 1 << 7;
 const CR1_SSI: u32 = 1 << 8;
 const CR1_SSM: u32 = 1 << 9;
+const CR1_DFF: u32 = 1 << 11;
 const CR1_BIDIOE: u32 = 1 << 14;
 const CR1_BIDIMODE: u32 = 1 << 15;
+const CR2_RXDMAEN: u32 = 1 << 0;
+const CR2_TXDMAEN: u32 = 1 << 1;
+const CR2_DS_MASK: u32 = 0xF << 8;
 
 const SR_RXNE: u32 = 1 << 0;
 const SR_TXE: u32 = 1 << 1;
@@ -62,11 +69,18 @@ impl Instance {
             Instance::Spi3 => SPI3_BASE,
         }
     }
-    fn rcc_en(self) -> (u32, u32) {
+    fn peripheral(self) -> Peripheral {
         match self {
-            Instance::Spi1 => (RCC_APB2ENR, 1 << 12),
-            Instance::Spi2 => (RCC_APB1ENR, 1 << 14),
-            Instance::Spi3 => (RCC_APB1ENR, 1 << 15),
+            Instance::Spi1 => Peripheral::Spi1,
+            Instance::Spi2 => Peripheral::Spi2,
+            Instance::Spi3 => Peripheral::Spi3,
+        }
+    }
+    fn pinmux(self) -> pinmux::Spi {
+        match self {
+            Instance::Spi1 => pinmux::Spi::Spi1,
+            Instance::Spi2 => pinmux::Spi::Spi2,
+            Instance::Spi3 => pinmux::Spi::Spi3,
         }
     }
     /// 外设总线时钟（运行期读回）：SPI1 在 APB2，SPI2/3 在 APB1。
@@ -92,6 +106,15 @@ pub enum SpiError {
     Hardware,
 }
 
+/// 位序（L1：`CR1.LSBFIRST`）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BitOrder {
+    /// 高位先出（复位默认）。
+    MsbFirst,
+    /// 低位先出。
+    LsbFirst,
+}
+
 /// 主机配置。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Config {
@@ -103,16 +126,22 @@ pub struct Config {
     pub cpha: bool,
     /// `true` = 内部自环（BIDIMODE/BIDIOE），不需要外部接线。
     pub loopback: bool,
+    /// 位序（MSB/LSB first）。
+    pub bit_order: BitOrder,
+    /// 帧位宽：**只支持 8 或 16**（DFF/DS）；4..=15 位与 >16 位未实现，`init` 返回 `Err(Config)`。
+    pub data_bits: u8,
 }
 
 impl Config {
-    /// 常用：模式 0（CPOL=0, CPHA=0）、全双工。
+    /// 常用：模式 0（CPOL=0, CPHA=0）、全双工、MSB first、8 位帧。
     pub const fn mode0(div_log2: u8) -> Self {
         Self {
             div_log2,
             cpol: false,
             cpha: false,
             loopback: false,
+            bit_order: BitOrder::MsbFirst,
+            data_bits: 8,
         }
     }
     /// 模式 0 + 内部自环。
@@ -122,7 +151,25 @@ impl Config {
             cpol: false,
             cpha: false,
             loopback: true,
+            bit_order: BitOrder::MsbFirst,
+            data_bits: 8,
         }
+    }
+    /// 设为低位先出。
+    pub const fn with_lsb_first(mut self) -> Self {
+        self.bit_order = BitOrder::LsbFirst;
+        self
+    }
+    /// 设置帧位宽（仅 8 或 16 合法；其它值由 `init` 拒绝）。
+    pub const fn with_data_bits(mut self, bits: u8) -> Self {
+        self.data_bits = bits;
+        self
+    }
+    /// 设置时钟模式（CPOL, CPHA）。
+    pub const fn with_mode(mut self, cpol: bool, cpha: bool) -> Self {
+        self.cpol = cpol;
+        self.cpha = cpha;
+        self
     }
 }
 
@@ -156,26 +203,33 @@ pub fn prescaler(div_log2: u8) -> Option<u32> {
 }
 
 /// 初始化 `inst` 为主机：`sck`/`miso`/`mosi` 配成 AF5 复用推挽，开外设时钟，写 CR1/CR2。
+///
+/// **所有校验先于任何寄存器写**：分频/位宽/引脚复用表（`pinmux`）不合法时不触碰 GPIO/RCC/SPI。
 pub fn init(inst: Instance, sck: Pin, miso: Pin, mosi: Pin, cfg: Config) -> Result<Spi, SpiError> {
-    let div = prescaler(cfg.div_log2).ok_or(SpiError::Config)?;
-    let _ = div;
+    prescaler(cfg.div_log2).ok_or(SpiError::Config)?;
+    if cfg.data_bits != 8 && cfg.data_bits != 16 {
+        // 4..=15 位（DS 字段其它编码）与 >16 位未实现：明确拒绝，而不是静默按 8 位跑。
+        return Err(SpiError::Config);
+    }
+    if !pinmux::spi_pins(inst.pinmux(), sck, miso, mosi) {
+        return Err(SpiError::Pin);
+    }
     if !gpio::init_alt(sck, 5, AltDrive::PushPull, Pull::None)
         || !gpio::init_alt(miso, 5, AltDrive::PushPull, Pull::None)
         || !gpio::init_alt(mosi, 5, AltDrive::PushPull, Pull::None)
     {
         return Err(SpiError::Pin);
     }
-    let (reg, mask) = inst.rcc_en();
-    let v = rd(reg);
-    if v & mask == 0 {
-        wr(reg, v | mask);
-        for _ in 0..64 {
-            core::hint::spin_loop();
-        }
-    }
+    // SPI 高速引脚：输出速度设为 VeryHigh（OSPEEDR=11），避免默认低速边沿拖慢 SCK/MOSI。
+    gpio::set_speed(sck, OutputSpeed::VeryHigh);
+    gpio::set_speed(miso, OutputSpeed::VeryHigh);
+    gpio::set_speed(mosi, OutputSpeed::VeryHigh);
+    inst.peripheral().enable();
     let base = inst.base();
     wr(base, 0); // CR1 先清
-    wr(base + 0x04, 0); // CR2：不用 DMA/中断
+    // CR2：DS[3:0] = 帧位宽 - 1；无 DMA/中断。
+    let ds = ((cfg.data_bits as u32) - 1) & 0xF;
+    wr(base + 0x04, ds << 8);
     let br = ((cfg.div_log2 - 1) as u32) & 0b111;
     let mut cr1 = br << 3 | CR1_MSTR | CR1_SSM | CR1_SSI;
     if cfg.cpha {
@@ -184,9 +238,19 @@ pub fn init(inst: Instance, sck: Pin, miso: Pin, mosi: Pin, cfg: Config) -> Resu
     if cfg.cpol {
         cr1 |= CR1_CPOL;
     }
+    if cfg.bit_order == BitOrder::LsbFirst {
+        cr1 |= CR1_LSBFIRST;
+    }
+    if cfg.data_bits == 16 {
+        cr1 |= CR1_DFF;
+    }
     if cfg.loopback {
         cr1 |= CR1_BIDIMODE | CR1_BIDIOE;
     }
+    // 清掉上一次使用遗留的 RXNE/OVR/MODF/FRE 等状态（读 SR 再读 DR），再使能 SPE；
+    // 否则旧 RXNE 会让第一次收发得到陈旧字节或触发 OVR。
+    let _ = rd(base + 0x08);
+    let _ = rd(base + 0x0C);
     wr(base, cr1 | CR1_SPE);
     Ok(Spi {
         inst,
@@ -219,8 +283,76 @@ impl Spi {
         let div = 1u32 << (br + 1);
         pclk / div.max(1)
     }
-    /// 全双工交换一个字节：等 TXE → 写 DR → 等 RXNE → 读 DR。返回收到的字节。
+    /// 当前帧位宽是否为 16 位（`CR1.DFF` 读回）。
+    pub fn is_16bit(&self) -> bool {
+        rd(self.base) & CR1_DFF != 0
+    }
+    /// 数据寄存器地址（DMA 外设端口地址）。
+    pub fn dr_addr(&self) -> u32 {
+        self.base + 0x0C
+    }
+
+    /// 出错后的收尾：读 SR+DR 清错误标志（DR 读/写序列清 OVR），再有界等 BSY=0。
+    fn recover_error(&self) {
+        let base = self.base;
+        let _ = rd(base + 0x08);
+        let _ = rd(base + 0x0C);
+        let mut n = 0u32;
+        while rd(base + 0x08) & SR_BSY != 0 {
+            n = n.wrapping_add(1);
+            if n >= 5_000_000 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// 16 位帧交换：等 TXE → 16 位写 DR → 等 RXNE → 16 位读 DR。
+    ///
+    /// 只允许在 `data_bits == 16` 的配置下使用；8 位配置返回 `Err(Config)`。
+    pub fn transfer_word(&self, tx: u16) -> Result<u16, SpiError> {
+        if !self.is_16bit() {
+            return Err(SpiError::Config);
+        }
+        let base = self.base;
+        let mut n = 0u32;
+        while rd(base + 0x08) & SR_TXE == 0 {
+            n = n.wrapping_add(1);
+            if n >= 5_000_000 {
+                return Err(SpiError::Timeout);
+            }
+            core::hint::spin_loop();
+        }
+        // SAFETY: 16 位帧必须用半字访问 DR（RM0090 §28.5.9：数据右对齐，16 位帧按半字访问）。
+        unsafe { core::ptr::write_volatile((base + 0x0C) as *mut u16, tx) };
+        let mut n = 0u32;
+        loop {
+            let sr = rd(base + 0x08);
+            if sr & SR_ERRORS != 0 {
+                self.recover_error();
+                return Err(SpiError::Hardware);
+            }
+            if sr & SR_RXNE != 0 {
+                // SAFETY: 同上，半字读 DR。
+                let v = unsafe { core::ptr::read_volatile((base + 0x0C) as *const u16) };
+                return Ok(v);
+            }
+            n = n.wrapping_add(1);
+            if n >= 5_000_000 {
+                return Err(SpiError::Timeout);
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// 全双工交换一个字节（8 位帧）：等 TXE → 写 DR → 等 RXNE → 读 DR。返回收到的字节。
+    ///
+    /// 16 位帧配置下返回 `Err(Config)`（请用 [`Spi::transfer_word`]）。错误标志（OVR/MODF/FRE/
+    /// CRCERR）出现时：读 SR+DR 清标志、有界等 BSY=0，再返回 `Err(Hardware)`。
     pub fn transfer_byte(&self, tx: u8) -> Result<u8, SpiError> {
+        if self.is_16bit() {
+            return Err(SpiError::Config);
+        }
         let base = self.base;
         let mut n = 0u32;
         while rd(base + 0x08) & SR_TXE == 0 {
@@ -235,8 +367,7 @@ impl Spi {
         loop {
             let sr = rd(base + 0x08);
             if sr & SR_ERRORS != 0 {
-                // 读 SR 再读 DR 以清除错误标志
-                let _ = rd(base + 0x0C);
+                self.recover_error();
                 return Err(SpiError::Hardware);
             }
             if sr & SR_RXNE != 0 {
@@ -248,6 +379,40 @@ impl Spi {
             }
             core::hint::spin_loop();
         }
+    }
+
+    /// 使能/关闭 SPI 的 DMA 请求（`CR2.RXDMAEN`/`TXDMAEN`）；
+    pub fn set_dma(&self, tx: bool, rx: bool) {
+        let base = self.base;
+        let mut cr2 = rd(base + 0x04) & !(CR2_RXDMAEN | CR2_TXDMAEN);
+        if tx {
+            cr2 |= CR2_TXDMAEN;
+        }
+        if rx {
+            cr2 |= CR2_RXDMAEN;
+        }
+        wr(base + 0x04, cr2);
+    }
+
+    /// 关闭外设：`SPE=0`、清 CR1/CR2 配置与错误标志、关外设时钟。幂等。
+    pub fn deinit(&self) {
+        let base = self.base;
+        wr(base, 0);
+        wr(base + 0x04, 0);
+        let _ = rd(base + 0x08);
+        let _ = rd(base + 0x0C);
+        self.inst.peripheral().disable();
+        let _ = rcc::ahb1enr();
+    }
+
+    /// 回收路径：按实例做寄存器级收尾（不要求持有对象；不碰 GPIO 占用，由 HAL 释放函数负责）。
+    pub fn force_deinit(inst: Instance) {
+        let base = inst.base();
+        wr(base, 0);
+        wr(base + 0x04, 0);
+        let _ = rd(base + 0x08);
+        let _ = rd(base + 0x0C);
+        inst.peripheral().disable();
     }
     /// 等传输结束（`BSY=0`）。返回是否在自旋上限内结束。
     pub fn wait_idle(&self) -> bool {
@@ -269,4 +434,55 @@ pub fn pins_available() -> bool {
         crate::platform::resolve(Pin::new(crate::platform::Port::A, 5)),
         Some(PinMap { .. })
     )
+}
+
+/// 回收/强制关闭路径的模块级入口（按实例做寄存器级收尾）。
+pub fn force_deinit(inst: Instance) {
+    Spi::force_deinit(inst);
+}
+/// 诊断：读回实例 `CR1`（不要求持有句柄；自测/回收校验用）。
+pub fn cr1_of(inst: Instance) -> u32 {
+    rd(inst.base())
+}
+
+/// 诊断：读回实例 `CR2`（不要求持有句柄）。
+pub fn cr2_of(inst: Instance) -> u32 {
+    rd(inst.base() + 0x04)
+}
+
+/// 诊断：读回实例 `SR`（不要求持有句柄）。
+pub fn sr_of(inst: Instance) -> u32 {
+    rd(inst.base() + 0x08)
+}
+
+/// 诊断：写入 `CR2.DS` 并读回 `(写入值, 读回值)`（用于确认半字/字帧配置是否真的落地）。
+pub fn probe_ds(inst: Instance, bits: u8) -> (u32, u32) {
+    let ds = ((bits as u32).saturating_sub(1)) & 0xF;
+    let v = ds << 8;
+    wr(inst.base() + 0x04, v);
+    (v, rd(inst.base() + 0x04))
+}
+
+/// 诊断：在 SPE=0 状态下写 `CR2.DS` 并读回，随后恢复 SPE（验证 CR2 是否只在 SPE=0 时可写）。
+pub fn probe_ds_spe_off(inst: Instance, bits: u8) -> (u32, u32) {
+    let base = inst.base();
+    let cr1 = rd(base);
+    wr(base, cr1 & !CR1_SPE);
+    let ds = ((bits as u32).saturating_sub(1)) & 0xF;
+    let v = ds << 8;
+    wr(base + 0x04, v);
+    let got = rd(base + 0x04);
+    wr(base, cr1);
+    (v, got)
+}
+
+/// 诊断：SPE=0 时写任意 CR2 值并读回，再恢复（返回写入值与读回值）。
+pub fn probe_cr2_spe_off(inst: Instance, value: u32) -> (u32, u32) {
+    let base = inst.base();
+    let cr1 = rd(base);
+    wr(base, cr1 & !CR1_SPE);
+    wr(base + 0x04, value);
+    let got = rd(base + 0x04);
+    wr(base, cr1);
+    (value, got)
 }

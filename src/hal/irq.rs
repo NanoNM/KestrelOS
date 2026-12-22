@@ -1,19 +1,22 @@
-//! 中断控制器门面 trait（HAL 自研；`embedded-hal` 1.0 没有 IRQ trait）与 **IRQ 线占用登记**（M1.2）。
+//! 中断控制器门面 trait（HAL 自研；`embedded-hal` 1.0 没有 IRQ trait）、**IRQ 线占用登记**
+//! 与（M2-05）handler 安装模型。
 //!
 //! # 现状（必须如实理解）
 //!
-//! - [`Controller`] 是最小寄存器操作集（使能/禁用、挂起/清除挂起、读回），只有 mock 测试桩
-//!   [`super::mock::MockIrq`] 实现它；STM32F4 上经 [`super::stm32f4::IrqLine`] 使用（见下）。
 //! - [`Claim`] 是**占用登记**：一条 IRQ 线同一时刻只能被一个 `Claim` 持有（位图 + `Drop` 释放）。
 //!   它表达"这条中断线由我负责配置与处理"，防止同一 IRQ 被两处无保护地重复登记。
-//! - **没有动态 handler 注册框架**：handler 是链接期确定的静态向量表项（`extern "C" fn`）。
-//!   `Claim` 不能安装/替换 handler；持有 `Claim` 的代码必须自己保证对应向量已绑定有效 handler，
-//!   否则使能后会进 `DefaultHandler`（未改动中断框架）。
+//! - **handler 注册表在架构层**：[`crate::arch::armv7m::irq`] 提供自建外部中断向量区与固定槽位表
+//!   （`register/unregister/registered/in_isr`）。HAL 适配器 [`super::stm32f4::IrqLine`] 把
+//!   `Claim` 与 handler 绑定：`install_handler(fn())` → `enable()`（要求已安装 handler 且优先级
+//!   在策略分区内）→ `Drop` 时自动 `disable` + 清 pending + 卸 handler + 释放占用。
+//! - [`Controller`] 是最小寄存器操作集，只有 mock 测试桩 [`super::mock::MockIrq`] 实现它；
+//!   STM32F4 上经 [`super::stm32f4::IrqLine`] 使用。
 //!
 //! # 任务 / ISR 边界
 //!
-//! - `Claim` 的登记/释放与 [`Controller`] 操作只在任务上下文（或初始化阶段）使用。
-//! - ISR 内不得获取 [`super::lock::BusLock`]、不得调用阻塞 HAL 操作（见 `m1-2-ownership-design.md` §9）。
+//! - 登记/释放、安装/卸载 handler、`enable`/`disable`/`set_priority` 只在任务上下文（或初始化阶段）。
+//! - ISR 内不得获取 [`super::lock::BusLock`]（会 `fail_fast`）、不得调用阻塞 HAL 操作、不得打印。
+//!   上下文判别见 [`crate::arch::armv7m::irq::in_isr`] / `kernel::port::in_isr`。
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -61,6 +64,16 @@ impl Claim {
     }
 }
 
+impl Claim {
+    /// M2-09 回收路径专用：清掉 IRQ 线占用位。`pub(crate)`，仅由回收释放函数调用。
+    pub(crate) fn raw_release(irq: u16) {
+        let idx = irq as usize;
+        if idx < IRQ_LINES {
+            CLAIMED[idx / 32].fetch_and(!(1u32 << (idx % 32)), Ordering::AcqRel);
+        }
+    }
+}
+
 impl Drop for Claim {
     fn drop(&mut self) {
         let idx = self.irq as usize;
@@ -104,4 +117,9 @@ pub trait Controller {
     fn clear_pending(&mut self, irq: u16) -> Result<(), Self::Error>;
     /// 查询 `irq` 是否挂起。
     fn is_pending(&self, irq: u16) -> Result<bool, Self::Error>;
+}
+
+/// 强制释放一条 IRQ 线的占用登记（M2-09 回收路径；`pub(crate)`，仅由 `hal::stm32f4` 的释放函数调用）。
+pub(crate) fn raw_release_claim(irq: u16) {
+    Claim::raw_release(irq);
 }

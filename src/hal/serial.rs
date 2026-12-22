@@ -78,3 +78,126 @@ pub trait Write: ErrorType {
     /// 等最后一个字节移位完成（USART TC）。
     fn flush(&mut self) -> Result<(), Self::Error>;
 }
+
+// ---------------------------------------------------------------------------
+// M2-03：有界 SPSC 环形缓冲（中断生产者 → 任务消费者）
+// ---------------------------------------------------------------------------
+
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+/// 固定容量的单生产者/单消费者字节环。
+///
+/// # 用途
+///
+/// 中断驱动的串口接收：**只有**外设 ISR 调 [`RingBuffer::push`]（生产者），**只有**持有
+/// 对应 `Serial` 句柄的任务调 [`RingBuffer::pop`]/[`RingBuffer::clear`]（消费者）。容量
+/// `N` 个字节，不需要一个空位（用 `len` 独立计数）——因此 `N` 可以完全是 2 的幂。
+///
+/// # 并发不变量（`unsafe impl Sync` 的依据）
+///
+/// - `head` 只由生产者写（`push`），`tail` 只由消费者写（`pop`/`clear`）；两者都是单调递增
+///   的 `u32` 计数（自然回绕用 `wrapping_sub`），不是取模下标。
+/// - `buf[i % N]` 的写入发生在生产者发布新 `head` 之前（`Release`），消费者在读到新 `head`
+///   之后（`Acquire`）才读该槽；消费者读完并推进 `tail`（`Release`）之后生产者也才复用它
+///   （`Acquire`）。因此任一槽位不会同时被读写。
+/// - 满时 `push` 丢弃**新**字节并递增 `overflow`（不覆盖已有数据）；ISR 内永不阻塞。
+/// - `clear()` 只能在确认没有并发 `push` 时调用（持有 `Serial` 且其接收中断已关闭）。
+/// - 单核假设；SMP 下需跨核内存序审查（本阶段不实现 SMP）。
+pub struct RingBuffer<const N: usize> {
+    buf: UnsafeCell<[u8; N]>,
+    head: AtomicU32,
+    tail: AtomicU32,
+    overflow: AtomicU32,
+}
+
+// SAFETY: 见类型文档的 SPSC 不变量：head 由生产者独占写、tail 由消费者独占写，
+// 槽位访问由 Release/Acquire 配对保护；`buf` 的不同槽位不会被并发地一写一读。
+unsafe impl<const N: usize> Sync for RingBuffer<N> {}
+
+impl<const N: usize> RingBuffer<N> {
+    /// 新建空环（`const`，可直接用于 `static`）。
+    pub const fn new() -> Self {
+        Self {
+            buf: UnsafeCell::new([0u8; N]),
+            head: AtomicU32::new(0),
+            tail: AtomicU32::new(0),
+            overflow: AtomicU32::new(0),
+        }
+    }
+
+    /// 容量（字节）。
+    pub const fn capacity(&self) -> usize {
+        N
+    }
+
+    /// 当前可读字节数。
+    pub fn len(&self) -> usize {
+        let head = self.head.load(Ordering::Acquire);
+        let tail = self.tail.load(Ordering::Acquire);
+        head.wrapping_sub(tail) as usize
+    }
+
+    /// 是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 是否已满。
+    pub fn is_full(&self) -> bool {
+        self.len() >= N
+    }
+
+    /// 生产一个字节（ISR 侧）。成功 `true`；已满则返回 `false` 并累加溢出计数（不覆盖旧数据）。
+    pub fn push(&self, byte: u8) -> bool {
+        if N == 0 {
+            self.overflow.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        let head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire);
+        if (head.wrapping_sub(tail) as usize) >= N {
+            self.overflow.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        // SAFETY: 该槽位当前为空（head-tail < N）；只有生产者写它。
+        unsafe {
+            (*self.buf.get())[head as usize % N] = byte;
+        }
+        self.head.store(head.wrapping_add(1), Ordering::Release);
+        true
+    }
+
+    /// 消费一个字节（任务侧）。空则 `None`。
+    pub fn pop(&self) -> Option<u8> {
+        if N == 0 {
+            return None;
+        }
+        let tail = self.tail.load(Ordering::Relaxed);
+        let head = self.head.load(Ordering::Acquire);
+        if head == tail {
+            return None;
+        }
+        // SAFETY: 该槽位已由生产者写入并发布（head > tail）；只有消费者读它。
+        let byte = unsafe { (*self.buf.get())[tail as usize % N] };
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        Some(byte)
+    }
+
+    /// 清空（仅消费者、且确认生产者不会并发 `push` 时调用）。
+    pub fn clear(&self) {
+        let head = self.head.load(Ordering::Acquire);
+        self.tail.store(head, Ordering::Release);
+    }
+
+    /// 因已满而丢弃的字节数（累计，诊断/自测）。
+    pub fn overflow_count(&self) -> u32 {
+        self.overflow.load(Ordering::Relaxed)
+    }
+}
+
+impl<const N: usize> Default for RingBuffer<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}

@@ -216,3 +216,65 @@ pub fn critical<T>(f: impl FnOnce() -> T) -> T {
     }
     result
 }
+
+// ---------------------------------------------------------------------------
+// M2-05/M2-09：上下文判别与任务退出钩子（仍是"函数指针契约"，内核不认识实现者）
+// ---------------------------------------------------------------------------
+
+/// 上下文判别钩子：`true` = 当前在中断/异常上下文。
+type InIsrHook = fn() -> bool;
+/// 任务退出钩子：任务 `index` 已退役（不会再被调度、栈不再有效）之后调用。
+type TaskExitHook = fn(usize);
+
+static IN_ISR_HOOK: AtomicUsize = AtomicUsize::new(0);
+static TASK_EXIT_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// 由架构端口在初始化阶段注册"当前是否在 ISR"的判别函数；后装覆盖先装。
+/// 未注册时 [`in_isr`] 返回 `false`（RISC-V 端口当前不注册，行为不变）。
+pub fn install_in_isr(hook: InIsrHook) {
+    IN_ISR_HOOK.store(hook as usize, Ordering::Release);
+}
+
+/// 当前是否在中断上下文。任务上下文与未注册时返回 `false`。
+#[inline]
+pub fn in_isr() -> bool {
+    let h = IN_ISR_HOOK.load(Ordering::Acquire);
+    if h == 0 {
+        return false;
+    }
+    // SAFETY: 地址只来自 `install_in_isr` 存入的同签名函数指针。
+    let f: InIsrHook = unsafe { core::mem::transmute::<usize, InIsrHook>(h) };
+    f()
+}
+
+/// 注册"任务退出钩子"（M2-09 资源回收用）。内核在任务**退役之后、槽位可能被复用之前**
+/// 调用它；后装覆盖先装。
+///
+/// 契约（钩子实现者必须遵守）：
+/// - 在 `port::critical` 临界区内、**中断屏蔽**状态下调用：可运行在线程模式（任务自退出）
+///   或 Handler 模式（`SVC`/`MemManage` 里的退出路径）；
+/// - **不得阻塞、不得加锁、不得调用内核阻塞 API、不得打印**；只做有界寄存器写与原子操作
+///   （外设寄存器写、清占用位），总耗时有界；
+/// - 必须可重入/幂等（同一任务可能因故障路径被重复请求退出）；
+/// - 钩子无返回值：失败无处上报，应尽力而不 panic。
+pub fn install_task_exit(hook: TaskExitHook) {
+    TASK_EXIT_HOOK.store(hook as usize, Ordering::Release);
+}
+
+/// 内核内部：通知端口某任务已退役。未安装钩子时无操作。
+#[inline]
+pub fn task_exit(index: usize) {
+    let h = TASK_EXIT_HOOK.load(Ordering::Acquire);
+    if h == 0 {
+        return;
+    }
+    // SAFETY: 地址只来自 `install_task_exit` 存入的同签名函数指针。
+    let f: TaskExitHook = unsafe { core::mem::transmute::<usize, TaskExitHook>(h) };
+    f(index);
+}
+
+/// 是否已安装任务退出钩子（诊断）。
+#[inline]
+pub fn task_exit_installed() -> bool {
+    TASK_EXIT_HOOK.load(Ordering::Acquire) != 0
+}

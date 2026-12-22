@@ -78,6 +78,7 @@ use cortex_m_rt::exception;
 use crate::kernel::time;
 
 pub mod fault;
+pub mod irq;
 pub mod mpu;
 pub mod nvic;
 pub mod switch;
@@ -207,6 +208,17 @@ pub fn init_tick_timer(syst: &mut SYST, reload: u32) {
 /// `set_priority` 在 `cortex-m` crate 中是 `unsafe` 的，因为改变系统异常优先级
 /// 可能破坏 SUSPENDED 语义等约束。本调用在初始化阶段、单线程、尚无中断使能的
 /// 情况下执行，满足其安全前提。
+/// 外设中断允许使用的最低优先级数值下界（M2-05 优先级策略）。
+///
+/// Cortex-M 的优先级数值越小越紧急；本内核把 `0x00..0x7F` 保留给内核/故障处理路径，
+/// 外设中断只能使用 `0x80..=0xFF`。SysTick 与 PendSV 仍按既有策略设为最低 (`0xFF`)。
+/// HAL `IrqLine::set_priority` 拒绝低于该下界的值；`install_handler` 在当前优先级更紧急时
+/// 把它调到该下界，避免"复位默认优先级 0"的外设抢占保留优先级区间。
+pub const PERIPHERAL_PRIO_MIN: u8 = 0x80;
+
+/// 外设中断的默认优先级（安装 handler 时若当前值更紧急则写它）。
+pub const PERIPHERAL_PRIO_DEFAULT: u8 = 0x80;
+
 pub fn init_interrupt_priorities(scb: &mut SCB) {
     use cortex_m::peripheral::scb::SystemHandler;
 

@@ -92,6 +92,22 @@ pub fn init_output(pin: Pin) -> bool {
     true
 }
 
+/// 把引脚配置为**开漏输出**（MODER=01、OTYPER=1、PUPDR=00），电平保持原值。
+///
+/// 开漏输出高电平时不主动驱动（需要外部上拉），用于电平位移/线与总线。返回 `true` 表示硬件存在。
+pub fn init_output_open_drain(pin: Pin) -> bool {
+    let Some(m) = resolve(pin) else {
+        return false;
+    };
+    let p = m.pin as u32;
+    enable_clock(&m);
+    let moder = rd(m.moder);
+    wr(m.moder, (moder & !(0b11 << (p * 2))) | (0b01 << (p * 2)));
+    wr(m.otyper, rd(m.otyper) | (1 << p));
+    wr(m.pupdr, rd(m.pupdr) & !(0b11 << (p * 2)));
+    true
+}
+
 /// 把引脚配置为**数字输入**（MODER=00）并设置上下拉。返回 `true` 表示硬件存在。
 pub fn init_input(pin: Pin, pull: Pull) -> bool {
     let Some(m) = resolve(pin) else {
@@ -205,6 +221,74 @@ pub fn alt_config(pin: Pin) -> Option<(u32, u8, bool)> {
     let af = ((afr >> ((p % 8) * 4)) & 0xF) as u8;
     let open_drain = (rd(m.otyper) >> p) & 1 == 1;
     Some((mode, af, open_drain))
+}
+
+/// 输出速度（OSPEEDR：00 低、01 中、10 高速、11 极高速）。复位默认 00。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OutputSpeed {
+    /// 低速（~2 MHz）。
+    Low,
+    /// 中速（~25 MHz）。
+    Medium,
+    /// 高速（~50 MHz）。
+    High,
+    /// 极高速（~100 MHz，供 84 MHz SPI 等）。
+    VeryHigh,
+}
+
+impl OutputSpeed {
+    fn bits(self) -> u32 {
+        match self {
+            OutputSpeed::Low => 0b00,
+            OutputSpeed::Medium => 0b01,
+            OutputSpeed::High => 0b10,
+            OutputSpeed::VeryHigh => 0b11,
+        }
+    }
+}
+
+/// 设置引脚输出速度（OSPEEDR 两位）。硬件不存在时无操作。
+///
+/// 输出/复用模式下才有效；输入模式下该字段被忽略（读写无害）。
+pub fn set_speed(pin: Pin, speed: OutputSpeed) {
+    let Some(m) = resolve(pin) else {
+        return;
+    };
+    let p = m.pin as u32;
+    // OSPEEDR 在 GPIO 基址 +0x08（MODER +0x00、OTYPER +0x04、OSPEEDR +0x08、PUPDR +0x0C）。
+    let ospeedr = m.moder + 0x08;
+    let v = rd(ospeedr);
+    wr(ospeedr, (v & !(0b11 << (p * 2))) | (speed.bits() << (p * 2)));
+}
+
+/// 读回引脚的 OSPEEDR 两位（0..3；诊断/自测）。
+pub fn speed_config(pin: Pin) -> Option<u32> {
+    let m = resolve(pin)?;
+    let p = m.pin as u32;
+    Some((rd(m.moder + 0x08) >> (p * 2)) & 0b11)
+}
+
+/// 把引脚恢复为**高阻模拟输入**（MODER=11、PUPDR=00、AF 字段清零）——`deinit` 的底层动作。
+///
+/// 选模拟模式而不是普通输入：外设不再驱动该引脚（避免残留输出），也不引入上下拉。
+/// 返回 `true` 表示平台有该引脚。注意：调用方必须先确认没有其它外设仍在使用该引脚。
+pub fn deinit(pin: Pin) -> bool {
+    let Some(m) = resolve(pin) else {
+        return false;
+    };
+    let p = m.pin as u32;
+    // MODER = 11（模拟）。
+    let moder = rd(m.moder);
+    wr(m.moder, (moder & !(0b11 << (p * 2))) | (0b11 << (p * 2)));
+    // OTYPER 推挽、PUPDR 无上下拉。
+    wr(m.otyper, rd(m.otyper) & !(1 << p));
+    wr(m.pupdr, rd(m.pupdr) & !(0b11 << (p * 2)));
+    wr(m.moder + 0x08, rd(m.moder + 0x08) & !(0b11 << (p * 2)));
+    // AFR 字段清零（AF0），避免残留复用号继续把外设信号接到引脚。
+    let afr_addr = m.moder + 0x20 + (p / 8) * 4;
+    let shift = (p % 8) * 4;
+    wr(afr_addr, rd(afr_addr) & !(0xF << shift));
+    true
 }
 
 /// H4 诊断：读回引脚的 PUPDR 两位（0 无、1 上拉、2 下拉）。

@@ -157,7 +157,17 @@ if [[ "$DO_CHECK" -eq 1 ]]; then
             exit 1
         fi
     done
-    echo "OK: arch/kernel 不依赖 HAL；HAL 门面与 mock 无寄存器/架构依赖"
+    # M2-05：platform 层不得依赖 HAL/Board（HAL 适配器可以依赖 platform，反之不行）。
+    if grep -rnE "hal::|embedded_hal|crate::board|board::" src/platform/ | grep -v '://!'; then
+        echo "!! platform 中出现 HAL/Board 依赖" >&2
+        exit 1
+    fi
+    # M2：HAL 的 STM32F4 适配器不得依赖 Board（HAL 只认 Platform/Arch，Board 依赖 HAL）。
+    if grep -nE "board::|crate::board" src/hal/stm32f4.rs | grep -v '://!'; then
+        echo "!! HAL 适配器中出现 Board 依赖" >&2
+        exit 1
+    fi
+    echo "OK: arch/kernel 不依赖 HAL；HAL 门面与 mock 无寄存器/架构依赖；platform 不依赖 HAL/Board"
     echo "== Board/Driver 分层纯度检查（应无输出）=="
     # Driver 层不得出现平台/寄存器/芯片符号（只能依赖 hal trait）。
     if grep -rnE "platform::|stm32|qemu|0x400|0xE000|volatile|cortex_m" drivers/ | grep -v '://!'; then

@@ -58,6 +58,17 @@ impl StreamClaim {
     }
 }
 
+impl StreamClaim {
+    /// M2-09 回收路径专用：清掉 `(controller, stream)` 的占用位。`pub(crate)`，仅由回收释放函数调用。
+    pub(crate) fn raw_release(controller: u8, stream: u8) {
+        if stream < STREAMS_PER_CONTROLLER
+            && let Some(slot) = CLAIMED.get(controller as usize)
+        {
+            slot.fetch_and(!(1u8 << stream), Ordering::AcqRel);
+        }
+    }
+}
+
 impl Drop for StreamClaim {
     fn drop(&mut self) {
         if let Some(slot) = CLAIMED.get(self.controller as usize) {
@@ -82,4 +93,9 @@ pub trait MemCopy {
     type Error;
     /// 把 `src` 的每个 `u32` 经 DMA 搬到 `dst` 对应位置；长度不一致返回错误。
     fn copy_words(&mut self, src: &[u32], dst: &mut [u32]) -> Result<(), Self::Error>;
+}
+
+/// 强制释放一个 DMA stream 的占用登记（M2-09 回收路径；`pub(crate)`，仅由 `hal::stm32f4` 释放函数调用）。
+pub(crate) fn raw_release_stream(controller: u8, stream: u8) {
+    StreamClaim::raw_release(controller, stream);
 }

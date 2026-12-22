@@ -38,15 +38,22 @@ pub struct SharedI2c<B> {
 // SAFETY: `bus` 只在持有 `lock` 时被可变访问；`with_bus` 与 `I2cDevice::transaction` 都先取锁。
 unsafe impl<B: Send> Sync for SharedI2c<B> {}
 
-impl<B> SharedI2c<B> {
+impl<B: super::reclaim::TrackedResource> SharedI2c<B> {
     /// 用一条独占总线创建共享总线对象（此后总线只能经它访问）。
+    ///
+    /// M2-09：底层总线句柄从此归共享对象所有，撤销其任务终止回收记录（与 `SharedSpiBus::new` 相同）。
     pub fn new(bus: B) -> Self {
+        if let Some(t) = super::reclaim::TrackedResource::token(&bus) {
+            t.disarm();
+        }
         Self {
             lock: BusLock::new(),
             bus: UnsafeCell::new(bus),
         }
     }
+}
 
+impl<B> SharedI2c<B> {
     /// 在持锁状态下独占访问底层总线（诊断或特殊序列；绕过从设备地址抽象）。
     pub fn with_bus<R>(&self, f: impl FnOnce(&mut B) -> R) -> R {
         let _guard = self.lock.acquire();
@@ -117,4 +124,15 @@ where
         let bus = unsafe { &mut *self.bus.bus.get() };
         bus.transaction(address, operations)
     }
+}
+
+/// M2-03：判断 `operations[i]` 与 `operations[i+1]` 是否应合并为一次 repeated START 事务
+/// （`Write → Read`）。纯函数、平台无关，可在 mock/主机上单测；STM32F4 适配器与任何总线
+/// 实现共用同一判定。
+pub fn should_merge_write_read(
+    operations: &[embedded_hal::i2c::Operation<'_>],
+    i: usize,
+) -> bool {
+    matches!(operations.get(i), Some(embedded_hal::i2c::Operation::Write(_)))
+        && matches!(operations.get(i + 1), Some(embedded_hal::i2c::Operation::Read(_)))
 }

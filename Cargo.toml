@@ -102,7 +102,9 @@ neg-usage-fault = ["negative"]
 # 这样"第二个 ISA 能跑通"证明的是内核抽象本身，而不是某个现成框架。
 [dependencies]
 cortex-m = { version = "0.7.7", optional = true }
-cortex-m-rt = { version = "0.7.5", optional = true }
+# M2-05：`device` feature 让 cortex-m-rt 不再内建 240 项默认 `__INTERRUPTS`，改由
+# `src/arch/armv7m/irq.rs` 提供自己的向量区（全部指向统一分发器 + handler 注册表）。
+cortex-m-rt = { version = "0.7.5", optional = true, features = ["device"] }
 embedded-hal = { version = "1.0.0", optional = true }
 
 # 裸机固件没有 unwind 运行时；panic 一律直接停机（由 src/lib.rs 的 panic handler 打印后停机）。
