@@ -32,6 +32,10 @@
 # - 实机没有退出码：selftest 的通过/失败由日志里的「自测结论」行判定，脚本据此返回成功/失败码。
 # - 每次判定后自动调用 scripts/status.sh --record 追加一条机器记录到 docs/evidence/results.jsonl（设 KESTREL_NO_RECORD=1 可关闭）。
 # - 抓日志时 probe-rs attach 会占住探针；脚本结束会结束 attach 进程。
+# - KI-037（取证侧规避）：selftest 模式下若 attach 在芯片自复位（IWDG 复位）瞬间丢会话
+#   （日志出现 `Firmware exited unexpectedly: Exception` 且无结论行），脚本立即重连，
+#   最多 3 次尝试；真实断言失败/超时不重连。每次尝试的输出按
+#   `===== probe-rs attach 尝试 N/M（selftest）=====` 分段保存在同一日志里；判定口径不变。
 
 set -u
 cd "$(dirname "$0")/.."
@@ -203,42 +207,90 @@ cleanup() {
 }
 trap cleanup EXIT
 
-probe-rs attach "${PROBE_ARGS[@]}" "$ELF" >"$LOG" 2>&1 &
-ATTACH_PID=$!
+# KI-037（取证侧规避，2026-12-23 用户授权）：F405/F407 的 selftest 会主动停喂狗让 IWDG
+# 复位芯片（第一次启动），若 probe-rs attach 赶在这次复位之前连上，复位瞬间会丢会话
+# （`Firmware exited unexpectedly: Exception`，无结论行）。此时固件已重新启动并在跑同一套件，
+# 立刻重连即可拿到结论行。因此 selftest 模式在**只出现该会话丢失签名**时重连（最多 3 次尝试），
+# 真实断言失败/超时不会触发重连；判定口径不变（仍只认「自测结论：全部通过」且无失败行）。
+# 每次尝试的原始输出按「===== probe-rs attach 尝试 N/M =====」分段并入同一日志，不丢信息。
+ATTACH_ATTEMPTS_MAX=3
+
+# attach_once <日志文件> <等待关键字正则> <超时秒>：跑一次 attach 并等关键字（或超时/进程退出）。
+# 返回 0=关键字已出现，1=未出现。
+attach_once() {
+    local f="$1" pat="$2" limit="$3"
+    local deadline=$(( $(date +%s) + limit ))
+    probe-rs attach "${PROBE_ARGS[@]}" "$ELF" >"$f" 2>&1 &
+    ATTACH_PID=$!
+    while kill -0 "$ATTACH_PID" 2>/dev/null; do
+        if grep -aqE "$pat" "$f" 2>/dev/null; then break; fi
+        if [[ "$(date +%s)" -ge "$deadline" ]]; then break; fi
+        sleep 0.2
+    done
+    kill -TERM "$ATTACH_PID" 2>/dev/null || true
+    wait "$ATTACH_PID" 2>/dev/null || true
+    ATTACH_PID=""
+    grep -aqE "$pat" "$f" 2>/dev/null
+}
+
+# attach_session_lost <日志文件>：本次 attach 是否以「目标自复位导致会话丢失」结束（KI-037 签名）
+attach_session_lost() {
+    grep -aq 'Firmware exited unexpectedly\|Error: Exception' "$1" 2>/dev/null
+}
 
 if [[ "$MODE" == "selftest" ]]; then
-    LIMIT="${TIMEOUT:-15}"
-    DEADLINE=$(( $(date +%s) + LIMIT ))
-    while kill -0 "$ATTACH_PID" 2>/dev/null; do
-        if grep -aq "自测结论\|Verdict:" "$LOG" 2>/dev/null; then break; fi
-        if [[ "$(date +%s)" -ge "$DEADLINE" ]]; then break; fi
-        sleep 0.2
-    done
-elif [[ "$MODE" == "neg" ]]; then
-    LIMIT="${TIMEOUT:-6}"
-    DEADLINE=$(( $(date +%s) + LIMIT ))
-    while kill -0 "$ATTACH_PID" 2>/dev/null; do
-        if grep -aqE '(^|[0-9:.]+: )FAIL-FAST:' "$LOG" 2>/dev/null; then break; fi
-        if [[ "$(date +%s)" -ge "$DEADLINE" ]]; then break; fi
-        sleep 0.2
-    done
-elif [[ "$MODE" == "realtime" ]]; then
-    LIMIT="${TIMEOUT:-15}"
-    DEADLINE=$(( $(date +%s) + LIMIT ))
-    while kill -0 "$ATTACH_PID" 2>/dev/null; do
-        if grep -aq "实时性实测探针结束\|本平台没有 CPU 周期计数器" "$LOG" 2>/dev/null; then break; fi
-        if [[ "$(date +%s)" -ge "$DEADLINE" ]]; then break; fi
-        sleep 0.2
+    ATTEMPT=1
+    while :; do
+        ATTEMPT_LOG="$(mktemp -t kestrel-hw-attach.XXXXXX)"
+        GOT_CONCLUSION=0
+        attach_once "$ATTEMPT_LOG" "自测结论|Verdict:" "${TIMEOUT:-15}" && GOT_CONCLUSION=1
+        {
+            printf '===== probe-rs attach 尝试 %d/%d（selftest）=====\n' "$ATTEMPT" "$ATTACH_ATTEMPTS_MAX"
+            cat "$ATTEMPT_LOG"
+            printf '\n'
+        } >> "$LOG"
+        if [[ "$GOT_CONCLUSION" -eq 1 ]]; then rm -f "$ATTEMPT_LOG"; break; fi
+        if [[ "$ATTEMPT" -lt "$ATTACH_ATTEMPTS_MAX" ]] && attach_session_lost "$ATTEMPT_LOG"; then
+            echo "  提示：第 ${ATTEMPT} 次 attach 在芯片自复位瞬间丢失会话（KI-037 签名）→ 立即重连（固件已重启并在跑同一套件）" >&2
+            rm -f "$ATTEMPT_LOG"
+            ATTEMPT=$(( ATTEMPT + 1 ))
+            sleep 0.1
+            continue
+        fi
+        echo "  提示：第 ${ATTEMPT} 次 attach 未拿到结论行，且不是 KI-037 的会话丢失签名 → 不重连（避免掩盖真实失败）" >&2
+        rm -f "$ATTEMPT_LOG"
+        break
     done
 else
-    SLEEP="${TIMEOUT:-3}"
-    sleep "$SLEEP"
-fi
+    probe-rs attach "${PROBE_ARGS[@]}" "$ELF" >"$LOG" 2>&1 &
+    ATTACH_PID=$!
 
-# 结束 attach 并打印日志（去掉 probe-rs 的进程结束提示）
-kill -TERM "$ATTACH_PID" 2>/dev/null || true
-wait "$ATTACH_PID" 2>/dev/null || true
-ATTACH_PID=""
+    if [[ "$MODE" == "neg" ]]; then
+        LIMIT="${TIMEOUT:-6}"
+        DEADLINE=$(( $(date +%s) + LIMIT ))
+        while kill -0 "$ATTACH_PID" 2>/dev/null; do
+            if grep -aqE '(^|[0-9:.]+: )FAIL-FAST:' "$LOG" 2>/dev/null; then break; fi
+            if [[ "$(date +%s)" -ge "$DEADLINE" ]]; then break; fi
+            sleep 0.2
+        done
+    elif [[ "$MODE" == "realtime" ]]; then
+        LIMIT="${TIMEOUT:-15}"
+        DEADLINE=$(( $(date +%s) + LIMIT ))
+        while kill -0 "$ATTACH_PID" 2>/dev/null; do
+            if grep -aq "实时性实测探针结束\|本平台没有 CPU 周期计数器" "$LOG" 2>/dev/null; then break; fi
+            if [[ "$(date +%s)" -ge "$DEADLINE" ]]; then break; fi
+            sleep 0.2
+        done
+    else
+        SLEEP="${TIMEOUT:-3}"
+        sleep "$SLEEP"
+    fi
+
+    # 结束 attach（去掉 probe-rs 的进程结束提示由下面统一打印处理）
+    kill -TERM "$ATTACH_PID" 2>/dev/null || true
+    wait "$ATTACH_PID" 2>/dev/null || true
+    ATTACH_PID=""
+fi
 
 echo "== RTT 日志（${LOG}）=="
 tr -d '\r' < "$LOG" | grep -av "Received SIGTERM, exiting\|Exited by user request\|Received SIGINT, exiting" || true
