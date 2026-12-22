@@ -214,9 +214,10 @@ pub fn init(inst: Instance, sck: Pin, miso: Pin, mosi: Pin, cfg: Config) -> Resu
     if !pinmux::spi_pins(inst.pinmux(), sck, miso, mosi) {
         return Err(SpiError::Pin);
     }
-    if !gpio::init_alt(sck, 5, AltDrive::PushPull, Pull::None)
-        || !gpio::init_alt(miso, 5, AltDrive::PushPull, Pull::None)
-        || !gpio::init_alt(mosi, 5, AltDrive::PushPull, Pull::None)
+    let af = pinmux::af_for_spi(inst.pinmux());
+    if !gpio::init_alt(sck, af, AltDrive::PushPull, Pull::None)
+        || !gpio::init_alt(miso, af, AltDrive::PushPull, Pull::None)
+        || !gpio::init_alt(mosi, af, AltDrive::PushPull, Pull::None)
     {
         return Err(SpiError::Pin);
     }

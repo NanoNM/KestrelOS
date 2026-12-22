@@ -68,6 +68,12 @@ pub mod spi;
 pub mod timer;
 pub use i2c::SharedI2c;
 pub use spi::{CsSpiDevice, CsStats, SharedSpiBus, SharedSpiDevice};
+
+/// M3-1：统一的外设配置入口。
+///
+/// 配置结构的唯一实现在 `platform::config`（分层方向是 `hal → platform`），
+/// 这里再导出，调用方只需 `hal::config::{UartConfig, SpiConfig, I2cConfig, TimerConfig, DmaConfig}`。
+pub use crate::platform::config;
 #[cfg(all(
     feature = "arch-armv7m",
     any(feature = "platform-stm32f405", feature = "platform-stm32f407")

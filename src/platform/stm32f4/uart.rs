@@ -158,8 +158,9 @@ pub fn init(inst: Instance, tx: Pin, rx: Pin, baud: u32) -> Result<Uart, UartErr
     }
     let pclk = inst.pclk_hz();
     let brr = compute_brr(pclk, baud).ok_or(UartError::Baud)?;
-    if !gpio::init_alt(tx, 7, AltDrive::PushPull, Pull::None)
-        || !gpio::init_alt(rx, 7, AltDrive::PushPull, Pull::Up)
+    let af = pinmux::af_for_usart(inst.pinmux());
+    if !gpio::init_alt(tx, af, AltDrive::PushPull, Pull::None)
+        || !gpio::init_alt(rx, af, AltDrive::PushPull, Pull::Up)
     {
         return Err(UartError::Pin);
     }

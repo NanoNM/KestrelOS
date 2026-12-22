@@ -876,6 +876,18 @@ impl I2c {
         })
     }
 
+    /// M3-1：统一配置入口（`I2cConfig`）。
+    ///
+    /// 等价于 `init(inst, scl, sda, cfg.clock_hz)`；保留 `init` 是为兼容既有调用方。
+    pub fn init_with(
+        inst: i2c::Instance,
+        scl: Pin,
+        sda: Pin,
+        cfg: crate::platform::config::I2cConfig,
+    ) -> Result<Self, HalError> {
+        Self::init(inst, scl, sda, cfg.clock_hz)
+    }
+
     /// 底层平台 I2C（只读诊断）。
     pub fn raw(&self) -> &i2c::I2c {
         &self.bus
@@ -1090,6 +1102,19 @@ impl Serial {
             last_dma: [0; 6],
         })
     }
+
+    /// M3-1：统一配置入口（`UartConfig`，当前仅 8N1）。
+    ///
+    /// 等价于 `init(inst, tx, rx, cfg.baud)`；保留 `init` 是为兼容既有调用方。
+    pub fn init_with(
+        inst: uart::Instance,
+        tx: Pin,
+        rx: Pin,
+        cfg: crate::platform::config::UartConfig,
+    ) -> Result<Self, HalError> {
+        Self::init(inst, tx, rx, cfg.baud)
+    }
+
     /// 诊断：最近一次 DMA 操作的 `[tx_flags, rx_flags, tx_ndtr, rx_ndtr, src_addr, dst_addr]`。
     pub fn last_dma(&self) -> [u32; 6] {
         self.last_dma
@@ -2096,6 +2121,19 @@ impl HardwareTimer {
     /// 读回 `ARR` 对应的周期 tick。
     pub fn period_ticks(&self) -> u32 {
         self.timer.period_ticks()
+    }
+
+    /// M3-1：用 `TimerConfig`（单次/周期 + tick 数）启动定时。
+    pub fn start_with(
+        &mut self,
+        cfg: crate::platform::config::TimerConfig,
+    ) -> Result<(), HalError> {
+        use super::timer::Timer as _;
+        if cfg.periodic {
+            self.start_periodic(cfg.period_ticks)
+        } else {
+            self.start_oneshot(cfg.period_ticks)
+        }
     }
     /// 设置 ISR 内调用的用户回调（可选；ISR 内不得阻塞）。`None` 清除。
     pub fn set_callback(&mut self, callback: Option<fn()>) {

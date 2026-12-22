@@ -1,4 +1,8 @@
-//! kestrel-f405 板级配置与能力声明（纯常量）。
+﻿//! kestrel-f405 板级配置（纯常量）。
+//!
+//! **M3-1：能力不再在这里用 `has_*` 布尔重复声明。** 本板有哪些外设、用什么实例/引脚/默认配置，
+//! 唯一定义在 [`super::peripherals::BOARD_PERIPHERALS`]。这里只保留与"外设有无"无关的板级事实
+//! （节拍、晶振、控制台后端、板载人机部件数量）。
 
 /// 板名。
 pub const BOARD_NAME: &str = "kestrel-f405 (STM32F405RG, 8 MHz HSE -> PLL 168 MHz, RTT console)";
@@ -16,13 +20,7 @@ pub struct BoardConfig {
     pub led_count: u8,
     /// 是否有用户按键。
     pub has_button: bool,
-    /// 是否有可用的 USART1（仅引脚已接出；环回需外部短接 PA9–PA10）。
-    pub has_usart1: bool,
-    /// 是否有可用的 SPI1（自收需外部短接 PA7–PA6）。
-    pub has_spi1: bool,
-    /// 是否有可用的 I2C1（总线上**无器件**，只验证过 NoAck 路径）。
-    pub has_i2c1: bool,
-    /// 板上是否已确认连接任何 I2C 从器件（当前实机扫描结果为无）。
+    /// 板上是否已确认连接任何 I2C 从器件（当前实机扫描结果为无；外设本身见 `BOARD_PERIPHERALS`）。
     pub has_i2c_devices: bool,
 }
 
@@ -33,8 +31,5 @@ pub const BOARD_CONFIG: BoardConfig = BoardConfig {
     console_rtt: true,
     led_count: 2,
     has_button: true,
-    has_usart1: true,
-    has_spi1: true,
-    has_i2c1: true,
     has_i2c_devices: false,
 };

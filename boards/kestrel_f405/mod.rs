@@ -53,6 +53,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::hal::HalError;
 use crate::hal::stm32f4::{GpioInput, GpioOutput, I2c, Serial, Spi, SpiDeviceCs, spi_device};
 use crate::platform::Pin;
+use crate::platform::config::{I2cConfig, SpiConfig, UartConfig};
 use crate::platform::gpio::Pull;
 
 use peripherals::{BoardPeripherals, I2cPins, SpiPins, UartPins};
@@ -263,7 +264,7 @@ pub struct Spi1Resource {
 
 impl Spi1Resource {
     /// 只初始化并占用 SPI1 总线（PA5/6/7）；PA4 留给调用方自行处理。
-    pub fn into_bus(self, cfg: crate::platform::stm32f4::spi::Config) -> Result<Spi, HalError> {
+    pub fn into_bus(self, cfg: SpiConfig) -> Result<Spi, HalError> {
         Spi::init(
             self.pins.instance,
             self.pins.sck,
@@ -272,46 +273,60 @@ impl Spi1Resource {
             cfg,
         )
     }
+    /// 板级默认配置启动总线（M3-1：默认值来自 `BOARD_PERIPHERALS`，不散落在应用里）。
+    pub fn into_bus_default(self) -> Result<Spi, HalError> {
+        let cfg = self.pins.default_cfg;
+        self.into_bus(cfg)
+    }
     /// 占用 SPI1 总线 + PA4 片选输出（初始高 = 未选中），返回 `(总线, 片选)`。
-    pub fn into_parts(
-        self,
-        cfg: crate::platform::stm32f4::spi::Config,
-    ) -> Result<(Spi, GpioOutput), HalError> {
+    pub fn into_parts(self, cfg: SpiConfig) -> Result<(Spi, GpioOutput), HalError> {
         let cs_pin = self.pins.cs;
         let bus = self.into_bus(cfg)?;
         let cs = GpioOutput::new(cs_pin, true)?;
         Ok((bus, cs))
     }
     /// 独占式设备：总线 + PA4 片选（`CsSpiDevice`，`!Copy`，总线被 move 进设备）。
-    pub fn into_device(
-        self,
-        cfg: crate::platform::stm32f4::spi::Config,
-    ) -> Result<SpiDeviceCs, HalError> {
+    pub fn into_device(self, cfg: SpiConfig) -> Result<SpiDeviceCs, HalError> {
         let (bus, cs) = self.into_parts(cfg)?;
         Ok(spi_device(bus, cs))
     }
+    /// 独占式设备（板级默认配置）。
+    pub fn into_device_default(self) -> Result<SpiDeviceCs, HalError> {
+        let cfg = self.pins.default_cfg;
+        self.into_device(cfg)
+    }
 }
 
-/// USART1 资源包装（`!Copy`）。`into_serial(baud)` 占用 USART1 实例 + PA9/PA10。
+/// USART1 资源包装（`!Copy`）。`into_serial(cfg)` 占用 USART1 实例 + PA9/PA10。
 pub struct Usart1Resource {
     pins: UartPins,
 }
 
 impl Usart1Resource {
-    /// 占用引脚并初始化 USART1（8N1，轮询阻塞）。
-    pub fn into_serial(self, baud: u32) -> Result<Serial, HalError> {
-        Serial::init(self.pins.instance, self.pins.tx, self.pins.rx, baud)
+    /// 占用引脚并初始化 USART1（当前 8N1；轮询/有界等待）。
+    pub fn into_serial(self, cfg: UartConfig) -> Result<Serial, HalError> {
+        Serial::init_with(self.pins.instance, self.pins.tx, self.pins.rx, cfg)
+    }
+    /// 板级默认配置（115200 8N1，来自 `BOARD_PERIPHERALS`）。
+    pub fn into_serial_default(self) -> Result<Serial, HalError> {
+        let cfg = self.pins.default_cfg;
+        self.into_serial(cfg)
     }
 }
 
-/// I2C1 资源包装（`!Copy`）。`into_i2c(speed_hz)` 占用 I2C1 实例 + PB6/PB7。
+/// I2C1 资源包装（`!Copy`）。`into_i2c(cfg)` 占用 I2C1 实例 + PB6/PB7。
 pub struct I2c1Resource {
     pins: I2cPins,
 }
 
 impl I2c1Resource {
-    /// 占用引脚并初始化 I2C1（7 位地址，阻塞轮询）。
-    pub fn into_i2c(self, speed_hz: u32) -> Result<I2c, HalError> {
-        I2c::init(self.pins.instance, self.pins.scl, self.pins.sda, speed_hz)
+    /// 占用引脚并初始化 I2C1（7 位地址，有界等待）。
+    pub fn into_i2c(self, cfg: I2cConfig) -> Result<I2c, HalError> {
+        I2c::init_with(self.pins.instance, self.pins.scl, self.pins.sda, cfg)
+    }
+    /// 板级默认配置（100 kHz，来自 `BOARD_PERIPHERALS`）。
+    pub fn into_i2c_default(self) -> Result<I2c, HalError> {
+        let cfg = self.pins.default_cfg;
+        self.into_i2c(cfg)
     }
 }

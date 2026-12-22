@@ -170,8 +170,9 @@ pub fn init(inst: Instance, scl: Pin, sda: Pin, speed_hz: u32) -> Result<I2c, I2
     }
     let pclk1 = inst.pclk_hz();
     let (ccr, trise) = timing(pclk1, speed_hz).ok_or(I2cError::Speed)?;
-    if !gpio::init_alt(scl, 4, AltDrive::OpenDrain, Pull::Up)
-        || !gpio::init_alt(sda, 4, AltDrive::OpenDrain, Pull::Up)
+    let af = pinmux::af_for_i2c(inst.pinmux());
+    if !gpio::init_alt(scl, af, AltDrive::OpenDrain, Pull::Up)
+        || !gpio::init_alt(sda, af, AltDrive::OpenDrain, Pull::Up)
     {
         return Err(I2cError::Pin);
     }

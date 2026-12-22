@@ -178,6 +178,12 @@ pub struct PinMap {
 /// 全部建立在 [`resolve`] 上，用户代码只声明引脚、调用这些函数即可。
 pub mod gpio;
 
+/// M3-1：外设配置结构（UART/I2C/Timer 的纯描述 + SPI/DMA 的类型别名）。
+///
+/// 定义在 platform 层是因为分层方向是 hal → platform（platform 不得引用上层）。
+/// HAL 层再导出为统一配置入口；Board 提供默认值，Application 可覆盖。
+pub mod config;
+
 /// 把抽象引脚标号解析成硬件地址；平台不认识这个引脚时返回 `None`。
 ///
 /// - STM32H743：GPIOA…GPIOK 全部可解析（地址见 `stm32h743::resolve`）；
