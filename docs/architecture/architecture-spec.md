@@ -122,4 +122,16 @@ Board/Driver/Application（也不依赖 HAL，见 §5 机械检查）。
 | IRQ | `hal::irq::Claim`/`stm32f4::IrqLine` 占一条线；重复 claim 拒绝；操作只作用于自己的线；`claim` 不自动使能；Drop 只释放登记 | `Claim` 位图（256 线） | **无动态 handler 注册框架**（静态向量表）；Drop 不 disable；`arch::nvic`/`uart::enable_rx_irq` 仍可绕过；无外设 claim 自己的 IRQ |
 | Task 传递 | Runtime `claim` → Application `split()` → 各任务专用 `DeviceSlot<T>` → 任务入口 `take()` 一次；`applications/` 禁止 `Board::claim/take`、`hal::stm32f4`/`hal::mock`、板级原始引脚 | `DeviceSlot` 状态机 + `run.sh --check` 门禁 | 任务终止不跑 `Drop`（占用泄漏到复位）；无 SMP |
 
+### 8.1 M2 新增规则（2026-12-22 实施，已实机验证部分见 STATUS.md）
+
+| 资源/机制 | 规则 | 机制 | 未实现/边界（不得虚报） |
+| --- | --- | --- | --- |
+| IRQ handler | 外部中断只在 arch 注册表登记后由分发器调用；未注册 → `DefaultHandler`（不静默吞）；`IrqLine::enable()` 需已装 handler 且优先级 ≥ `PERIPHERAL_PRIO_MIN(0x80)` | `arch::armv7m::irq`（240 槽 `AtomicUsize`）+ `hal::irq`/`IrqLine` | 一线多 handler、优先级分组未实现；0x80 是**策略分区**不是硬件强制（绕过 HAL 直写 NVIC 仍可能） |
+| ISR/task 上下文 | ISR 中 `BusLock` 阻塞原语 fail-fast；回收登记只在任务上下文成功 | `kernel::port::install_in_isr`（F4/QEMU/**H743 已于 `d6e98bb` 补装**） | 新平台若忘记安装钩子 → 守卫静默失效（H743 曾如此）；`fn()` handler 无法编译期禁止阻塞调用 |
+| Timer | 硬件 Timer（TIM2..TIM5，1 µs）与内核 SysTick 节拍、软件定时器分工明确；`ARR = ticks − 1`、PSC 由运行期时钟换算且要求整除 | `platform::stm32f4::timer` + `hal::timer` + `HardwareTimer` | PWM/输入捕获/输出比较未实现；1 µs 是计数分辨率不是中断延迟 |
+| 句柄生命周期 | `close()` = deinit 硬件 + 释放全部占用 + 注销回收 token；`Drop` 保守（只释放登记/关中断，不 deinit） | 各 HAL 句柄 `close()`/`Drop` + 平台 `deinit` | 被终止任务不跑 `Drop` |
+| 任务终止回收 | 只覆盖**调度器启动后、任务上下文创建的独占句柄**；`MAX_TRACKED=32`；bootstrap/共享总线（`disarm`）/平台直调句柄不跟踪；"尽力归还登记"，不保证共享总线或半途事务一致；持 `BusLock` 的任务不得被终止 | `hal::reclaim::Tracked` + `kernel::port::task_exit`（临界区内调用，`owner+generation` 匹配） | 非任务上下文所有权、跨核回收、表满降级 |
+| 共享总线并发 | 一总线多设备整段持锁（内核 Mutex，优先级继承），错误路径先 flush 再释放 CS；双任务压测通过 | `hal::{lock,spi}` `SharedSpiBus`/`SharedSpiDevice` | 无排队/仲裁/QoS；SPI 数据回读未验证（内部回环实测不成立） |
+| DMA | 仅 USART1/SPI1 映射（RM0090），字节宽度、阻塞轮询；首次使用才占流；`abort()` 可停可清可复用 | `platform::stm32f4::dma` + `hal::dma`/`hal/stm32f4.rs` | **外设方向数据面 NOT VERIFIED**（USART1 TX `TCIF` 不置、SPI1 `Err(Bus)`）；循环/双缓冲/FIFO/中断异步未实现 |
+
 设计与评审细节见 [m1-2-ownership-design.md](m1-2-ownership-design.md)。

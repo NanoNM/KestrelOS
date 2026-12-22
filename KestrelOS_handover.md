@@ -1984,3 +1984,17 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 - 定位 **实验 / 学习 / 研究级**；不是适航/量产级飞控，不要上无系绳真机。
 - 不做：EDF/截止期调度、多核 SMP、动态内存/加载、POSIX、适航认证；暂缓：优先级天花板、死锁检测、高分辨率亚 tick 定时器。
 - 在 M8–M13 完成前，只能说"节拍确定性好、开销已量化、release 可用"，**不能说"可用于飞控/硬实时已证明"**。
+
+---
+
+## M2 HAL & Platform 增强（2026-12-22，已收尾并冻结基线）
+
+- **分支/提交**：`refactor/architecture-m1`；`2a31b6c`（M2 全部实现）+ `d6e98bb`（H743 `install_in_isr` 补修；自测 SPI/DMA 诊断去占位）。基线 `08f2241`（M1.2）。未改 `main`、未 force push、未合并。
+- **交付物落点**：见 `docs/architecture/m2-08-verification-system.md` §7。审计 `m2-01-hal-api-audit.md`；设计定稿 `m2-hal-platform-design.md`；平台组织 `m2-07-platform-organization.md`；验证体系/外设清单 `m2-08-verification-system.md`。
+- **已验证（L2：实机内部自收/握手/管理级）**：IRQ 分发器/注册表 + `IrqLine` 生命周期 + EXTI 软件触发（SWIER）；TIM2 1 µs 单次/周期/更新中断；USART1 中断 RX/TX + 环形缓冲（`CR3.HDSEL` 内部半双工自收）；SPI 配置/帧握手（位序、8/16 位 DFF、非法配置拒绝）；I2C repeated START 事务内核的 NACK 路径、`recover()` 寄存器恢复、`close()`/重开；DMA 流管理（首次使用才占、abort、拒绝、清理）+ MEM2MEM；任务终止回收（GPIO/DMA 流/IRQ 三项，`task_terminate` 后释放并可重占）；`close()` 硬件 deinit、`Drop` 保守；共享总线互斥（两任务各 8 次事务，竞争计数 3..7）。
+- **NOT VERIFIED（等外部硬件；文档与后续阶段不得越级宣称）**：SPI 数据面（实测 `BIDIMODE/BIDIOE` 内部不回送、`CR2.DS` 写后读回 0、MISO 悬空）；USART1/SPI1 外设方向 DMA 数据面（USART1 TX 流 `TCIF` 不置 → `Err(Timeout)`、RX 观测跨次不稳定；SPI1 `transfer_dma` → `Err(Bus)` TX `TEIF`）；I2C 数据相位（ACK 之后、repeated START 成功后的 1/2/N 字节读序列）；EXTI 真实引脚边沿；CS/SCK 时序。**不得把"DMA 流管理通过"宣传为"DMA 可用"。**
+- **未实现**：async/Future、UART TX/RX 拆分、SPI 中断驱动、循环/双缓冲/FIFO/突发/DMA 中断异步传输、9 脉冲 I2C 总线恢复、PWM/输入捕获/输出比较、STM32H7 family 子模块与 Board/HAL、SMP。
+- **回收边界**：仅调度器启动后任务上下文创建的独占 HAL 句柄；固定 32 槽；bootstrap 句柄不登记、共享总线 `SharedSpiBus`/`SharedI2c` 构造时 `disarm`、平台直调不受保护；"尽力归还登记"，不保证共享总线/半途事务一致；持有 `BusLock` 的任务不得被终止；被终止任务不跑 `Drop`。
+- **已知问题**：KI-037——取证脚本在既有 `m7.iwdg_reset_and_cause` 的 IWDG 硬件复位瞬间偶发 `probe-rs attach` 丢失会话（`Firmware exited unexpectedly: Exception`），同命令重跑通过，属瞬态基础设施失败；原始失败日志 `docs/evidence/f405-release-selftest-57-m2-2026-12-22-transient-attach-exception.log` 与 `results.jsonl` 失败记录保留并与成功重跑关联。H743 上 `in_isr` 钩子曾遗漏（已修，仅编译级证据）。
+- **证据**：`docs/evidence/f405-release-selftest-57-m2-2026-12-22.log`（F405 57/57 @ `2a31b6c`）、`docs/evidence/f407-release-selftest-m2-h743fix-2026-12-22.log`（F407 55/55 @ `d6e98bb`）、`docs/evidence/f407-app-m2-h743fix-2026-12-22.log`（F407 `--app` ran）、`docs/evidence/f405-release-selftest-57-m2-2026-12-22-transient-attach-exception.log`；QEMU ARM 41/41 @ `d6e98bb`、RISC-V 32/32 @ `d6e98bb`（未入 results.jsonl，`KESTREL_NO_RECORD=1` 复跑）。数字权威入口：`STATUS.md`。
+- **下一阶段建议**：M2 基线冻结。优先事项由项目负责人决定：①等外部器件后补 L3 验证（SPI Flash/IMU/I2C 从器件/外部串口，接线后用 `--spi-loopback` 类模式或真实器件驱动）；②H743 实机复测 M2 能力（尤其 `install_in_isr`）；③新章节 H7 family 拆分与 H7 HAL；④驱动层/business 飞控功能。不要在没有外部硬件的情况下继续钻 SPI 内部环回或 F405/F407 DMA TCIF/TEIF 的牛角尖。

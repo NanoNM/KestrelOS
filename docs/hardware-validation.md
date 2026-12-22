@@ -67,6 +67,21 @@
 | 2026-12-20 19:01 | a499db9 | release | `./scripts/hw.sh --chip f405 --realtime --speed 1000 --timeout 20` | 168 MHz 实测（KI-036 修复前）：tick_interval n=200 min 167938 / avg 167973 / max 167975 cy，spread 37 cy（220 ns）；drift dt=1000 拍 +1015 / +2945 / +1015 ppm；ipc_wake avg 2270 cy（13.5 µs）；yield_round_trip avg 1888 cy（11.2 µs）；单次切换估计 avg 944 cy（5.6 µs） | `docs/evidence/f405-realtime-168mhz-2026-12-20.log` |
 | debug / 负向 / `--app` | `NOT VERIFIED`（F405 上未跑） | — |
 
+## 3.7 M2 HAL & Platform 增强取证（2026-12-22）
+
+| 日期 | commit | 板/构建 | 命令 | 结果摘要 | 日志 |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-22 18:23 | `2a31b6c` | F405 release | `./scripts/hw.sh --chip f405 --selftest --speed 1000 --timeout 120 --log …` | **瞬态基础设施失败（保留原始记录，KI-037）**：RTT 输出到既有 `m7.iwdg_reset_and_cause`（停止喂狗等 IWDG 硬件复位）后，`probe-rs attach` 报 `Firmware exited unexpectedly: Exception`（`Frame 1: Reset @ 0x0`），无 `[失败]`/panic 行；`hw.sh` exit 1 | `docs/evidence/f405-release-selftest-57-m2-2026-12-22-transient-attach-exception.log` |
+| 2026-12-22 18:30 | `2a31b6c` | F405 release | 同上（重跑） | **57/57 通过**；M2 八项 `[通过]`（IRQ/EXTI(SWIER)、TIM2、UART 中断环 HDSEL、SPI 配置与帧握手、I2C NACK/recover、DMA 流管理、任务终止回收、共享总线并发）；该版诊断含占位字段 `ds_ok=true`（已在 `d6e98bb` 删除） | `docs/evidence/f405-release-selftest-57-m2-2026-12-22.log` |
+| 2026-12-22 18:46 | `d6e98bb` | F407 release（板子由 F405 换回 F407 后） | `./scripts/hw.sh --chip f407 --selftest --speed 1000 --timeout 120 --log …` | **55/55 通过**；同一 M2 断言集合（F407 比 F405 少 2 项既有断言）；`ds_effective=false`、`m2_spi_dma_fact res=Err(Bus) (data-plane NOT VERIFIED)`、`m2_dma_dataplane (… NOT VERIFIED, diagnostic only, not asserted) exchange=Err(Timeout)` | `docs/evidence/f407-release-selftest-m2-h743fix-2026-12-22.log` |
+| 2026-12-22 18:49 | `d6e98bb` | F407 release | `./scripts/hw.sh --chip f407 --app --speed 1000 --log …` | `ran`（仅启动横幅，应用层无打印） | `docs/evidence/f407-app-m2-h743fix-2026-12-22.log` |
+
+M2 实机结论分级（细则见 `docs/architecture/m2-08-verification-system.md` §2/§4）：
+
+- **L2 实机内部自收/握手级（可宣称）**：IRQ 注册表 + EXTI 软件触发（SWIER）、TIM2 单次/周期、UART 中断环（`CR3.HDSEL` 内部半双工自收）、SPI 配置与帧握手、I2C 地址相位 NACK/`recover`/`close`、DMA 流管理与 MEM2MEM、任务终止回收、`close()` 语义、共享总线互斥。
+- **NOT VERIFIED（不得宣称，等外部硬件）**：SPI 数据面（`BIDIMODE/BIDIOE` 内部不回送 → `Err(Timeout)`；`CR2.DS` 写后读回 0）、SPI1 DMA 数据面（`Err(Bus)`，TX `TEIF`）、USART1 DMA 数据面（TX `TCIF` 不置，仅 `HTIF`、`NDTR=0` → `Err(Timeout)`；RX 观测跨次不稳定）、I2C 数据相位（ACK 之后、repeated START 成功后）、EXTI 真实引脚边沿。
+- **未覆盖**：H743 仅 `cargo check`（`install_in_isr` 补装无实机证据）；F405 在 `d6e98bb` 上未重跑（板子已换下，两次 `probe-rs download` 超时，无 RTT 日志）。
+
 ## 4. 实机边界（不得越过）
 
 - **F407 的 T40（非特权应用）**只证明**数据区**（SRAM，MPU 区域 5）受控；该任务栈在 CCM，CCM 不受 MPU 检查 → 栈隔离由 QEMU/H743 证明。
@@ -81,5 +96,5 @@
 
 1. ~~H743：K13 后 release/debug 各一次 + `--neg usage-fault` + `realtime`~~ → ✅ 2026-12-20 17:08–17:09 完成（见 §3）。H743 `--app` 与 H743 的 HSE/PLL 时钟仍未做。
 2. ~~F407/F405：168 MHz 下的 `realtime` 测数~~ → ✅ F405 2026-12-20 19:00–19:01 完成（H1/H2/H3）；F407 待接回后复测（代码同一份）。
-3. F407：M10 的 SPI / I2C / UART 各一次（环回或读器件 ID / 地址扫描 / 回显）。
+3. ~~F407：SPI / I2C / UART 各一次~~ → 🟨 M2（2026-12-22）已在 F407 上实机跑到 L2（配置/握手、NACK/恢复、HDSEL 内部自收）；**真实器件数据相位仍需外部硬件**（见 §3.7 与 `docs/architecture/m2-08-verification-system.md`）。
 4. F407/H743：外部中断延迟、最长关中断、最长临界区、高负载最坏切换（M12）。

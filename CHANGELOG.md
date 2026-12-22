@@ -9,6 +9,37 @@
 
 ## [Unreleased]
 
+- **M2 HAL & Platform 增强（M2-01..M2-09，2026-12-22，已收尾并冻结基线）**：代码提交 `2a31b6c`（全部实现）+ `d6e98bb`（H743 `in_isr` 钩子补修；自测去占位字段）。在 [m2-01-hal-api-audit.md](docs/architecture/m2-01-hal-api-audit.md) 审计 → [m2-hal-platform-design.md](docs/architecture/m2-hal-platform-design.md) 设计（两路评审「有条件通过」，M1–M11 全部落实）→ 实施 → 实机/QEMU 取证的基础上：新增向量分发器与 IRQ handler 注册表、EXTI、硬件定时器、RCC/pinmux、UART 中断环形缓冲、I2C repeated START 内核、DMA 外设 API、`deinit`/`close()` 与任务终止资源回收。**证据口径**：F405 实机 `57/57` @ `2a31b6c`（另保留一次 IWDG 阶段 attach 瞬态失败原始日志，KI-037）；F407 实机 `55/55` + `--app` `ran` @ `d6e98bb`；QEMU ARM `41/41` + 三项纯度；RISC-V `32/32`。**明确 NOT VERIFIED（等外部硬件，暂缓）**：SPI 数据面（`BIDIMODE` 内部不回送、`CR2.DS` 写后读回 0）、外设方向 DMA 数据面（USART1 `Err(Timeout)` TX `TCIF` 不置；SPI1 `Err(Bus)` TX `TEIF`）、I2C 数据相位、EXTI 真实引脚边沿。**未实现**：async/Future、UART TX/RX split、SPI 中断、循环/双缓冲/FIFO/中断 DMA、9 脉冲 I2C 恢复、PWM/输入捕获、H743 HAL。平台组织与验证体系见 [m2-07-platform-organization.md](docs/architecture/m2-07-platform-organization.md)、[m2-08-verification-system.md](docs/architecture/m2-08-verification-system.md)。
+
+### M2 HAL & Platform 增强（2026-12-22）
+
+**Added**
+
+- `src/arch/armv7m/irq.rs`：自建 `__INTERRUPTS`（240 项 → `kestrel_irq_dispatch`）、固定槽位 handler 注册表（`register/unregister/registered/is_registered/registered_count/take_handler`、`RegisterError`）、`in_isr()`；未注册中断回落 `DefaultHandler`。`cortex-m-rt` 开 `device` feature，`build.rs` 生成空 `device.x`。
+- `src/platform/stm32f4/{rcc,pinmux,exti,timer}.rs`：外设时钟/复位模型；USART/SPI/I2C 合法引脚表；EXTI + SYSCFG EXTICR + SWIER/PR；TIM2..TIM5 1 µs 时基/单次/周期/更新中断。`src/platform/stm32f4/clock.rs` 增 `timer_clocks()`。
+- `src/hal/{timer,clock,reclaim}.rs`：`Timer` trait + `validate_ticks`；`Clock`/`ClockProfile`；任务终止回收登记表 `Tracked`（32 槽、`register(key:u32, release:fn(u32))`、`disarm`、`owner`，**无 `adopt_current`**）、`TrackedResource`、`sweep`、`install`。`hal::serial::RingBuffer<N>`（SPSC 中断/任务环形缓冲，溢出计数）。`hal::i2c::should_merge_write_read` 纯函数。
+- `src/hal/stm32f4.rs`：`IrqLine` handler 安装/使能要求（handler + 优先级 ≥ 0x80）/`set_priority -> Result`/`Drop` 清理；`ExtiInput`；`HardwareTimer`；`Stm32f4Clock`；`Spi`：`data_bits`、位序、`transfer_word`/`transfer_in_place`/`transfer_dma`/`last_dma_flags`、`SpiBus<u16>`；`I2c`：`raw`/`write_read`/`recover`；`Serial`：`enable_rx_interrupt`/`disable_interrupts`/`try_read`/`available`/`rx_overruns`/`rx_errors`/`queue_write`/`tx_pending`/`tx_flush`/`write_dma`/`read_dma`/`exchange_dma`/`dma_*_remaining`/`last_dma`；`DmaMem2Mem::{abort,close}`；`GpioOutput::new_open_drain`；各句柄 `close()` 与 `TrackedResource`。
+- `src/kernel/port.rs`：`install_in_isr/in_isr`、`install_task_exit/task_exit/task_exit_installed`；`src/kernel/sched.rs`：`exit_current()/terminate()` 在 `mark_retired` 之后、同一 `port::critical` 内调用退出钩子。
+- `src/selftest.rs`：`mod m2` 八项实机断言（`m2.irq_registry_and_exti`、`m2.timer_oneshot_periodic`、`m2.uart_irq_ring`、`m2.spi_config_and_frames`、`m2.i2c_repeated_start_recover`、`m2.dma_stream_management`、`m2.resource_lifecycle`、`m2.shared_bus_concurrency`）。
+- 文档：`docs/architecture/m2-01-hal-api-audit.md`（Phase A + §5 实施后回填）、`docs/architecture/m2-hal-platform-design.md`（定稿）、`docs/architecture/m2-07-platform-organization.md`、`docs/architecture/m2-08-verification-system.md`。
+- 证据：`docs/evidence/f405-release-selftest-57-m2-2026-12-22.log`、`…-transient-attach-exception.log`、`docs/evidence/f407-release-selftest-m2-h743fix-2026-12-22.log`、`docs/evidence/f407-app-m2-h743fix-2026-12-22.log`；`results.jsonl` 新增记录（含瞬态失败 `FAIL(transient infrastructure failure; superseded)` 与成功重跑关联字段 `supersedes_transient_log`）。
+
+**Changed**
+
+- `hal::HalError` 增 `Overrun`；`Timeout` 不再误映射为 SPI Overrun。`IrqLine::enable -> Result<(), HalError>`、`set_priority -> Result`；`IrqLine::Drop` 关 NVIC + 清挂起 + 卸 handler + 释放。
+- `platform::stm32f4::uart`：新增中断原语 `irq_rx_event/irq_tx_ready/irq_write_tx/irq_set_enables/clear_error_flags`、`set_half_duplex`、`set_dma`、`idle_pending`、`deinit/force_deinit`；**删除** `enable_rx_irq/disable_rx_irq`。
+- `platform::stm32f4::spi`：`Config` 增 `bit_order`/`data_bits`（仅 8/16），`init` 先校验 pinmux/位宽；`deinit/force_deinit`。`platform::stm32f4::i2c` 重写为事务内核（repeated START）。`platform::stm32f4::dma` 增 `Width`/`Priority`/`Config`/`configure_ex`/`abort`；`gpio` 增 `OutputSpeed`/`set_speed`/`init_output_open_drain`/`deinit`。
+- `hal::lock::BusLock::acquire/try_acquire` 在 ISR 上下文 `fail_fast("bus-lock-in-isr")`。`hal::pin`/`hal::dma`/`hal::irq` 的 `raw_release` 收紧为 `pub(crate)`。`SharedSpiBus::new`/`SharedI2c::new` 构造时 `token.disarm()`；`MockSpiBus`/`MockI2c` 实现 `TrackedResource`（不登记）。`run.sh --check`：`src/platform/` 禁 `hal::`/`embedded_hal`/`board::`，`hal/stm32f4.rs` 禁 `board::`。
+
+**Fixed**
+
+- `src/platform/stm32h743.rs::init()` 补装 `install_in_isr(armv7m::irq::in_isr)`（`d6e98bb`；此前遗漏导致 H743 上 `in_isr()` 恒 false，HAL `BusLock` ISR 拒绝与 reclaim 守卫失效）。H743 本轮仅 `cargo check`。
+- 自测 SPI/DMA 诊断删除恒真占位字段 `ds_ok`/`dma_ok`：`m2.spi_config_and_frames` 打印实测 `ds_effective=false`；外设 DMA 数据面仅打印真实结果并标注 `NOT VERIFIED … not asserted`。
+
+**Known（如实保留）**
+
+- KI-037：取证脚本在既有 `m7.iwdg_reset_and_cause` 的 IWDG 硬件复位瞬间偶发 `probe-rs attach` 会话丢失（报 `Firmware exited unexpectedly: Exception`）；同命令重跑通过，属瞬态基础设施失败，不阻塞；原始日志保留。
+
 
 - **架构重构 M1（2026-12-22）**：备份（git bundle + 源码快照，`docs/architecture/backup-record.md`）；新增 **Board 层** `boards/kestrel_f405/`（LED1 PB12 / LED2 PB13 / BUTTON PD8 / USART1 / SPI1 / I2C1 资源与能力声明，`Board::take/led_output/button_input`）与仅仿真的 `boards/qemu_mock/`（feature `board-kestrel-f405`、`board-qemu-mock`）；新增 **Driver 层** `drivers/official/jedec_id.rs`（只依赖 `hal::SpiDevice`，mock 验证，实机数据 `NOT VERIFIED`）；应用目录 `user/` → **`applications/`**（`applications/examples/my_led.rs` 改用 Board 资源，任务/行为不变）；`run.sh --check` 新增 drivers/boards/applications 纯度检查；`run.sh` 修复 bash 3.2 下空 `BUILD_ARGS` 的 unbound 报错；新增架构文档 `docs/architecture/{architecture-spec,module-boundaries,board-design,platform-design,driver-design,application-development,current-architecture}.md`。
 - **架构加固 M1.1（Architecture Hardening，2026-12-22）**：Board feature 互斥/合法性由 `src/lib.rs` 三组 `compile_error!` 强制（两 Board 同选、`board-qemu-mock` + 硬件平台、`app` 无 Board 一律编译失败）；`scripts/hw.sh --chip h743 --app` 提前明确拒绝（H743 尚无 Board）；H743 `--selftest`（`hal,selftest`，无 Board）修复编译并如实标 `board=n/a`；F405 自测日志文件名口径修正为 `49-board`；新增 `docs/architecture/resource-ownership.md`（Board 资源所有权**审查**，多项未解决）、`docs/architecture/multicore-constraints.md`（多核架构约束 C1–C7，**仅约束、不实现 SMP**）与 Board feature 编译矩阵证据 `docs/evidence/m1-1-board-feature-matrix-2026-12-22.log`。

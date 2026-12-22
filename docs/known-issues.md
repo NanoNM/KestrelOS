@@ -49,6 +49,7 @@
 | [KI-015](#ki-015) | 🟥 OPEN | 低 | 节拍仅 200 Hz（5 ms），超时精度为 tick 量化 `n..=n+1` | `src/platform/qemu_mps2_an386.rs:115`、`src/platform/qemu_virt_riscv32.rs:97` |
 | [KI-016](#ki-016) | 🟨 MITIGATED（K12：可按任务启用） | 低→中 | 栈护栏已支持**每任务**：`tasks::task_enable_stack_guard(index)` 后该任务运行期间区域 0 指向其栈底 32 B 无访问区（ARM，断言 `m7.per_task_stack_guard`）；**默认仍未给任何任务开启**（需显式调用），且只覆盖栈底以下第一个 32 B 块 | `src/arch/armv7m/mpu.rs`（`arm_task_stack_guard`）、`src/arch/armv7m/switch.rs`（`apply_thread_privilege`）、`src/tasks.rs`（`task_enable_stack_guard`） |
 | [KI-024](#ki-024) | 🟥 OPEN（非特权任务切片已落；K5 补上内核锁代释放） | 中（可用性） | **非特权任务**违规/退出时：终止该任务、**释放其持有的用户态互斥锁**、调度器继续（ARM，自测通过）；K5 起 `exit_current` 还代释放该任务持有的**已登记内核互斥锁**并把 TCB 标记退役（槽位可复用）；**特权/内核代码**故障仍整机停机；只接管 MemManage | `src/arch/armv7m/mpu.rs`（`MemoryManagement`）、`src/kernel/syscall.rs`（`release_user_mutexes_for_current`） |
+| [KI-037](#ki-037) | 🟨 MITIGATED（重跑即可；非固件缺陷） | 低（仅取证基础设施，实机偶发） | F405 实机自测在既有的 `m7.iwdg_reset_and_cause` 阶段（停止喂狗等 IWDG 硬件复位）偶发被 `probe-rs attach` 判成 `Firmware exited unexpectedly: Exception`，会话在芯片复位瞬间丢失，后半段自测日志未输出；同命令同镜像重跑通过 → 判定为**瞬态基础设施失败**，不是固件缺陷 | `scripts/hw.sh`（attach 阶段）、`docs/evidence/f405-release-selftest-57-m2-2026-12-22-transient-attach-exception.log` |
 | [KI-035](#ki-035) | 🗄 ARCHIVED（虚拟机偶发，按用户指示非修复第一要务） | 低（仅 QEMU 偶发，不影响硬件） | QEMU ARM **release** 自测偶发失败（压力连跑 40 次复现 2 次）：`sched.delay_accuracy` 偏晚 1–2 拍（疑似 `kernel/tickless.rs::prepare()/resume()` 与节拍中断非原子）、`api.task_cpu_time` 判据/快照竞态、`m7.per_task_stack_guard` 读到区域 0 未使能（根因未定） | `src/kernel/tickless.rs`（`prepare`/`resume`）、`src/selftest.rs`（`check_cpu_time`、`check_task_stack_guard`）、`docs/evidence/qemu-arm-release-flake-2026-12-20.log` |
 
 ---
@@ -210,6 +211,18 @@
 - **修复方案**：批量到期分支在 `publish_skipped`/`note_credited` 之后立刻 `cpu::tick_rearm()`，恢复"一拍一中断"；`tickless::resume()` 里的重装保留（对提前唤醒路径仍然必要，重复重装无害）。关键文件：`src/arch/armv7m/mod.rs`（`SysTick` handler）。
 - **验证**：F405 release **42/42**，`[diag] clock … calib_avg=167542 nominal=168000 dev_permille=-2 ok=true`（修复前 `calib_avg=335998/-997‰`）；`--realtime` 复测 tick_interval avg 167973 cy、drift +1008~+2347 ppm（修复前该窗口内时间会慢一倍）。日志 `docs/evidence/f405-release-selftest-42-gpio-nvic-2026-12-20.log`、`f405-realtime-168mhz-after-tickless-fix-2026-12-20.log`。
 - **仍存在的相关项**：KI-035（QEMU 偶发，归档不修）里的 `tickless::prepare()/resume()` 临界区竞态仍在；本次修复不处理它。
+
+### KI-037
+
+- **状态**：🟨 **MITIGATED / 瞬态基础设施失败（不阻塞）** ｜ 严重度：低（仅影响实机取证脚本的 IWDG 阶段）｜ 登记：2026-12-22 第五十一轮（M2 收尾取证）
+- **goto**：`scripts/hw.sh`（`probe-rs attach` 抓 RTT + 判定 `自测结论/Verdict`）；被测阶段 `src/selftest.rs` 既有的 `m7.iwdg_reset_and_cause`（非 M2 代码）。
+- **症状**：F405 release 自测正式取证运行（`./scripts/hw.sh --chip f405 --selftest --speed 1000 --timeout 120 --log docs/evidence/f405-release-selftest-57-m2-2026-12-22.log`，commit `2a31b6c`）返回 exit 1。RTT 日志已输出到 `[diag] iwdg boot=first started=true … 停止喂狗，等待 IWDG 复位` 之后，随即 `probe-rs attach` 报：
+  `Firmware exited unexpectedly: Exception / Frame 0: __stext @ 0x8000400 / Frame 1: Reset @ 0x0`。日志里**没有**任何 `[失败]`/panic/fail-fast 行，也没有后续启动的 `iwdg boot=after_reset` 行。
+- **原始日志（保留，不删除）**：`docs/evidence/f405-release-selftest-57-m2-2026-12-22-transient-attach-exception.log`。
+- **判定依据**：① 同一命令、同一二进制、同一 commit 立即重跑 → `自测结果 : 57/57 通过`、`自测结论：全部通过`（`docs/evidence/f405-release-selftest-57-m2-2026-12-22.log`，`results.jsonl` 中 `57/57 @ 2a31b6c` 记录带 `supersedes_transient_log` 指回本失败日志）；② 失败点位于 M1 就有的 IWDG 测试的**硬件复位瞬间**，与 M2 新增代码无关；③ 失败模式是调试器会话丢失（Exception 帧栈指向复位），不是断言失败。
+- **根因（定位到层次，未改代码）**：该测试会停止喂狗让 IWDG 触发芯片级复位，`probe-rs attach` 在复位发生的瞬间偶发丢失目标/把复位当作异常退出，`hw.sh` 因日志中没有"全部通过"结论行而判 exit 1。属取证工具与"自测中主动复位芯片"这一用例的时序脆弱性，不是固件行为错误；没有证据表明与 M2 改动相关（修复 H743 钩子与改名诊断字段后的最终提交在 F407 上同阶段一次通过）。
+- **规避/后续**：取证脚本遇到该阶段报 `Firmware exited unexpectedly` 时重跑一次即可；不把该次结果当作固件失败。若要根治可在 `scripts/hw.sh` 对 attach 进程在 IWDG 阶段的重连/重试增加处理，或把 IWDG 复位原因校验拆成独立模式——**不在 M2 范围**，仅登记。
+- **记录口径**：`results.jsonl` 保留原失败记录 `result = FAIL(transient infrastructure failure; superseded)`（与成功重跑记录成对，`STATUS.md` §5.1 同时列出两者）。
 
 ### KI-035
 
@@ -786,3 +799,4 @@
 | 2026-12-20 | 第二十四轮 | **登记 KI-035（🟥 OPEN，仅定位未修复）**：压力连跑 QEMU ARM release 自测 40 次复现 2 次偶发失败（38/40：`sched.delay_accuracy` + `api.task_cpu_time`；39/40：`m7.per_task_stack_guard`）。定位：`kernel/tickless.rs::prepare()/resume()` 与节拍中断非原子（插桩实测 `waited=6 susp=1 cred=5`）→ 延时多睡 1 拍；`api.task_cpu_time` 判据/快照竞态（合法首拍记账）；护栏失败根因未定（diag2 未再复现）。临时插桩已回滚，无代码行为改动；evidence `docs/evidence/qemu-arm-release-flake-2026-12-20.log`。用户指示 QEMU 偶发不关键、结束任务。 |
 | 2026-12-20 | 第三十三轮 | **KI-031 → 🟩 FIXED（实机闭环）**：H743 板接入（25 MHz HSE + 32.768 kHz LSE）后 P0 复测各一次——release **40/40**、debug **40/40**（`tick_load measured=true samples=101 last=5875 max=10714 budget=64000 overruns=0`）、`--neg usage-fault` 实机通过（`CFSR=0x00010000`、`HFSR=0x0`）、`--realtime` 首次实测（tick spread 33 cy/515 ns、1000 拍 drift +7015~+7403 ppm 相对 CPU 时钟、ipc_wake avg 90.8 µs、单次切换估计 avg 33.95 µs）。KI-031 由 §1 🟨 移入 §2 🟩；证据 `docs/evidence/h743-{release,debug}-selftest-40-2026-12-20.log`、`h743-neg-usage-fault-2026-12-20.log`、`h743-realtime-2026-12-20.log`。 |
 | 2026-12-20 | 第三十六轮 | **登记并修复 KI-036**（🟩 FIXED）：tickless 批量到期分支补记后立即 `cpu::tick_rearm()`；F405 168 MHz 实测修复前 `calib_avg=335998`（2×，节拍只有 ~500 Hz）→ 修复后 `167542`（-2‰），realtime 复测 tick avg 167973 cy。同时完成阶段 1 **H4**（`gpio::init_alt/alt_config/pull_config`，SPI1/I2C1/USART1 复用读回）与 **H5**（新 `src/arch/armv7m/nvic.rs`），F405 release **42/42**。 |
+| 2026-12-22 | 第五十一轮 | **登记 KI-037（🟨 瞬态基础设施失败，不阻塞）**：M2 收尾取证时 F405 实机自测在既有 `m7.iwdg_reset_and_cause` 的 IWDG 硬件复位瞬间被 `probe-rs attach` 判成 `Firmware exited unexpectedly: Exception`；原始日志保留为 `docs/evidence/f405-release-selftest-57-m2-2026-12-22-transient-attach-exception.log`，`results.jsonl` 保留 `FAIL(transient infrastructure failure; superseded)` 记录并关联同命令重跑 `57/57 @ 2a31b6c`。非固件缺陷，重跑即可。 |

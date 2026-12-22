@@ -195,3 +195,17 @@ repeated START 的错误路径（第二次 START 前 NACK 即退出）、恢复�
 **做**：IRQ handler 注册/生命周期/上下文边界、EXTI、硬件 Timer 抽象+驱动、RCC/Clock 模型+pinmux、UART 中断驱动 RX/TX+环形缓冲、USART1/SPI1 的 DMA 外设方向、I2C repeated START+恢复、SPI 位序/位宽、外设 `deinit/close`、任务终止资源回收、双任务共享总线并发验证、审计/设计/验证文档。
 
 **不做（M2 内不实现，文档如实标注）**：SMP、异步（Future）I/O、UART TX/RX 拆分、SPI 中断驱动、循环/双缓冲/FIFO/突发 DMA、DMA 完成中断驱动的异步传输、I2C 从器件数据相位实机验证（硬件不存在）、SPI 真实外部从器件（Flash/IMU…）、PWM/输入捕获/输出比较（仅预留 Timer 基础）、H743 HAL、Cargo Workspace 拆分、动态分配、重写内核/调度器。
+
+## 5. 实施后回填（2026-12-22，M2 收尾）
+
+本审计是 **Phase A 基线快照**（基线 `08f2241`），行号与"现状"列不在实施后改写。实施结果与实测结论以
+[`m2-hal-platform-design.md`](m2-hal-platform-design.md)（定稿 §0 评审落实、§9 API 表、§10 验证、§12 风险）、
+[`m2-07-platform-organization.md`](m2-07-platform-organization.md)、
+[`m2-08-verification-system.md`](m2-08-verification-system.md)（结论分级、外设实现清单、可达矩阵）为准。与审计预期**不同**的实测事实（必须按实测口径引用）：
+
+1. SPI `BIDIMODE/BIDIOE` 单线双向在 F405/F407 上**不会**把发送内部回送给接收（`Err(Timeout)`）→ 不能用内部环回验证 SPI 数据。
+2. SPI `CR2.DS` 位在 F4 上写后读回 0（无效）；16 位帧仅由 `CR1.DFF=1` 决定，DS 字段不作为能力依据。
+3. 外设方向 DMA（USART1/SPI1）数据面在 F405/F407 实机**未通过**（USART1 TX 流 `TCIF` 不置位 → `Err(Timeout)`；SPI1 `transfer_dma` → `Err(Bus)`，TX `TEIF`）→ 标 NOT VERIFIED，暂缓；已实机通过的只有流管理（配置/使能/中止/拒绝/清理）与 MEM2MEM。
+4. I2C 无真实从器件 → repeated START 成功后的数据相位 NOT VERIFIED；已实机通过的是 NACK 路径、`recover()` 寄存器恢复与关闭/重开。
+5. EXTI 仅以 `SWIER` 软件触发实机验证；真实引脚边沿 NOT VERIFIED。
+6. 平台 `in_isr` 钩子：STM32F4 与 QEMU 一开始就装；**STM32H743 `init()` 实施时遗漏，收尾复检发现并修复（提交 `d6e98bb`）**——这是审计中"无上下文判别"风险在新增平台上的真实复发，已写入 `m2-07` §5 的新平台接入检查单。
