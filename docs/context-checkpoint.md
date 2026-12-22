@@ -12,6 +12,8 @@
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 > 4. **AI 开发任务工作流（用户 2026-12-22 约定，每个任务照此执行）**：① 先读 `STATUS.md` → ② 确认当前 HEAD（`git rev-parse HEAD`/`git status`/`git ls-remote origin main`）→ ③ 阅读相关实现与测试 → ④ **只修改一个明确的功能范围** → ⑤ 跑对应平台的构建与测试（每项一次；QEMU 仅共享代码改动时复跑）→ ⑥ 有实机条件时提供实机证据（日志入 `docs/evidence/`；探针不在写 `NOT VERIFIED`）→ ⑦ 更新 `STATUS.md`、路线图与交接文档 → ⑧ 检查工作区与远端提交（`./scripts/status.sh --check`、`git status` 干净、`git ls-remote` 与本地一致）。
 
+> **跨机器交接**：`AI_CONTEXT.md`（仓库根）是给 AI 的压缩上下文（约 29 KB / 148 行），含用户约束、git 状态、M2 实现映射、实测证据与 NOT VERIFIED 清单、硬件/工具事实、文档地图、开放项与本会话时间线。在新机器上克隆仓库后，先读它再读 `STATUS.md`。
+
 ### 第五十一轮（最新，2026-12-22）—— M2 HAL & Platform 增强：审计 → 设计（两路评审）→ 实施 → 取证 → 冻结基线（分支 `refactor/architecture-m1`，被测源码 `d6e98bb`）
 
 - 任务：KestrelOS M2-01..M2-09（项目负责人任务书；全程不启用子代理）。流程：Phase A 审计 → Phase B 设计 + 两路架构评审（均「有条件通过」，M1–M11 全部落实）→ Phase C 实施 → 收尾复检补修 → Phase D 取证 → 文档回填 → 提交/推送。约束：不改 main、不 force push、不合并、不重写 Kernel/Arch、不 SMP、不拆 Workspace、不动态分配、不虚构能力。
