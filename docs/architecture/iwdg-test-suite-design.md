@@ -105,3 +105,28 @@ struct IwdgTestMarker {
 - 正向窗口（≈200 ms）依赖 LSI 频率（32 kHz 典型，数据手册范围宽）；按最坏情况（LSI 更快 → 更短超时）
   设计喂狗周期（≈40 ms < 101 ms×最坏系数），F405 实测通过后再写进证据。
 - 不改写任何历史证据与 KI-037 状态。
+
+## 7. 实施与实机验收（阶段 C/D/E，2026-12-23）
+
+| 阶段 | 提交 | 内容 |
+| --- | --- | --- |
+| C | `4df6fd8` | `src/iwdg_test.rs`（标记 + `run_positive`/`positive_ok`/`keepalive`）、`selftest` 删除旧 `check_iwdg` 与 `IWDG_MARKER`、正向断言改名 `m7.iwdg_feed` 并移到**最后**、结论后喂狗保活；`iwdg::CSR_IWDGRSTF` 公开 |
+| D | `74febe3` | feature `iwdg-negative` + `runtime::boot` 分发 + `negative_main/arm_and_wait/verify_after_reset`；`scripts/hw.sh --iwdg-neg`（判定 PASS/FAIL/INCONCLUSIVE、日志分段、`mode=iwdg-neg` 自动记录） |
+| E-1 | `87e0f20` | Phase 1 启动 IWDG 前加 `IWDG_NEG_PHASE1_WRITE` + ≈2 s 观察窗口（首次负向实机运行 attach 晚于复位，只抓到 Phase 2） |
+| E-2 | `cdab16b` | 证据提交：三轮 selftest 日志 + 负向测试日志 + `results.jsonl` + `STATUS.md` |
+
+实机验收结果（F405，同一固件 `87e0f20`）：
+
+- **三轮连续常规 selftest**：`f405-selftest-round1/2/3.log` 均 `64/64 通过` / `自测结论：全部通过`，
+  单次启动无复位；`[diag] iwdg_feed started=true expect_timeout_ms~101 feeds=5 survived_ms=200
+  unexpected_reset=false reset_flags=0x00000000 no_new_reset=true marker_ok=true rlr_rb=100 pr_rb=3 ok=true`。
+- **独立负向测试**：`f405-iwdg-neg-2026-12-23.log` 抓到
+  `IWDG_NEG_PHASE1_WRITE marked=true seq=1` → `IWDG_NEG_PHASE1_ARMED marked=true started=true …` →
+  会话在复位瞬间丢失（KI-037 签名）→ `hw.sh` 试图 2 attach 重连 →
+  `IWDG_NEG_PHASE2 seq=1 reset_flags=0x24000000 raw_csr=0x24000000 cause=IndependentWatchdog
+  iwdg_flag=true marker_ok=true cleared=true flags_cleared=true` → `IWDG_NEG_RESULT: PASS`。
+- 回归：QEMU ARM 45/45、RISC-V 35/35（F405 专属断言不在其中）；`scripts/status.sh --check` 四项全过。
+
+结论：验收标准（任务书 §13）逐条满足——正向（启动/喂狗/无意外复位/有日志）、负向（真停喂/真 IWDG 复位/
+复位后识别 IWDG 标志/标记正确/无软件模拟/结论可追溯）、回归（selftest 不回归、QEMU 不受影响、无 RAM 布局冲突、
+status 检查通过）。

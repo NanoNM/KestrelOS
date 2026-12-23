@@ -49,7 +49,7 @@
 | [KI-015](#ki-015) | 🟥 OPEN | 低 | 节拍仅 200 Hz（5 ms），超时精度为 tick 量化 `n..=n+1` | `src/platform/qemu_mps2_an386.rs:115`、`src/platform/qemu_virt_riscv32.rs:97` |
 | [KI-016](#ki-016) | 🟨 MITIGATED（K12：可按任务启用） | 低→中 | 栈护栏已支持**每任务**：`tasks::task_enable_stack_guard(index)` 后该任务运行期间区域 0 指向其栈底 32 B 无访问区（ARM，断言 `m7.per_task_stack_guard`）；**默认仍未给任何任务开启**（需显式调用），且只覆盖栈底以下第一个 32 B 块 | `src/arch/armv7m/mpu.rs`（`arm_task_stack_guard`）、`src/arch/armv7m/switch.rs`（`apply_thread_privilege`）、`src/tasks.rs`（`task_enable_stack_guard`） |
 | [KI-024](#ki-024) | 🟥 OPEN（非特权任务切片已落；K5 补上内核锁代释放） | 中（可用性） | **非特权任务**违规/退出时：终止该任务、**释放其持有的用户态互斥锁**、调度器继续（ARM，自测通过）；K5 起 `exit_current` 还代释放该任务持有的**已登记内核互斥锁**并把 TCB 标记退役（槽位可复用）；**特权/内核代码**故障仍整机停机；只接管 MemManage | `src/arch/armv7m/mpu.rs`（`MemoryManagement`）、`src/kernel/syscall.rs`（`release_user_mutexes_for_current`） |
-| [KI-037](#ki-037) | 🟨 **MITIGATED**（取证侧已加自动重连：`scripts/hw.sh` 仅在会话丢失签名时重连，`a0b701c`，用户 2026-12-23 授权；2026-12-23 05:03 实机 `尝试 1/3` 一次 60/60） | 低（仅取证基础设施，实机偶发；固件无缺陷） | F405 实机自测在既有的 `m7.iwdg_reset_and_cause` 阶段（停止喂狗等 IWDG 硬件复位）偶发被 `probe-rs attach` 判成 `Firmware exited unexpectedly: Exception`，会话在芯片复位瞬间丢失，后半段自测日志未输出；同命令同镜像重跑通过 → 判定为**瞬态基础设施失败**，不是固件缺陷 | `scripts/hw.sh`（attach 阶段）、`docs/evidence/f405-release-selftest-57-m2-2026-12-22-transient-attach-exception.log` |
+| [KI-037](#ki-037) | 🟨 **MITIGATED**（取证侧已加自动重连：`scripts/hw.sh` 仅在会话丢失签名时重连，`a0b701c`，用户 2026-12-23 授权；2026-12-23 05:03 实机 `尝试 1/3` 一次 60/60；**2026-12-23 13:5x IWDG 测试体系重构后，触发场景从 selftest 移到独立负向测试 `--iwdg-neg`，状态不变**） | 低（仅取证基础设施，实机偶发；固件无缺陷） | F405 实机自测在既有的 `m7.iwdg_reset_and_cause` 阶段（停止喂狗等 IWDG 硬件复位）偶发被 `probe-rs attach` 判成 `Firmware exited unexpectedly: Exception`，会话在芯片复位瞬间丢失，后半段自测日志未输出；同命令同镜像重跑通过 → 判定为**瞬态基础设施失败**，不是固件缺陷 | `scripts/hw.sh`（attach 阶段）、`docs/evidence/f405-release-selftest-57-m2-2026-12-22-transient-attach-exception.log` |
 | [KI-035](#ki-035) | 🗄 ARCHIVED（虚拟机偶发，按用户指示非修复第一要务） | 低（仅 QEMU 偶发，不影响硬件） | QEMU ARM **release** 自测偶发失败（压力连跑 40 次复现 2 次）：`sched.delay_accuracy` 偏晚 1–2 拍（疑似 `kernel/tickless.rs::prepare()/resume()` 与节拍中断非原子）、`api.task_cpu_time` 判据/快照竞态、`m7.per_task_stack_guard` 读到区域 0 未使能（根因未定） | `src/kernel/tickless.rs`（`prepare`/`resume`）、`src/selftest.rs`（`check_cpu_time`、`check_task_stack_guard`）、`docs/evidence/qemu-arm-release-flake-2026-12-20.log` |
 
 ---
@@ -229,6 +229,7 @@
 - **根因（定位到层次，未改代码）**：该测试会停止喂狗让 IWDG 触发芯片级复位，`probe-rs attach` 在复位发生的瞬间偶发丢失目标/把复位当作异常退出，`hw.sh` 因日志中没有"全部通过"结论行而判 exit 1。属取证工具与"自测中主动复位芯片"这一用例的时序脆弱性，不是固件行为错误；没有证据表明与 M2 改动相关（修复 H743 钩子与改名诊断字段后的最终提交在 F407 上同阶段一次通过）。
 - **规避/后续**：取证脚本遇到该阶段报 `Firmware exited unexpectedly` 时重跑一次即可；不把该次结果当作固件失败。若要根治可在 `scripts/hw.sh` 对 attach 进程在 IWDG 阶段的重连/重试增加处理，或把 IWDG 复位原因校验拆成独立模式——**不在 M2 范围**，仅登记。
 - **记录口径**：`results.jsonl` 保留原失败记录 `result = FAIL(transient infrastructure failure; superseded)`（与成功重跑记录成对，`STATUS.md` §5.1 同时列出两者）。
+- **2026-12-23 IWDG 测试体系重构后（状态不变，仍 🟨 MITIGATED）**：常规 selftest 里不再有"停喂狗让芯片复位"的步骤（正向 `m7.iwdg_feed` 只喂狗不复位），KI-037 的原始触发场景因此**从 selftest 移到独立负向测试**（`./scripts/hw.sh --iwdg-neg`）。负向测试在 IWDG 复位瞬间同样会丢调试器会话（`docs/evidence/f405-iwdg-neg-2026-12-23.log` 的第 1 次 attach 就是该签名），处理方式不变：`hw.sh` 自动重连，且**判定只认固件 Phase 2 打印的 `IWDG_NEG_RESULT`**，断连不算成功。本条**未被自动关闭**，也不因重构改写历史证据；后续若要做状态变更，需基于新的调查与明确授权。
 
 ### KI-035
 

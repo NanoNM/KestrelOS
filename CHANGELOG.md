@@ -9,6 +9,19 @@
 
 ## [Unreleased]
 
+- **IWDG 正负向测试体系重构（2026-12-23，M3 后续质量改进）**：把原来混在一个 `check_iwdg()` 里的「喂狗」与「停喂→复位→复位原因校验」拆开——
+  ① 常规 selftest 只跑正向 `m7.iwdg_feed`（`src/iwdg_test.rs::run_positive`：清复位标志 → 写 `.uninit` 标记 →
+  `iwdg::start(Div32,RLR=100)` → 5×40 ms 喂狗（200 ms > 101 ms 超时）→ 校验无意外复位/RLR/PR 读回/标记清理），
+  放在最后一条断言，结论打印后进入 `keepalive()` 喂狗保活（IWDG 启动后不能软件停止）；
+  ② 负向为**独立破坏性固件模式** feature `iwdg-negative` + `./scripts/hw.sh --iwdg-neg`（Phase 1 写标记/启动 IWDG/停止喂狗 →
+  真实 IWDG 硬件复位 → Phase 2 校验 `reset_cause()==IndependentWatchdog` 且 `RCC_CSR.IWDGRSTF` 置位 且标记有效；
+  标记在但无 IWDG 标志判 FAIL；断连不算成功，`hw.sh` 判 PASS/FAIL/INCONCLUSIVE）；
+  ③ 跨复位标记 `IwdgTestMarker{magic,version,test_id,phase,sequence,checksum(FNV-1a)}` 存 `.uninit`（NOLOAD，启动不清零；
+  不选备份寄存器，理由见设计文档）；④ `iwdg::CSR_IWDGRSTF` 公开。文档 `docs/architecture/iwdg-test-suite-{audit,design}.md`。
+  验证：QEMU ARM 45/45、RISC-V 35/35；F405 **三轮连续 selftest 64/64（同一固件 `87e0f20`，PASS_1&&PASS_2&&PASS_3）**
+  与 **独立负向测试 PASS**（`docs/evidence/f405-selftest-round{1,2,3}.log`、`docs/evidence/f405-iwdg-neg-2026-12-23.log`）。
+  KI-037 历史证据与状态未改（常规 selftest 不再触发 IWDG 复位，KI-037 的原发场景从 selftest 移到了独立负向测试）。
+
 - **M3-3 HAL 成熟化（2026-12-23）**：① 统一等待语义 `src/hal/block.rs`（`WaitMode::{Spin{limit}, Block{timeout}}` + `wait_until`/`wait_until_timed`；**有界自旋不当阻塞**：Block 在 ISR 里返回 `Err(Config)`），`hal::serial::{Read,Write}` 文档改正为有界自旋；② UART 完整帧配置：`UartConfig` 增 `word_bits(8/9)/parity(None/Even/Odd)/stop_bits(1/2)`，`platform::stm32f4::uart::init_cfg` 写 `CR1.M/PCE/PS` 与 `CR2.STOP`，`Serial::init_with`/`frame()` 接上；③ 事件驱动阻塞读 `Serial::read_block(buf, Timeout)`（每实例 `RX_EVENTS`，ISR 置位、任务 `Event::wait` 阻塞）与 `tx_flush_block`（如实标注为节拍轮询式阻塞）；④ DMA 生命周期/错误：`Stream::abort_checked`（返回是否真的停下）、`DmaMem2Mem::abort_checked/diagnostics`；**修 `dma::flag_mask()` 的 HISR 标志组偏移 bug（KI-038：stream6/7 在 bit16/22）**；⑤ 取证：`src/rtt.rs` 上行缓冲 8 KiB→16 KiB（避免日志 ~8 KiB 截断）、`scripts/hw.sh` attach 重连放宽为"无结论行即重连，最多 3 次"。自测新增 `hal.wait_semantics`、`m3.uart_frames`、`m3.uart_block_read`、`m3.dma_lifecycle_errors`；Timer PWM/Input Capture 只做评估（阻塞于硬件事实，见 `docs/architecture/m3-3-hal-maturity.md` §4）。验证：QEMU ARM 45/45（含纯度）、RISC-V 35/35、F405 实机 64/64 @ `b460d1e`（`docs/evidence/f405-release-selftest-64-m3-3-2026-12-23.log`；调试中间失败日志在 `docs/evidence/m3-3-dev/`）。
 
 - **M3-2 Kernel 成熟化（2026-12-23）**：新增 `src/kernel/percpu.rs`（`PerCpu<T>`/`MAX_CPUS=1`/`cpu_id`），`sched` 的 `TASKS/READY/CURRENT/COUNT/GUARDED_TASKS/IDLE_INDEX` 与 `port` 的 `CRITICAL_DEPTH/SWITCH_PENDING` 迁入 `PerCpu`（公开 API 与单核行为不变）；新增 `src/kernel/wait.rs`（`deadline_of`/`remaining_ticks`/`arm_wait`/`disarm_wait`/`wake_one`/`wake_all` 统一等待模型，`ipc::deadline_of` 委托）；新增 `src/kernel/event.rs`（`Event` 事件组）与 `src/kernel/mailbox.rs`（`Mailbox<WORDS>` 单槽邮箱），`WaitKind` 增 `Event`；selftest 增 `api.event_group`/`api.mailbox`/`kernel.percpu_single_core`（双 ISA）。验证：QEMU ARM 44/44（含纯度）、RISC-V 35/35（均 @ `22e9a77`）；F405 实机 release 自测 **60/60** @ `22e9a77`（`docs/evidence/f405-release-selftest-60-m3-2-2026-12-23.log`，日志头 `尝试 1/3` 一次通过；三条新断言 `api.event_group`/`api.mailbox`/`kernel.percpu_single_core` 实机 `[通过]`）。同轮先有两次 KI-037 瞬态 attach 失败（原始日志保留，`results.jsonl` 成对并标 superseded）→ 用户授权后 `scripts/hw.sh` 增加「仅在会话丢失签名时自动重连」（`a0b701c`，条件触发、判定口径不变，离线冒烟验证）。另：`22e9a77` 把轮转测试的 `RR_A_STACK`/`RR_B_STACK`（不参与 DMA）在 F4 下移入 `.ccmram` 以消除 `.bss` 溢出（release 链接通过，DMA 缓冲区仍在 SRAM）。

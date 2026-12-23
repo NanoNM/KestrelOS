@@ -82,6 +82,28 @@ M2 实机结论分级（细则见 `docs/architecture/m2-08-verification-system.m
 - **NOT VERIFIED（不得宣称，等外部硬件）**：SPI 数据面（`BIDIMODE/BIDIOE` 内部不回送 → `Err(Timeout)`；`CR2.DS` 写后读回 0）、SPI1 DMA 数据面（`Err(Bus)`，TX `TEIF`）、USART1 DMA 数据面（TX `TCIF` 不置，仅 `HTIF`、`NDTR=0` → `Err(Timeout)`；RX 观测跨次不稳定）、I2C 数据相位（ACK 之后、repeated START 成功后）、EXTI 真实引脚边沿。
 - **未覆盖**：H743 仅 `cargo check`（`install_in_isr` 补装无实机证据）；F405 在 `d6e98bb` 上未重跑（板子已换下，两次 `probe-rs download` 超时，无 RTT 日志）。
 
+## 3.8 IWDG 正负向测试体系重构取证（2026-12-23，M3 后续质量改进）
+
+| 日期 | commit | 板/构建 | 命令 | 结果摘要 | 日志 |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-23 13:59 / 14:00 / 14:01 | `87e0f20` | F405 release | `./scripts/hw.sh --chip f405 --selftest --speed 200 --timeout 40 --log …`（**同一固件连续三轮**） | **三轮全部 64/64 通过**（`PASS_1 && PASS_2 && PASS_3`）；每轮单次启动、**无复位**；正向断言 `m7.iwdg_feed started=true expect_timeout_ms~101 feeds=5 survived_ms=200 unexpected_reset=false reset_flags=0x00000000 no_new_reset=true marker_ok=true rlr_rb=100 pr_rb=3 ok=true` | `docs/evidence/f405-selftest-round{1,2,3}.log` |
+| 2026-12-23 13:55 | `87e0f20` | F405 release | `./scripts/hw.sh --chip f405 --iwdg-neg --speed 200 --timeout 20 --log …`（**独立破坏性负向测试**，不进常规 selftest） | **PASS**：Phase 1 `IWDG_NEG_PHASE1_WRITE`/`PHASE1_ARMED`（写标记 + 启动 IWDG + 停止喂狗）→ 真实 IWDG 硬件复位（会话在复位瞬间丢失；KI-037 签名）→ `hw.sh` 重连 → Phase 2 `reset_flags=0x24000000 cause=IndependentWatchdog iwdg_flag=true marker_ok=true cleared=true flags_cleared=true` → `IWDG_NEG_RESULT: PASS` | `docs/evidence/f405-iwdg-neg-2026-12-23.log` |
+
+说明：
+
+- 三轮连续 selftest 是任务书 §16 的**明确要求**（"必须连续执行三次、同一固件、各自独立日志"），
+  与 §4 的"一次测试记录一次、不做重复连跑（用户约定）"的例外：本次由用户书面要求三轮。
+- 负向测试的复位是**硬件 IWDG 超时复位**：代码里没有 `software_reset()`、没有 panic/fail_fast/异常路径；
+  Phase 2 的判据是 **标记有效 ∧ `RCC_CSR.IWDGRSTF` 置位**；标记在但无 IWDG 标志 → FAIL。
+  复位标志 `0x24000000` = `IWDGRSTF(bit29) | PINRSTF(bit26)`（PIN 来自烧录前的 `probe-rs reset`，
+  标志是累积的；`reset_cause()` 按 IWDG 优先级最高给出 `IndependentWatchdog`）。
+- 调试中间记录保留：`docs/evidence/iwdg-neg-dev-before-phase1-window-2026-12-23.log`（首次负向运行
+  attach 晚于复位，只抓到 Phase 2）、`docs/evidence/f405-selftest-round{1,2,3}-pre-phase1window.log`
+  （`87e0f20` 之前那三轮，固件仅负向 Phase 1 的打印时机不同）。
+- KI-037 的历史证据与状态**未改**（见 `docs/known-issues.md`）：重构后常规 selftest 不再触发 IWDG 复位，
+  原先的触发场景移到独立负向测试；负向测试在复位瞬间同样会丢调试器会话，由 `hw.sh` 重连与
+  "只认 `IWDG_NEG_RESULT`" 的判定处理。
+
 ## 4. 实机边界（不得越过）
 
 - **F407 的 T40（非特权应用）**只证明**数据区**（SRAM，MPU 区域 5）受控；该任务栈在 CCM，CCM 不受 MPU 检查 → 栈隔离由 QEMU/H743 证明。
