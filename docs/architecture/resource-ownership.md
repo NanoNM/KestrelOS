@@ -5,7 +5,7 @@
 > `GpioOutput`/`GpioInput` 并加引脚占用位图；SPI/I2C/UART 句柄 `!Copy` + 外设实例级占用；SPI/I2C 共享总线整段互斥；
 > DMA stream / IRQ 线占用登记。**仍未解决**（详见 [m1-2-ownership-design.md](m1-2-ownership-design.md) §14）：
 > 任务终止不 `Drop` 导致占用泄漏、句柄 `Drop` 不 deinit 外设、直调 Platform/Arch 可绕过登记、IRQ handler 仍无动态注册、
-> UART 无 TX/RX 拆分、I2C 无 repeated START、DMA 仅 MEM2MEM 阻塞、SMP 未实现。**当前规则以 M1.2 文档为准**：
+> UART 无 TX/RX 拆分、I2C repeated START（相邻 `Write→Read` 合并）自 M2-03 起支持（数据相位未验证）、DMA 仅 MEM2MEM 阻塞、SMP 未实现。**当前规则以 M1.2 文档为准**：
 > [m1-2-resource-audit.md](m1-2-resource-audit.md)（现状审计）+ [m1-2-ownership-design.md](m1-2-ownership-design.md)（设计与实施对照）。
 >
 > 以下为 M1.1 原文（历史快照）。

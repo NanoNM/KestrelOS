@@ -9,6 +9,21 @@
 
 ## [Unreleased]
 
+- **M3-4 Driver 生态：审计 / 设计 / 基础设施（2026-12-23，M3-4-A/B/C）**：
+  ① **A 审计** `docs/architecture/m3-4-driver-audit.md` + 真实硬件盘点 `docs/evidence/f405-hardware-inventory-2026-12-23.md`
+  （只读 SWD/Flash：`FLASH_SIZE=0x0400`=1024 KiB、Flash 只有 KestrelOS 固件；**板载器件 0 个已确认** → **M3-4-D 硬件事实阻塞**，不虚构器件）；
+  ② **B 设计** `docs/architecture/m3-4-driver-design.md`：Device 不引入 trait 框架（设备 = 驱动泛型 struct +
+  `drivers::device::{DeviceState,DeviceHealth}`）；Bus 复用既有 `SharedSpiBus`/`SharedSpiDevice`/`SharedI2c`/`I2cDevice`/`CsSpiDevice`/`BusLock`/`reclaim`；
+  ③ **C 基础设施**（`0c570a6`）：`hal::lock::BusLock::acquire_timeout`+`timeouts()`（等锁超时→`HalError::Timeout`，不新增错误变体）、
+  `hal::slot::SharedSlot<T>`（发布一次→多任务共享 `&'static`；不改 `applications::DeviceSlot`）、
+  `hal::bus::RecoverableBus`+`SharedI2c::recover()/recover_timeout()`（取锁后委托；**SPI 总线级恢复 NOT IMPLEMENTED**）、
+  `SharedSpiDevice` CS 约束收紧为 `OutputPin + StatefulOutputPin` + 事务前**孤儿片选归位** + `cs_orphans()` + `transaction_timeout`、
+  `drivers::device::{DeviceState,DeviceHealth}`、`boards/kestrel_f405/devices.rs`（`DeviceLink`/`DeviceSpec`/**空** `DEVICES`）+ `Board::devices()`、
+  `run.sh --check` 增两条分层 grep + **Driver 独立性跨 ISA 编译检查**（RISC-V+hal 目标编译 drivers）；
+  ④ **文档口径修正**：I2C repeated START 自 M2-03 起已支持相邻 `Write→Read` 合并（此前 `hal/i2c.rs` 与多份文档写「不支持」），本次统一改正，历史条目只加注；
+  ⑤ **固定容量表**：`TRACKED_MUTEXES` 16→24、`MAX_WAIT_OBJECTS` 32→48（新静态锁/信号量占满表会导致任务终止代释放/等待位清理失效）；
+  ⑥ **验证**：F405 实机 `73/73` 连续三轮 + IWDG 负向 PASS；QEMU ARM `51/51`；RISC-V `35/35`。
+
 - **IWDG 正负向测试体系重构（2026-12-23，M3 后续质量改进）**：把原来混在一个 `check_iwdg()` 里的「喂狗」与「停喂→复位→复位原因校验」拆开——
   ① 常规 selftest 只跑正向 `m7.iwdg_feed`（`src/iwdg_test.rs::run_positive`：清复位标志 → 写 `.uninit` 标记 →
   `iwdg::start(Div32,RLR=100)` → 5×40 ms 喂狗（200 ms > 101 ms 超时）→ 校验无意外复位/RLR/PR 读回/标记清理），
@@ -64,7 +79,7 @@
 
 - **架构重构 M1（2026-12-22）**：备份（git bundle + 源码快照，`docs/architecture/backup-record.md`）；新增 **Board 层** `boards/kestrel_f405/`（LED1 PB12 / LED2 PB13 / BUTTON PD8 / USART1 / SPI1 / I2C1 资源与能力声明，`Board::take/led_output/button_input`）与仅仿真的 `boards/qemu_mock/`（feature `board-kestrel-f405`、`board-qemu-mock`）；新增 **Driver 层** `drivers/official/jedec_id.rs`（只依赖 `hal::SpiDevice`，mock 验证，实机数据 `NOT VERIFIED`）；应用目录 `user/` → **`applications/`**（`applications/examples/my_led.rs` 改用 Board 资源，任务/行为不变）；`run.sh --check` 新增 drivers/boards/applications 纯度检查；`run.sh` 修复 bash 3.2 下空 `BUILD_ARGS` 的 unbound 报错；新增架构文档 `docs/architecture/{architecture-spec,module-boundaries,board-design,platform-design,driver-design,application-development,current-architecture}.md`。
 - **架构加固 M1.1（Architecture Hardening，2026-12-22）**：Board feature 互斥/合法性由 `src/lib.rs` 三组 `compile_error!` 强制（两 Board 同选、`board-qemu-mock` + 硬件平台、`app` 无 Board 一律编译失败）；`scripts/hw.sh --chip h743 --app` 提前明确拒绝（H743 尚无 Board）；H743 `--selftest`（`hal,selftest`，无 Board）修复编译并如实标 `board=n/a`；F405 自测日志文件名口径修正为 `49-board`；新增 `docs/architecture/resource-ownership.md`（Board 资源所有权**审查**，多项未解决）、`docs/architecture/multicore-constraints.md`（多核架构约束 C1–C7，**仅约束、不实现 SMP**）与 Board feature 编译矩阵证据 `docs/evidence/m1-1-board-feature-matrix-2026-12-22.log`。
-- **资源所有权 M1.2（Resource Ownership，2026-12-22）**：Board→Task 所有权链路闭环 —— `Board::claim()` 全局唯一 + `Board: !Copy` + `split()` move-only 资源包装（消费式 `into_output/into_input/into_bus/into_parts/into_device/into_serial/into_i2c`）；GPIO `GpioOutput`/`GpioInput`（`!Copy`、输入输出 trait 分离、模式转换保留占用）+ `hal::pin::{PinClaim, PeripheralClaim}` 占用位图；SPI/I2C/UART 句柄 `!Copy` 并占用外设实例+引脚，`SharedSpiBus`/`SharedSpiDevice` 一总线多设备整段事务持锁（错误路径尽力 flush 后释放 CS 并解锁），`SharedI2c`+固定地址 `I2cDevice`（repeated START **不支持**）；`DmaMem2Mem::claim` + `StreamClaim`；`hal::irq::Claim` + `stm32f4::IrqLine`（**无动态 handler 注册框架**）；`applications::DeviceSlot<T>` 一次性句柄交接，`my_led` 三个任务各自只拿自己的 LED1/LED2/BUTTON 句柄、不再 `Board::take()`。审计/设计文档 `docs/architecture/m1-2-resource-audit.md`、`docs/architecture/m1-2-ownership-design.md`。未实现/风险见设计 §14。
+- **资源所有权 M1.2（Resource Ownership，2026-12-22）**：Board→Task 所有权链路闭环 —— `Board::claim()` 全局唯一 + `Board: !Copy` + `split()` move-only 资源包装（消费式 `into_output/into_input/into_bus/into_parts/into_device/into_serial/into_i2c`）；GPIO `GpioOutput`/`GpioInput`（`!Copy`、输入输出 trait 分离、模式转换保留占用）+ `hal::pin::{PinClaim, PeripheralClaim}` 占用位图；SPI/I2C/UART 句柄 `!Copy` 并占用外设实例+引脚，`SharedSpiBus`/`SharedSpiDevice` 一总线多设备整段事务持锁（错误路径尽力 flush 后释放 CS 并解锁），`SharedI2c`+固定地址 `I2cDevice`（repeated START **M1.2 时不支持**；M2-03 起支持相邻 `Write→Read` 合并）；`DmaMem2Mem::claim` + `StreamClaim`；`hal::irq::Claim` + `stm32f4::IrqLine`（**无动态 handler 注册框架**）；`applications::DeviceSlot<T>` 一次性句柄交接，`my_led` 三个任务各自只拿自己的 LED1/LED2/BUTTON 句柄、不再 `Board::take()`。审计/设计文档 `docs/architecture/m1-2-resource-audit.md`、`docs/architecture/m1-2-ownership-design.md`。未实现/风险见设计 §14。
 
 ### Added
 

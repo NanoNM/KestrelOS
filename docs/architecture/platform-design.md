@@ -42,7 +42,7 @@ Platform 负责某个 MCU 家族或某个仿真机的**寄存器级事实与实�
 | GPIO `OutputPin/StatefulOutputPin/InputPin` | `hal::stm32f4::{GpioOutput,GpioInput}`（M1.2：分离、`!Copy`、`PinClaim` 占用） | `platform::gpio`（经 `PinMap`） | ✅ `m7.hal_stm32f4 gpio=true`（含重复占用拒绝/模式转换）、`m7.gpio_alt_and_nvic` |
 | `SpiBus<u8>` | `hal::stm32f4::Spi` | `platform::stm32f4::spi`（H7） | ✅ `spi=true`（发送/全双工/flush/寄存器） |
 | `SpiDevice<u8>` + 片选 | `hal::stm32f4::SpiDeviceCs`（`spi_device(bus, cs: GpioOutput)`，独占）或 `hal::spi::SharedSpiDevice`（`SharedSpiBus::device`，共享总线整段持锁） | `Spi` + `GpioOutput` + `DwtDelay` | ✅ `spidev=true`、`shared_spi=true`（SPI1 + PA4/PB0，M1.2）；**CS 独占 ≠ 总线安全** |
-| `I2c<SevenBitAddress>` | `hal::stm32f4::I2c` | `platform::stm32f4::i2c`（H8） | ✅ 配置+NoAck 路径 `i2c=true`；`write/read` 数据 **`NOT VERIFIED`**（无从器件，`transaction` 为逐条写/读无 repeated START） |
+| `I2c<SevenBitAddress>` | `hal::stm32f4::I2c` | `platform::stm32f4::i2c`（H8） | ✅ 配置+NoAck 路径 `i2c=true`；`write/read` 数据 **`NOT VERIFIED`**（无从器件；`transaction` 自 M2-03 起对相邻 `Write→Read` 合并为 repeated START，数据相位仍未验证） |
 | `serial::{Read,Write}` | `hal::stm32f4::Serial` | `platform::stm32f4::uart`（H6） | ✅ `serial=true`（写/flush/BRR/读超时）；轮询，无中断/DMA |
 | `DelayNs` | `hal::stm32f4::DwtDelay` | `platform::cycles()/core_clock_hz()`（DWT） | ✅ `delay=true(dt≈168000 cy)` |
 | `dma::MemCopy` | `hal::stm32f4::DmaMem2Mem` | `platform::stm32f4::dma`（H9，DMA2 MEM2MEM） | ✅ `dma=true`；外设方向 **`NOT VERIFIED`/未接入** |

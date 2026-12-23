@@ -93,7 +93,7 @@ runtime::boot()
 - 独占：`hal::stm32f4::I2c`（`!Copy`，占 I2C 实例 + SCL/SDA；`init` 重复返回 `Err(Config)`；Drop 释放占用，硬件保持使能——未做 `deinit`）。
 - 共享：`src/hal/i2c.rs`：`SharedI2c<B> { lock: BusLock, bus: UnsafeCell<B> }`；`device(addr7) -> I2cDevice<'_,B>`（固定地址，`!Copy`）；`with_bus`（持锁；不得重入）、`contention()`、`is_locked()`。
 - 互斥粒度：`I2cDevice::transaction` 对**整个 operations 切片**持锁（`BusLock`，内核 Mutex），期间无其它任务能驱动总线；trait 方法传入的 `address` 必须等于句柄固定地址，否则 `Err(HalError::Config)`（不发生事务）。
-- **repeated START：不支持**（`NOT IMPLEMENTED`）。底层 `platform::stm32f4::i2c` 的 `write`/`read` 各自产生完整 START…STOP；`transaction` 是按序执行多条独立事务 + 全程总线锁，不是合并事务；`[Write, Read]` 不等价于 repeated START。`MockI2c::write_read` 只是 mock 的寄存器读模型。本板无 I2C 从器件（`has_i2c_devices=false`），数据收发实机 `NOT VERIFIED`。
+- **repeated START（M1.2 当时：不支持）**（`NOT IMPLEMENTED`）。**〔M3-4-C 文档注：M2-03 起 `hal::stm32f4::I2c::transaction` 已把相邻 `Write → Read` 合并为一次 repeated START；本条保留 M1.2 当时结论不改〕**。底层 `platform::stm32f4::i2c` 的 `write`/`read` 各自产生完整 START…STOP；`transaction` 是按序执行多条独立事务 + 全程总线锁，不是合并事务；`[Write, Read]` 不等价于 repeated START。`MockI2c::write_read` 只是 mock 的寄存器读模型。本板无 I2C 从器件（`has_i2c_devices=false`），数据收发实机 `NOT VERIFIED`。
 
 ## 7. UART（M12-05，已实现/规则明确）
 
@@ -181,7 +181,7 @@ runtime::boot()
 - **中断/任务边界**：`BusLock` 是内核 Mutex，只在任务上下文有效（需当前任务）；ISR 内取锁/阻塞操作不允许。单核假设，无 SMP/跨核互斥/IPI。
 - **共享总线/多任务**：`SharedSpiBus`/`SharedI2c` 的整段互斥由内核 Mutex 提供（优先级继承/阻塞/非递归）；等待者优先级继承的开销、无超时永久等待；跨任务共享需静态存放总线（`DeviceSlot::lease`），示例应用未使用，仅 HAL 层/自测验证（mock + F405 实机单任务交替事务），**未**做双任务并发压测。
 - **UART**：无 TX/RX split、无中断/DMA 接收/发送、无环形缓冲；跨任务共享需应用显式串行化。
-- **I2C**：无 repeated START；`transaction` 是多条独立事务 + 总线锁；无真实从器件，数据通路 `NOT VERIFIED`。
+- **I2C**：无 repeated START（**〔M3-4-C 注：M2-03 起已支持相邻 `Write → Read` 合并〕**）；`transaction` 是多条独立事务 + 总线锁；无真实从器件，数据通路 `NOT VERIFIED`。
 - **DMA**：仅 DMA2 MEM2MEM 阻塞单流；无外设方向 DMA/异步/中断/队列/FIFO/循环模式。
 - **SPI/Ownership 的物理边界**：Board 只描述 PA4 一路 CS；F405 "共享总线两设备"用空闲 PB0 演示；真实 SPI Flash 未接，JEDEC 仍 mock 回环 `Ok(JedecId{0,0,0})`。
 - **Mock 差异**：`MockPin` 不参与物理引脚位图；QEMU 通过只证明类型层/位图逻辑/mock 总线语义，不能替代实机 GPIO 证据。

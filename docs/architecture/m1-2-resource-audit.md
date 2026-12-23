@@ -114,7 +114,7 @@ USART/SPI/I2C/DMA/IRQ 资源。mock 的 SPI/I2C/UART/DMA/IRQ 测试桩由自测�
 1. Board 如何做到只能成功获取一次，且传递/拆分不产生副本？
 2. GPIO 如何用类型区分输入/输出/复用，并在 HAL 层拒绝同一物理引脚的第二次占用？`embedded-hal` 1.0 trait 方向如何保持？
 3. SPI 总线如何去掉 `Copy`，同时支持"一条总线多个片选设备"？如何保证 CS 拉低→传输→CS 拉高的整个窗口互斥？出错时 CS 与锁如何恢复？
-4. I2C 总线唯一所有权与多设备共享机制？`transaction` 是否互斥？repeated START 现状（不支持，不得虚报）？
+4. I2C 总线唯一所有权与多设备共享机制？`transaction` 是否互斥？repeated START 现状（不支持，不得虚报）？（M3-4-C 注：M2-03 起已支持相邻 `Write→Read` 合并）
 5. UART 实例唯一、重复 init 拒绝、TX/RX 生命周期与阻塞/共享规则？
 6. DMA stream 如何分配/占用？缓冲区、完成状态、错误/超时的生命周期边界在哪？哪些只是设计而非已实现？
 7. IRQ 如何登记占用、防止重复注册？handler 注册框架现状如何如实描述？任务/ISR 边界规则？

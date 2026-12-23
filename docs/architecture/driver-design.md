@@ -1,5 +1,7 @@
 # Driver 层设计（driver-design）
 
+> **M3-4 更新（2026-12-23）**：Driver 生态的设备模型/总线语义/配置入口/验证方法以 [`m3-4-driver-design.md`](m3-4-driver-design.md)（设计）与 [`m3-4-driver-audit.md`](m3-4-driver-audit.md)（审计）为准；本文保留 M1 的分层规则与 `drivers/official/jedec_id.rs` 的说明。M3-4 新增：`drivers/device.rs`（`DeviceState`/`DeviceHealth`）；**仍没有任何真实器件驱动**（M3-4-D 硬件事实阻塞：板上 0 个器件被确认，不得按常见飞控配置推测）。
+
 > 状态：M1 新增 `drivers/`：`drivers/mod.rs`、`drivers/official/mod.rs`、`drivers/official/jedec_id.rs`。
 > `drivers/user/` **尚未创建**（为用户私有驱动预留的目录名，见 §6）。
 

@@ -588,3 +588,57 @@ cargo +stable check --target riscv32imac-unknown-none-elf --no-default-features 
 - 多核约束：[`multicore-constraints.md`](multicore-constraints.md)
 - 证据格式与口径：[`m2-08-verification-system.md`](m2-08-verification-system.md)
 - 硬件盘点（本次）：[`../evidence/f405-hardware-inventory-2026-12-23.md`](../evidence/f405-hardware-inventory-2026-12-23.md)
+
+---
+
+## 15. M3-4-C 实施与验收（2026-12-23，代码提交 `0c570a6`；首席架构师 Q1–Q9 全部批准后执行）
+
+### 15.1 落地对照（§10 清单 → 实际）
+
+| 编号 | 结果 | 落地位置 | 与设计的差异 / 备注 |
+| --- | --- | --- | --- |
+| C1 | ✅ | `src/hal/lock.rs`(`acquire_timeout`/`timeouts`)、`spi.rs`(`transaction_timeout`)、`i2c.rs`(`transaction_timeout`/`recover_timeout`)、`i2c.rs`(`SharedI2c::lock_timeouts`)、`spi.rs`(`SharedSpiBus::lock_timeouts`) | `SharedSpiDevice` 内部抽出 `transaction_locked`（等锁方式参数化 + 孤儿归位）；trait 实现继续永久等待 |
+| C2 | ✅ | `src/hal/slot.rs`、`hal/mod.rs` 导出 | 未改 `applications::DeviceSlot`（Q3） |
+| C3 | ✅ | `src/hal/bus.rs`、`i2c.rs`、`stm32f4.rs`(`RecoverableBus for I2c`)、`mock.rs`(`RecoverableBus for MockI2c`，新增 `recovers`/`fail_recover`) | **SPI 总线级恢复未实现**（NOT IMPLEMENTED，按设计）；`I2c::recover()` 仍无 9 脉冲 |
+| C4 | ✅ | `src/hal/spi.rs`（`StatefulOutputPin` 约束、`cs_orphans`、归位、`transaction_timeout`） | 归位**只在确实为孤儿时写**（避免正常路径多写一次、也保证既有片选历史断言不变）；`CsSpiDevice` 不变 |
+| C5 | ✅ | `drivers/device.rs`、`drivers/mod.rs` 文档 | 未新增任何设备 trait/注册表（§4.1） |
+| C6 | ✅ | `src/hal/i2c.rs` 模块文档 + 9 个文档文件（§9.3 清单）；历史条目只加注 | 另同步 `docs/architecture/m1-2-resource-audit.md` 的一处审计提问（加注） |
+| C7 | ✅ | `run.sh --check`：drivers 禁 `crate::board`/`board::`；boards 禁 `crate::drivers`/`drivers::`；**跨 ISA 编译检查**（`cargo check --target riscv32imac-unknown-none-elf --no-default-features --features arch-riscv32,platform-qemu-virt-riscv32,hal`） | 方法与负例验证见 `docs/evidence/m3-4-b-driver-independence-method-2026-12-23.log` |
+| C8 | ✅ | `boards/kestrel_f405/devices.rs`（`DeviceLink`/`DeviceSpec`/`DEVICES = &[]`）、`mod.rs`（`devices()` + 重导出） | **空表**：硬件盘点未确认任何器件；`m34.board_devices` 实测 `devices=0` |
+| C9 | ⏸ 未做 | — | 触发条件（D 需要寄存器映射 mock 桩）未满足：D 仍被硬件事实阻塞 |
+
+### 15.2 设计外但必需的改动（如实记录）
+
+新增的静态总线锁/信号量把内核两张**固定容量静态表**占满，导致既有断言回归（真实回归，不是 flake）：
+
+| 表 | 原值 | 新值 | 回归现象（QEMU ARM 实测） | 说明 |
+| --- | --- | --- | --- | --- |
+| `kernel::sync::TRACKED_MUTEXES` | 16 | **24** | `api.task_terminate_other`：`lock_released=false` | 表只追加不回收；后获取的锁无法登记 → 任务终止不能代释放 |
+| `kernel::waitreg::MAX_WAIT_OBJECTS` | 32 | **48** | 同一断言：`dead_not_woken=false` | 对象登记失败 → 终止时等待位残留 → 名额被交给已退役任务 |
+
+另：`m34` 的三个临时任务在 `give()` 之后才 `task_delete_self()`，orch（优先级 7）会立刻抢占继续，导致它们之后在别的断言里退役、打乱 `live_task_count` 期望 → 新增 `wait_retired()` 等它们真正 DORMANT/retired。
+
+**这是固定容量静态表的真实边界**：任何新增的静态锁/等待对象都会消耗一格且永不归还。两表共 +160 B 静态 RAM；M3-4-D 若再引入新静态锁/信号量，需要重新核对容量。
+
+### 15.3 验证结果（绑定 `0c570a6`）
+
+| 平台 / 模式 | 结果 | 计数变化 | 日志 |
+| --- | --- | --- | --- |
+| F405 实机 release selftest（×3 连续） | ✅ `73/73` ×3 | 64 → **73**（+9：`m34.lock_timeout`/`m34.shared_slot`/`m34.device_health`/`m34.spi_cs_orphan`/`m34.spi_lock_timeout`/`m34.i2c_recover`/`m34.board_devices`/`m34.i2c_recover_hw`/`m34.spi_cs_orphan_hw`） | `docs/evidence/f405-selftest-c-round1.log`、`docs/evidence/f405-selftest-c-round2.log`、`docs/evidence/f405-selftest-c-round3.log` |
+| F405 实机 IWDG 独立负向 | ✅ `IWDG_NEG_RESULT: PASS` | 回归项 | `docs/evidence/f405-iwdg-neg-c-2026-12-23.log` |
+| QEMU ARM debug selftest | ✅ `51/51` | 45 → **51**（+6 `m34.*`；`board_devices` 只在 F405 Board 下编译） | `docs/evidence/qemu-arm-selftest-m3-4-c-2026-12-23.log` |
+| QEMU RISC-V debug selftest | ✅ `35/35` | 不变（RISC-V 自测不启用 `hal`） | `docs/evidence/qemu-riscv-selftest-m3-4-c-2026-12-23.log` |
+| `./run.sh --check`（QEMU ARM 路径） | ✅ 四项 OK（kernel/HAL/Board·Driver 纯度 + 跨 ISA 编译检查） | — | 同上 QEMU ARM 日志头部 |
+| F405 release 链接 | ✅ `.bss` 末址 `0x2001e728`（余 6 360 B）、`.ccmram` 末址 `0x10009000`、`.text` 259 156 B | — | 本机 ELF 读段统计 |
+
+**实机断言（不只是 mock）**：`m34.i2c_recover_hw`（真实 I2C1：`recover()`/`recover_timeout()` 成功、恢复后 `SR2.BUSY=0`、`CCR=210`、锁未持有）；`m34.spi_cs_orphan_hw`（真实 SPI2 + PB1 片选：孤儿片选归位、第二次不再归位、统计 1/1/1）。
+
+### 15.4 风险与未完成（如实）
+
+1. **M3-4-D 仍阻塞**（板上 0 个已确认器件）；未做 I2C 全地址枚举（用户 2026-12-23 指示）、未写任何传感器驱动、未虚构器件。
+2. SPI 总线级恢复 `NOT IMPLEMENTED`；`I2c::recover()` 仍无 9 个 SCL 脉冲消死锁。
+3. 孤儿片选归位只保证**下一笔事务**自愈；被终止任务那一笔可能半帧（契约仍是「持有共享总线事务的任务不得被终止」，§5.4）。
+4. `m34` 的实机断言会占住 SPI2/I2C1 到 selftest 结束（与 M2 的 `SHARED_SPI` 同模式；后续断言不依赖它们）。
+5. 固定容量表（互斥锁登记/等待对象登记）已扩容一次，见 §15.2。
+6. 仍未验证（等硬件）：I2C 数据相位、SPI 数据面、外设方向 DMA 数据面、`SharedI2c` 多设备实机并发。
+7. C9 未做（触发条件未满足）。

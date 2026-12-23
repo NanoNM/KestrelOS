@@ -116,7 +116,7 @@ Board/Driver/Application（也不依赖 HAL，见 §5 机械检查）。
 | Board | 全局只成功 `claim()` 一次；`Board: !Copy`，字段私有；只经 `split()` 得到 move-only 资源包装并消费一次 | `AtomicBool` + 类型层 | `claim` 永久占用（直到复位）；Runtime 失败即停机 |
 | GPIO | 同一物理引脚同一时刻只有一个 `GpioOutput` 或 `GpioInput`；输入/输出 trait 分离；`into_input/into_output` 保留占用 | `hal::pin::PinClaim`（原始 `(port,pin)` 位图）+ `!Copy` 句柄 | mock 引脚不进位图；复用（AF）只由外设 init 占用；Drop 释放后可重占；直调 `platform::gpio` 可绕过 |
 | SPI | 总线 `!Copy`；独占 `CsSpiDevice` 或 `SharedSpiBus::device` 多设备；事务整段（CS 有效→传输→flush→CS 释放）持锁；出错也释放 CS（先尽力 flush）并解锁 | `PeripheralClaim`+3 `PinClaim`+`BusLock`（内核 Mutex，优先级继承） | 无总线仲裁/队列/异步/DMA；共享总线跨任务需 `DeviceSlot::lease` 静态存放；示例应用未用，仅 HAL+自测验证（单任务交替，无并发压测） |
-| I2C | 总线 `!Copy`；独占 `I2c` 或 `SharedI2c::device(addr)`；`transaction` 整段持锁；地址不匹配 `Err(Config)` | `PeripheralClaim`+2 `PinClaim`+`BusLock` | **repeated START 不支持**；`[Write,Read]` 是两条独立事务；无真实从设备 |
+| I2C | 总线 `!Copy`；独占 `I2c` 或 `SharedI2c::device(addr)`；`transaction` 整段持锁；地址不匹配 `Err(Config)` | `PeripheralClaim`+2 `PinClaim`+`BusLock` | **相邻 `Write→Read` 合并为 repeated START**（M2-03 起：`should_merge_write_read` + `hal::stm32f4::I2c::write_read`）；其它组合仍是独立事务；无真实从设备 → 数据相位 `NOT VERIFIED` |
 | UART | `Serial: !Copy`；`init` 占实例+2 引脚；TX/RX 同一句柄；polling blocking 不变 | `PeripheralClaim`+2 `PinClaim` | **无 TX/RX split**、无中断/DMA；`Drop` 只释放占用不关闭 USART；跨任务共享由应用串行化 |
 | DMA | `DmaMem2Mem::claim(index)` 占 DMA2 stream；`!Copy`；缓冲借用至阻塞完成；超时/错误先 disable | `hal::dma::StreamClaim`（控制器×8 stream） | 仅 DMA2 MEM2MEM 阻塞；无外设方向/异步/中断/队列 |
 | IRQ | `hal::irq::Claim`/`stm32f4::IrqLine` 占一条线；重复 claim 拒绝；操作只作用于自己的线；`claim` 不自动使能；Drop 只释放登记 | `Claim` 位图（256 线） | **无动态 handler 注册框架**（静态向量表）；Drop 不 disable；`arch::nvic`/`uart::enable_rx_irq` 仍可绕过；无外设 claim 自己的 IRQ |

@@ -1,0 +1,105 @@
+== 构建（arch=riscv, profile=debug, mode=selftest, lang=默认, features=platform-qemu-virt-riscv32,selftest）==
+warning: static `KILL_SEM` is never used
+   --> src\selftest.rs:330:8
+    |
+330 | static KILL_SEM: Semaphore = Semaphore::new(0);
+    |        ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: static `KILL_LOCK` is never used
+   --> src\selftest.rs:332:8
+    |
+332 | static KILL_LOCK: Mutex = Mutex::new();
+    |        ^^^^^^^^^
+
+warning: static `KILL_STAGE` is never used
+   --> src\selftest.rs:334:8
+    |
+334 | static KILL_STAGE: AtomicU32 = AtomicU32::new(0);
+    |        ^^^^^^^^^^
+
+warning: static `KILL_REUSE_RAN` is never used
+   --> src\selftest.rs:336:8
+    |
+336 | static KILL_REUSE_RAN: AtomicU32 = AtomicU32::new(0);
+    |        ^^^^^^^^^^^^^^
+
+warning: static `KILL_WAITER_GOT` is never used
+   --> src\selftest.rs:338:8
+    |
+338 | static KILL_WAITER_GOT: AtomicU32 = AtomicU32::new(0);
+    |        ^^^^^^^^^^^^^^^
+
+warning: `KestrelOS` (lib) generated 5 warnings
+    Finished `dev` profile [optimized + debuginfo] target(s) in 0.03s
+
+== 启动 QEMU: qemu-system-riscv32（arch=riscv）==
+================================
+Kestrel RTOS
+架构：RISC-V RV32IMAC / QEMU virt (M-mode)
+里程碑 M1：启动成功
+================================
+里程碑 M2：节拍源已启动（200 Hz）
+M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+--------------------------------
+自测套件
+  [通过] sched.priority_order
+  延时精度     : 实测 5 tick（期望 5）
+  [通过] sched.delay_accuracy
+  轮转观测     : A=6957319 B=8106707，窗口内切换 9 次
+  [通过] sched.round_robin_fairness
+  [通过] sched.time_slice_preempts
+  [通过] ipc.full_returns_full_without_overwrite
+  [通过] ipc.empty_returns_empty
+  [通过] ipc.immediate_timeout
+  延时精度     : 实测 3 tick（期望 3）
+  [通过] ipc.blocking_timeout_accuracy
+  [通过] ipc.blocking_receive_woken_by_sender
+  [通过] sched.wake_preempts_lower_priority
+  节拍通道     : 取出 3 / 丢弃 0
+  [通过] ipc.isr_tick_events
+  [通过] ipc.blocking_send_woken_by_receiver
+  [通过] ipc.close_wakes_blocked_receiver
+  [通过] ipc.operations_on_closed_queue_fail
+  [通过] sync.semaphore_timeout
+  [通过] sync.semaphore_give_wakes
+  [通过] sync.semaphore_counting
+  [通过] sync.mutex_inherits_priority
+  [通过] sync.pi_prevents_inversion
+  [通过] sync.mutex_handoff_releases_cleanly
+  [通过] sync.mutex_chained_inheritance
+  [通过] sync.mutex_chained_handoff_restores
+  [diag] task_create created=true param_seen=0x5a too_big_rejected=true tasks=17
+  [通过] api.task_create_with_param
+  [diag] set_priority armed=true lowered=true preempted=true restored=true prio_ok=true
+  [通过] api.set_self_priority_preempts
+  [diag] delay_periodic rounds=5 period=4 total=20 expected=20 last_err=0
+  [通过] api.delay_periodic_no_drift
+  [diag] task_stats app_param idx=16 state=BLOCKED prio=2 eff=2 stack=86/1024 guard=true switches_out=2
+  [diag] task_stats self idx=0 state=RUNNING prio=7 eff=7 stack=270/1536 guard=true switches_out=44
+  [通过] api.task_stats_snapshot
+  [diag] delete created=true lock_taken=true exited=true slot=17 lock_released=true tracked=3->4 live=17->17 reuse_create=true reuse_slot=17 slot_reused=true stack_reused=true pool_bits=2 live_now=18
+  [通过] api.task_delete_reuse
+  [diag] stack_classes cleared=true created=true classes_ok=true caps=256/512/1024 found=3 ran=true distinct=true used_during=0x000015 freed=3 used_after=0x000000 small_freed=true medium_freed=true large_freed=true retired_ok=true live=16
+  [通过] api.stack_size_classes
+  [diag] notification created=true armed=true count=3 bits=0xb timed_out_ticks=3 cleared=true done=true invalid_ok=true retired=true live_back=true
+  [通过] api.task_notification
+  [diag] k8 rec_ok=true to_held=true to_timeout ok=true ticks=3 prio_restored=true released=true rec_timeout ok=true ticks=3 depth_intact=true released=true immediate_ok=true
+  [通过] api.recursive_mutex_and_lock_timeout
+  [diag] timer svc=16 svc_registered=true registered=true p_started=true o_started=true periodic_fires=3 oneshot_fires=1 cb_ctx_is_service=true param=0x42 periodic_ok=true oneshot_ok=true stopped_ok=true reset_left=3 reset_ok=true stop_requested=true svc_gone=true service_cleared=true
+  [通过] api.software_timer
+  [diag] cpu_time created=true running=true elapsed=10 spin_delta=10 orch_delta_while_sleeping=0 spin_ok=true retired=true stable_after_retire=true same_entry=true live_back=true
+  [通过] api.task_cpu_time
+  [diag] m3_event open=true try_all=true try_any=true try_miss=true wait_any=true wait_miss=true wait_clear=true bit_api=true ok=true
+  [通过] api.event_group
+  [diag] m3_mailbox empty=true post1=true full=true take1=true take_empty=true post2=true post_full=true take2=true counters=true ok=true
+  [通过] api.mailbox
+  [diag] m3_percpu capacity=1 cpu_id=0 ok=true
+  [通过] kernel.percpu_single_core
+--------------------------------
+  自测结果     : 35/35 通过
+自测结论：全部通过
+
+== 自测结束：QEMU 退出码 0 ==
+OK: 自测通过

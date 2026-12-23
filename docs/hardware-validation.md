@@ -104,6 +104,18 @@ M2 实机结论分级（细则见 `docs/architecture/m2-08-verification-system.m
   原先的触发场景移到独立负向测试；负向测试在复位瞬间同样会丢调试器会话，由 `hw.sh` 重连与
   "只认 `IWDG_NEG_RESULT`" 的判定处理。
 
+## 3.9 M3-4-C Driver 基础设施取证（2026-12-23，`0c570a6`）
+
+| 日期 | commit | 构建 | 命令 | 结果 | 日志 |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-23 16:02 | `0c570a6` | release | `./scripts/hw.sh --chip f405 --selftest --speed 200 --timeout 60` | **73/73** 通过（轮 1/3）；新增 9 条断言：`m34_lock_timeout … timeouts=1 contention=1 released=true reacquired=true ok=true`、`m34_shared_slot … child_saw=true ok=true`、`m34_device_health … ok=true`、`m34_spi_cs_orphan … orphan1=true hist1=true ok=true`、`m34_spi_lock_timeout … timed_out=true no_cs_effect=true counted=true ok=true`、`m34_i2c_recover rec1=true state1=true fail1=true fail2=true rec2=true state2=true lock_free=true tx_ok=true ok=true`、`m34_board_devices devices=0 empty=true shape_ok=true ok=true`、`m34_i2c_recover_hw rec1=true rec2=true busy_clear=true ccr_ok=true lock_free=true ok=true`（真实 I2C1）、`m34_spi_cs_orphan_hw spi2=ok cs_orphan_recovered=true ok=true`（真实 SPI2 + PB1）；`m7.iwdg_feed … ok=true` | `docs/evidence/f405-selftest-c-round1.log` |
+| 2026-12-23 16:05 | `0c570a6` | release | 同上（轮 2/3） | **73/73** 通过 | `docs/evidence/f405-selftest-c-round2.log` |
+| 2026-12-23 16:07 | `0c570a6` | release | 同上（轮 3/3） | **73/73** 通过（三轮连续全部通过） | `docs/evidence/f405-selftest-c-round3.log` |
+| 2026-12-23 16:09 | `0c570a6` | release | `./scripts/hw.sh --chip f405 --iwdg-neg --speed 200 --timeout 20` | `IWDG_NEG_RESULT: PASS`（`reset_flags=0x24000000 cause=IndependentWatchdog iwdg_flag=true marker_ok=true cleared=true flags_cleared=true`） | `docs/evidence/f405-iwdg-neg-c-2026-12-23.log` |
+
+- 计数变化：F405 selftest 64 → **73**（+9 条 `m34.*`）；QEMU ARM 45 → **51**（+6；`m34.board_devices` 只在真实 Board 下编译）；RISC-V 35 不变（自测不启用 `hal`）。
+- 仍然 `NOT VERIFIED`（不变）：I2C 数据相位、SPI 数据面、外设方向 DMA 数据面、`SharedI2c` 多设备实机并发；SPI 总线级恢复 `NOT IMPLEMENTED`。
+
 ## 4. 实机边界（不得越过）
 
 - **F407 的 T40（非特权应用）**只证明**数据区**（SRAM，MPU 区域 5）受控；该任务栈在 CCM，CCM 不受 MPU 检查 → 栈隔离由 QEMU/H743 证明。
