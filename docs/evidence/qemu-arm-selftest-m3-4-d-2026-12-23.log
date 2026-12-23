@@ -8,8 +8,7 @@ OK: drivers 只依赖 HAL；boards 无寄存器访问；applications 不碰平�
 OK: drivers 在 RISC-V + hal 目标上编译通过（不依赖 STM32/ARM 专属 API）
 
 == 构建（arch=arm, profile=debug, mode=selftest, lang=默认, features=selftest）==
-   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
-    Finished `dev` profile [optimized + debuginfo] target(s) in 4.22s
+    Finished `dev` profile [optimized + debuginfo] target(s) in 0.05s
 
 == 启动 QEMU: qemu-system-arm（arch=arm）==
 ================================
@@ -21,9 +20,9 @@ Kestrel RTOS
 --------------------------------
 M2 计时校验
   经过节拍数   : 200
-  宿主纳秒数   : 1000263900
-  节拍周期     : 5001319 ns（目标 5000000 ns）
-  偏差         : 0.02%
+  宿主纳秒数   : 1000818100
+  节拍周期     : 5004090 ns（目标 5000000 ns）
+  偏差         : 0.08%
   累计节拍数   : 200
   PendSV 次数  : 200
 M2：节拍时序正常（偏差 <= 2%）
@@ -33,7 +32,7 @@ M2：重调度路径正常（tick=200, pendsv=200）
   [通过] sched.priority_order
   延时精度     : 实测 5 tick（期望 5）
   [通过] sched.delay_accuracy
-  轮转观测     : A=2660797 B=2748233，窗口内切换 9 次
+  轮转观测     : A=4877900 B=4870247，窗口内切换 9 次
   [通过] sched.round_robin_fairness
   [通过] sched.time_slice_preempts
   [通过] ipc.full_returns_full_without_overwrite
@@ -139,12 +138,16 @@ M2：重调度路径正常（tick=200, pendsv=200）
   [通过] m34d.not_ready
   [diag] m34d_timeout init_ok=true timed_out=true polls=32 bounded_polls=true pressure_timeout=true pressure_polls=33 single_init=true single_timeout=true single_ok=true ok=true
   [通过] m34d.timeout
+  [diag] m34d_reset init_ok=true timed_out=true reset_ok=true reset_wrote=true waited=true reinit_ok=true ok=true
+  [通过] m34d.reset
+  [diag] m34d_mode_rejected rejected=true not_ready_state=true reset_ok=true ok=true
+  [通过] m34d.mode_rejected
   [diag] task_terminate created=true blocked=true terminated=true retired=true lock_released=true live=16->17->18 waiter_got=true dead_not_woken=true reuse_idx=16 victim_idx=16 reuse_ran=true killed_ready=true never_ran=true idle_idx=1 idle_protected=true ok=true
   [通过] api.task_terminate_other
   [diag] unpriv_app created=true flagged=true ran=true magic=0x5a5aa5a5 second=0x12345678 state=READY faults=1 faddr=0x20000000 terminated=true retired=true ok=true
   [通过] m7.unprivileged_app_api
 --------------------------------
-  自测结果     : 64/64 通过
+  自测结果     : 66/66 通过
 自测结论：全部通过
 
 == 自测结束：QEMU 退出码 0 ==

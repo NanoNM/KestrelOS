@@ -33,7 +33,7 @@ warning: static `KILL_WAITER_GOT` is never used
     |        ^^^^^^^^^^^^^^^
 
 warning: `KestrelOS` (lib) generated 5 warnings
-    Finished `dev` profile [optimized + debuginfo] target(s) in 2.54s
+    Finished `dev` profile [optimized + debuginfo] target(s) in 2.11s
 
 == 启动 QEMU: qemu-system-riscv32（arch=riscv）==
 ================================
@@ -48,7 +48,7 @@ M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启
   [通过] sched.priority_order
   延时精度     : 实测 5 tick（期望 5）
   [通过] sched.delay_accuracy
-  轮转观测     : A=6185153 B=5836340，窗口内切换 9 次
+  轮转观测     : A=9565130 B=11738090，窗口内切换 9 次
   [通过] sched.round_robin_fairness
   [通过] sched.time_slice_preempts
   [通过] ipc.full_returns_full_without_overwrite

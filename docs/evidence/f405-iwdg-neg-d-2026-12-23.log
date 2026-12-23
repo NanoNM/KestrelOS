@@ -1,0 +1,29 @@
+===== probe-rs attach 尝试 1/3（iwdg-neg）=====
+================================
+20:11:00.112: Kestrel RTOS
+20:11:00.112: 架构：ARM Cortex-M4F / STM32F405 (J-Link SWD, HSE 8 MHz -> PLL 168 MHz)
+20:11:00.112: 里程碑 M1：启动成功
+20:11:00.112: ================================
+20:11:00.112: 里程碑 M2：节拍源已启动（1000 Hz）
+20:11:00.112: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+20:11:00.112: IWDG-NEG: 破坏性测试（会主动触发 IWDG 硬件复位）；标记段 .uninit
+20:11:00.112: IWDG_NEG_PHASE1_WRITE marked=true seq=1 → 2 s 后启动 IWDG 并停止喂狗（破坏性）
+20:11:00.477: IWDG_NEG_PHASE1_ARMED marked=true started=true expect_timeout_ms~101 rlr_rb=100 pr_rb=3 sr=0x0000 cause_before=Unknown flags_before=0x00000000 → 停止喂狗，等待 IWDG 硬件复位
+Firmware exited unexpectedly: Exception
+Core 0
+    Frame 0: [m[1m__stext[0m @ [m0x8000400[m
+    Frame 1: [m[1mReset[0m @ [m0x0[m
+Error: Exception
+
+===== probe-rs attach 尝试 2/3（iwdg-neg）=====
+================================
+20:11:03.645: Kestrel RTOS
+20:11:03.645: 架构：ARM Cortex-M4F / STM32F405 (J-Link SWD, HSE 8 MHz -> PLL 168 MHz)
+20:11:03.645: 里程碑 M1：启动成功
+20:11:03.645: ================================
+20:11:03.645: 里程碑 M2：节拍源已启动（1000 Hz）
+20:11:03.645: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+20:11:03.645: IWDG-NEG: 破坏性测试（会主动触发 IWDG 硬件复位）；标记段 .uninit
+20:11:03.645: IWDG_NEG_PHASE2 seq=1 reset_flags=0x24000000 raw_csr=0x24000000 cause=IndependentWatchdog iwdg_flag=true marker_ok=true cleared=true flags_cleared=true
+20:11:03.645: IWDG_NEG_RESULT: PASS
+

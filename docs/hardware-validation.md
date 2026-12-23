@@ -116,6 +116,24 @@ M2 实机结论分级（细则见 `docs/architecture/m2-08-verification-system.m
 - 计数变化：F405 selftest 64 → **73**（+9 条 `m34.*`）；QEMU ARM 45 → **51**（+6；`m34.board_devices` 只在真实 Board 下编译）；RISC-V 35 不变（自测不启用 `hal`）。
 - 仍然 `NOT VERIFIED`（不变）：I2C 数据相位、SPI 数据面、外设方向 DMA 数据面、`SharedI2c` 多设备实机并发；SPI 总线级恢复 `NOT IMPLEMENTED`。
 
+## 3.10 M3-4-D DPS310 首个真实传感器驱动取证（2026-12-23，`eaef34a`）
+
+硬件事实（用户确认，非本次探测）：DPS310XTSA1 接 **I2C1**，**SCL=PB8 / SDA=PB7**，SDO 经 10 kΩ 下拉到 GND
+→ 7 位地址 **0x76**；无 DRDY/IRQ 连线。
+
+| 日期 | commit | 构建 | 命令 | 结果 | 日志 |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-23 20:08 | `eaef34a` | release | `./scripts/hw.sh --chip f405 --selftest --speed 200 --timeout 60` | **89/89** 通过（轮 1/3）；`m34d_dps310_hw prod_id=0x00 rev_id=0x01 c0=199 c1=-255 c00=78232 c10=-49510 tmp_mc=[8798,8886] prs_pa=[102317,102317] samples=8 stalls=0 fuse32=0x02 id_ok/init_ok/coef_ok/spread_ok/recover_ok 全 true`；`m34d.reset`、`m34d.mode_rejected` 等 15 条 `m34d.*` 断言通过；`m34_board_devices devices=1 one_ok=true` | `docs/evidence/f405-selftest-d3-round1.log` |
+| 2026-12-23 20:09 | `eaef34a` | release | 同上（轮 2/3） | **89/89** 通过；`tmp_mc=[8242,8364] prs_pa=[102321,102323] stalls=0` | `docs/evidence/f405-selftest-d3-round2.log` |
+| 2026-12-23 20:10 | `eaef34a` | release | 同上（轮 3/3） | **89/89** 通过（三轮连续全过）；`tmp_mc=[7727,7870] prs_pa=[102322,102323] stalls=0` | `docs/evidence/f405-selftest-d3-round3.log` |
+| 2026-12-23 20:11 | `eaef34a` | release | `./scripts/hw.sh --chip f405 --iwdg-neg --speed 200 --timeout 20` | `IWDG_NEG_RESULT: PASS` | `docs/evidence/f405-iwdg-neg-d-2026-12-23.log` |
+| 2026-12-23 20:11 | `eaef34a` | release | `./scripts/hw.sh --chip f405 --app --speed 200 --timeout 8` | `ran`：RTT 有 **39 笔** `[baro]` 样本，`身份 PROD_ID=0x00 REV_ID=0x01 (0x0D=0x10)`、真实校准系数、`T≈8.95..9.14 C`、`P=102323 Pa`，无错误/恢复行 | `docs/evidence/f405-app-dps310-2026-12-23.log` |
+
+- 计数变化：F405 selftest 73 → **89**（+16：13 条 mock/算法 + `m34d.reset` + `m34d.mode_rejected` + 实机 `m34d.dps310_hw`）；QEMU ARM 51 → **66**（+15，实机断言不在 QEMU 编译）；RISC-V 35 不变（自测不启用 `hal`）。
+- **期间发生过真实偶发失败（如实保留）**：`7cc6f5b` 三轮里第 2 轮 **86/87**、`8fe0500` 三轮里第 2 轮 **87/88**，现象为 `m34d.dps310_hw` 等 `TMP_RDY` 超时，现场读回 `MEAS_CFG=0xC0`（控制位 0 = 目标模式未生效）。修复（`eaef34a`）：`MEAS_CFG` 两次写间隔 1 ms + 回读控制位校验（不一致重试一次 → `Error::ModeRejected`）+ 官方处置 `Dps310::reset()`（0x0C=0x09 → 15 ms → init）+ 实机断言记录 `stalls`/`stall_meas`。完整记录见 `docs/evidence/f405-selftest-d-round2-anomaly-2026-12-23.md`（其中也记录了**轮 2 原始日志被同名覆盖**的取证失误：只保留转录的终端诊断行，未伪造日志）。
+- 器件读数按官方判据属于合理范围：产品字段 0x00（DPS310）、`0x32` bit1=1（该芯片已带温度修正，无需写未公开修正序列）、温度 7.7–10.3 °C、气压约 102 300 Pa（≈1023 hPa）、8 次采样温度极差 ≤ 0.15 °C、压力极差 ≤ 3 Pa。
+- **仍然 `NOT VERIFIED`**：实机侧的 I2C 故障注入（无真实 NACK/超时器件可安全制造 → 由 mock 断言 `m34d.bus_error`/`m34d.not_ready`/`m34d.timeout` 覆盖）；DRDY/中断、FIFO、SPI 模式、其他 DPS3xx 器件；`apply_temperature_correction()` 未在本机触发（无需）。
+
 ## 4. 实机边界（不得越过）
 
 - **F407 的 T40（非特权应用）**只证明**数据区**（SRAM，MPU 区域 5）受控；该任务栈在 CCM，CCM 不受 MPU 检查 → 栈隔离由 QEMU/H743 证明。

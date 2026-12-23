@@ -1,4 +1,4 @@
-﻿# Board 层设计（board-design）
+# Board 层设计（board-design）
 
 > 状态：M1 已落地 `boards/kestrel_f405/`（真实板）与 `boards/qemu_mock/`（仅仿真）。**M1.2 起**：`Board::claim()` 全局唯一、
 > `Board: !Copy`、`split() -> BoardResources` 给出 move-only 资源包装（详见 [m1-2-ownership-design.md](m1-2-ownership-design.md) §3 与本文 §4.1/§6）。
@@ -20,7 +20,7 @@ Board 是**一块具体开发板的硬件描述与资源组织层**：
 
 | 文件 | 内容 | 是否允许改板时编辑 |
 | --- | --- | --- |
-| `mod.rs` | `Board`（字段私有、`!Copy`）+ `Board::claim()`（`AtomicBool` 全局一次）+ `name()/config()/split()` + 资源包装 `LedResource/ButtonResource/Spi1Resource/Usart1Resource/I2c1Resource`（消费式 `into_output/into_input/into_bus/into_parts/into_device/into_serial/into_i2c`）+ `BoardError{NotPresent,Unsupported,AlreadyClaimed}` + 类型别名 `HalLedOutput/HalButtonInput` | 模板固定；换板一般只改下面三个私有模块 |
+| `mod.rs` | `Board`（字段私有、`!Copy`）+ `Board::claim()`（`AtomicBool` 全局一次）+ `name()/config()/devices()/split()` + 资源包装 `LedResource/ButtonResource/Spi1Resource/Usart1Resource/I2c1Resource`（消费式 `into_output/into_input/into_bus/into_parts/into_device/into_serial/into_i2c`）+ `BoardError{NotPresent,Unsupported,AlreadyClaimed}` + 类型别名 `HalLedOutput/HalButtonInput/HalI2cBus/HalDelay/HAL_DELAY` | 模板固定；换板一般只改下面三个私有模块 |
 | `pins.rs`（私有模块） | 板级引脚常量：`LED1=PB12`、`LED2=PB13`、`BUTTON=PD8`、`USART1_TX/RX`、`SPI1_SCK/MISO/MOSI/CS`、`I2C1_SCL/SDA` | ✅ 主要修改处 |
 | `peripherals.rs`（私有模块） | **M3-1 单一外设事实来源**：外设实例 + 引脚组 + 默认配置：`BoardPeripherals{usart1,spi1,i2c1}`、`UartPins/SpiPins/I2cPins`（含 `default_cfg`）、`BOARD_PERIPHERALS`（不对外公开，应用只能经 `split()` 拿资源包装） | ✅ 选实例/换脚/改默认配置时只改这里 |
 | `config.rs` | `BOARD_NAME`、`BoardConfig`（节拍、HSE、控制台、板载人机部件 `led_count/has_button`、`has_i2c_devices`）；**M3-1 起不再有 `has_usart1/has_spi1/has_i2c1`**（外设有无只看 `BOARD_PERIPHERALS`） | ✅ 改板级事实处 |
@@ -53,11 +53,12 @@ QEMU mock 板（`boards/qemu_mock/`）只有 `mod.rs/pins.rs/config.rs`：没有
 | BUTTON | PD8 上拉输入，按下为低 | 同上 |
 | USART1 | PA9/PA10 AF7 | H4/H6 实机；环回需短接（当前未短接，`m7.uart_loopback` 在 feature 后） |
 | SPI1 | PA5/PA6/PA7 AF5 + 软件片选 PA4 | H4/H7/`m7.hal_stm32f4` 实机；自收需 PA7–PA6 短接（未接） |
-| I2C1 | PB6/PB7 AF4 开漏上拉 | H4/H8 实机；总线上**无器件**（`has_i2c_devices = false`） |
+| I2C1 | **PB8/PB7**（SCL=PB8、SDA=PB7）AF4 开漏上拉 | 用户确认的板级接线（M3-4-D 修正；原记录 PB6/PB7）。总线上有 **DPS310XTSA1 @0x76**（`devices.rs::DEVICES`，`has_i2c_devices = true`） |
 | 传感器 | **无**（未连接/未验证任何器件） | — |
 | 控制台 | RTT（SWD） | F4 平台事实 |
 
-Board 只写**有实机证据的板级事实**；`has_i2c_devices=false`、无传感器资源，是为了不把未焊接的设备"描述成存在"。
+Board 只写**有实机证据或用户确认的板级事实**：M3-4-D 起 `DEVICES` 有 1 条已确认器件（DPS310 @0x76，
+`has_i2c_devices=true`），其余未确认的器件仍不写进 Board（不把未确认的设备"描述成存在"）。
 
 ## 4.1 Board 选择规则与资源所有权（M1.1）
 
@@ -78,7 +79,7 @@ Board 只写**有实机证据的板级事实**；`has_i2c_devices=false`、无�
 | `ButtonResource`（PD8，上拉） | `into_input() -> Result<GpioInput, HalError>` | `PinClaim` PD8；输入上拉 |
 | `Spi1Resource`（SPI1 + PA5/6/7 + CS PA4） | `into_bus(cfg)` / `into_parts(cfg) -> (Spi, GpioOutput)` / `into_device(cfg) -> SpiDeviceCs` | `PeripheralClaim(Spi,0)` + PA5/6/7（`into_parts`/`into_device` 还占 PA4） |
 | `Usart1Resource`（USART1 + PA9/PA10） | `into_serial(cfg: UartConfig) -> Result<Serial, HalError>`（另有 `into_serial_default()`） | `PeripheralClaim(Usart,0)` + PA9/PA10 |
-| `I2c1Resource`（I2C1 + PB6/PB7） | `into_i2c(cfg: I2cConfig) -> Result<I2c, HalError>`（另有 `into_i2c_default()`） | `PeripheralClaim(I2c,0)` + PB6/PB7 |
+| `I2c1Resource`（I2C1 + PB8/PB7） | `into_i2c(cfg: I2cConfig) -> Result<HalI2cBus, HalError>`（另有 `into_i2c_default()`） | `PeripheralClaim(I2c,0)` + PB8/PB7 |
 
 - 未消费的资源直接 `Drop`：不占位图、不写寄存器、不改变引脚状态。
 - `into_*` 失败（引脚被占用/平台不支持/参数非法）时，已取得的局部占用随 Rust `Drop` 自动释放；该包装已被消费，不能重试。

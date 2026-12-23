@@ -642,3 +642,56 @@ cargo +stable check --target riscv32imac-unknown-none-elf --no-default-features 
 5. 固定容量表（互斥锁登记/等待对象登记）已扩容一次，见 §15.2。
 6. 仍未验证（等硬件）：I2C 数据相位、SPI 数据面、外设方向 DMA 数据面、`SharedI2c` 多设备实机并发。
 7. C9 未做（触发条件未满足）。
+
+---
+
+## 16. M3-4-D 实施与验收（2026-12-23，代码提交 `eaef34a`；硬件事实由用户确认）
+
+### 16.1 落地对照
+
+| 项 | 结果 | 位置 |
+| --- | --- | --- |
+| 阶段 A 审计 | ✅ | `docs/architecture/m3-4-d-dps310-audit.md`（`45407b4`） |
+| 阶段 B 驱动核心 | ✅ 6 模块（`mod/regs/calib/calc/config/error`） | `drivers/official/dps310/`（`f05b899`，后续 `ccf92d2`/`8fe0500`/`eaef34a` 修订） |
+| 阶段 C 板级集成 + 应用示例 | ✅ I2C1=PB8/PB7、`DEVICES`=baro0/dps310/I2C1/0x76/无 IRQ、`has_i2c_devices=true`、`baro_logger` | `boards/kestrel_f405/**`、`applications/examples/baro_logger.rs`（`9b3c5a4`） |
+| 阶段 D 验证 | ✅ `m34d.*` 15 条 mock/算法 + 1 条实机；F405 `89/89` ×3；IWDG PASS；`--app` 39 笔；QEMU ARM `66/66`、RISC-V `35/35` | 见 §16.3 |
+| 阶段 E 教学文档 | ✅ 10 章 | `docs/tutorials/dps310-driver-development.md` |
+| 阶段 F 交付 | ✅ 本文 + STATUS/CHANGELOG/hardware-validation + 证据 | 见 §16.4 |
+
+### 16.2 设计外但必需的改动（如实记录）
+
+| 改动 | 为什么必须 | 规模 |
+| --- | --- | --- |
+| `hal::i2c::I2cTarget`（`addr7()`，实现给 `I2cDevice`、`&mut T`、`MockI2c`） | `embedded_hal::i2c::I2c::transaction` 每次要传地址，但驱动不应持有"板子接在哪"的连接事实（§6.1） | 1 trait + 3 impl |
+| `hal::mock::MockI2c` 寄存器文件 8 → 128 字节 + `fail_next` + `set_reg/reg_value/set_regs` | DPS310 寄存器到 0x28 且含 18 字节校准块；总线错误需要注入点（§5.6 的"按 D 需要"） | 扩字段/加方法，既有语义不变 |
+| `selftest` 内自带寄存器桩（`m34d::stub`，寄存器在 `static`） | 驱动独占句柄后测试仍需改寄存器（单次模式状态机、就绪位先后），`MockI2c` 在对象里做不到；把 `SharedI2c` 放栈上会让内核已登记锁表记录栈地址 | 测试局部，仍只实现 HAL trait |
+| `Dps310::new(...) -> Result<Self, ConfigError>`（设计 §4.3 写 `-> Self`） | 非法配置必须在触碰总线前失败；另需注入 `DelayNs` 用于有界等待 | 见教程 §6.9 |
+| `Error::ModeRejected { wanted, got }` + `MEAS_MODE_SWITCH_DELAY_US = 1 ms` + `Dps310::reset()` | 实机实测：`MEAS_CFG` 两次写太近会偶发不生效（读回 0xC0）；官方库/Linux 对超时的处置是复位+重初始化 | 见 `docs/evidence/f405-selftest-d-round2-anomaly-2026-12-23.md` |
+| `drivers/official/dps310/` 而非任务书的 `src/drivers/dps310/` | 仓库既有布局（`drivers/official/<name>/`） | — |
+| `boards/kestrel_f405` 的 `HalI2cBus`/`HalDelay`/`HAL_DELAY` 别名 | 应用不得写 `hal::stm32f4` 路径（`./run.sh --check`）；Board 应暴露具体 HAL 句柄类型 | 3 个别名 + 1 常量 |
+
+### 16.3 验证结果（绑定 `eaef34a`）
+
+| 平台 / 模式 | 结果 | 计数变化 | 日志 |
+| --- | --- | --- | --- |
+| F405 实机 release selftest（×3 连续） | ✅ `89/89` ×3（`m34d.dps310_hw` 三轮 `stalls=0`） | 73 → **89**（+16） | `docs/evidence/f405-selftest-d3-round1.log`、`docs/evidence/f405-selftest-d3-round2.log`、`docs/evidence/f405-selftest-d3-round3.log` |
+| F405 实机 IWDG 独立负向 | ✅ `IWDG_NEG_RESULT: PASS` | 回归项 | `docs/evidence/f405-iwdg-neg-d-2026-12-23.log` |
+| F405 `--app`（`baro_logger`） | ✅ `ran`，39 笔真实样本 | — | `docs/evidence/f405-app-dps310-2026-12-23.log` |
+| QEMU ARM debug selftest | ✅ `66/66` + 五项检查 OK | 51 → **66** | `docs/evidence/qemu-arm-selftest-m3-4-d-2026-12-23.log` |
+| QEMU RISC-V debug selftest | ✅ `35/35` | 不变 | `docs/evidence/qemu-riscv-selftest-m3-4-d-2026-12-23.log` |
+| 算法独立向量（主机 Python 精确有理数） | ✅ 6 组向量 + 舍入敏感度 | — | `docs/evidence/m3-4-d-dps310-algorithm-vectors-2026-12-23.log` |
+| 修复前轮次（历史，含 2 次实机失败） | ❌→✅ 见 §16.4 与异常记录 | 87 → 88 → 89 | `docs/evidence/f405-selftest-d-round1.log`、`docs/evidence/f405-selftest-d-round3.log`、`docs/evidence/f405-selftest-d-round2-anomaly-2026-12-23.md`、`docs/evidence/f405-selftest-d2-round1.log`、`docs/evidence/f405-selftest-d2-round2.log`、`docs/evidence/f405-selftest-d2-round3.log` |
+
+### 16.4 风险与未完成（如实）
+
+1. **实机偶发失败已修但根因是"实测归纳"**：`MEAS_CFG` 写间隔 1 ms 没有数据手册数字支撑（官方驱动只体现为
+   独立 RMW 事务的间隔）；已有回读校验兜底（`ModeRejected`）与 `reset()` 处置，但无法断言"1 ms 是器件规格"。
+2. **证据保管失误**：首轮取证时第 2 轮（86/87）的原始日志被第 3 轮同名覆盖；`results.jsonl` 的 FAIL 行改指向
+   说明文件（含转录诊断行），**没有**伪造原始日志。详见 `docs/evidence/f405-selftest-d-round2-anomaly-2026-12-23.md` §2。
+3. **实机未做错误注入**：NoAck/超时/总线故障无安全手段在真器件上制造 → 由 mock 断言覆盖（`m34d.bus_error` 等）。
+4. `apply_temperature_correction()` 未在本机触发（`0x32=0x02`，该芯片已带修正）；该 API 只经 mock 覆盖的
+   `ModeRejected`/标注与文档说明，实机路径 `NOT VERIFIED`。
+5. 未实现（任务书范围外）：DRDY/中断、FIFO、SPI 模式、其他 DPS3xx 器件、通用传感器框架。
+6. 固定容量静态表：本阶段未新增静态互斥锁/等待对象（`SharedI2c` 在 `--app` 中经 `SharedSlot` 静态发布一次，
+   selftest 实机断言同理），表容量与 §15.2 相同，F405 全量自测已验证不回归。
+7. 未推送远端（任务书要求）。

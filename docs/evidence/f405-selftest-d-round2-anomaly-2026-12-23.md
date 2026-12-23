@@ -37,29 +37,65 @@ F405 实机自测（`hw.sh --chip f405 --selftest`，release，`7cc6f5b`）连�
 - 第 2 轮的原始日志**无法恢复**，本文件只保留转录的诊断行——**不伪造一份"看起来像原始日志"的文件**；
 - 命名错误的脚本已不再使用；后续复跑一律显式写死三个不同文件名。
 
-## 3. 根因分析与修复（依据官方实现）
+## 3. 根因分析与修复（依据官方实现 + 实机现场）
+
+排查用到的现场信号（修复后的第 2 轮把现场读出来了，见 `f405-selftest-d2-round2.log`）：
+
+```text
+  [diag] m34d_dps310_hw sample failed (attempt 1): timed out while reading temperature ; meas_cfg=0xC0 id=0x10 read_ok=true
+  [diag] m34d_dps310_hw sample failed (attempt 2): timed out while reading temperature ; meas_cfg=0xC0 id=0x10 read_ok=true
+  [diag] m34d_dps310_hw sample still failing after resets (stalls=1)
+```
+
+`MEAS_CFG = 0xC0` 的含义：状态位 `SENSOR_RDY|COEF_RDY` 正常、**控制位 bit2:0 = 0**——
+也就是"目标模式 0x07（背景连续，温度+压力）没有被器件接受"，器件停留在空闲态，因此**永远不会有
+TMP_RDY**。这不是"等得不够久"，而是**模式切换没生效**。复位 + 重新初始化后仍复现同一现场，
+说明问题出在本驱动的写入时序，而不是器件的偶发死锁。
 
 排查方向与依据：
 
 - Linux 内核驱动 `drivers/iio/pressure/dps310.c` 的 `dps310_ready()` 里有一个专门处理：
-  **等就绪超时 → 复位芯片（写 0x0C = 0x09）+ 重新初始化 → 再等一次**。这说明"偶发等不到就绪"是
-  **该器件已知的行为**，官方处置是**设备级复位再初始化**，而不是无限等或直接判死；
+  等就绪超时 → 复位芯片（写 0x0C = 0x09）+ 重新初始化 → 再等一次。这说明"等不到就绪"是该器件的
+  已知行为，官方处置是**设备级复位再初始化**；
+- 而 Linux/Infineon 写 `MEAS_CFG` 都是 **read-modify-write 独立事务**，两次写（先清 0、再写模式）
+  之间隔着明显的总线/软件间隔；本驱动原先在同一任务里紧挨着发两次写（100 kHz 下约 0.3 ms），
+  实测会偶发丢第二次写；
 - 数据手册 §4.8：写 `RESET` 寄存器（0x0C）写 0x09 触发软复位，之后约 15 ms 才能再访问。
 
-修复（M3-4-D 阶段 D 的代码改动，见后续 commit）：
+修复（阶段 D 的两次代码改动）：
 
-1. 驱动新增 `Dps310::reset()`：写 `RESET_MAGIC` → 等 15 ms（有界、用注入的 `DelayNs`）→ 重新 `init()`；
-2. 实机断言 `m34d.dps310_hw` 在采样**超时**时：先记录现场（读 0x08 `MEAS_CFG`、0x0D 身份），
-   再 `reset()` 并重试该样本（最多 2 次），把"发生了几次停摆、每次现场读到什么"写进日志；
-3. 判定口径不变（仍然要求 8 个样本、合理性与稳定性、`recover()` 幂等），**但停摆次数与现场必须出现在
-   日志里**——不许静默重试。
+1. **写间隔**：`MEAS_CFG` 两次写之间加 `regs::MEAS_MODE_SWITCH_DELAY_US = 1 ms`（工程间隔，
+   文档注明"数据手册无此数字，来自实测"）；
+2. **回读校验**：写完控制位后回读 `MEAS_CFG & 0x07`，与目标模式比对；不一致重试一次，
+   仍不一致返回新增的 `Error::ModeRejected { wanted, got }`——**把"写成功但没生效"从"后面等不到
+   就绪位的难查故障"变成初始化阶段就能定位的明确错误**；
+3. **官方处置能力**：新增 `Dps310::reset()`：写 `RESET_MAGIC` → 等 `RESET_WAIT_US`（15 ms）→ `init()`；
+4. **实机断言不隐藏**：`m34d.dps310_hw` 在采样失败时先读 `MEAS_CFG`/身份记录现场，再 `reset()` 重试
+   （每样本最多 2 次），日志里固定打印 `stalls`/`stall_meas`；停摆次数不为 0 时仍必须看到现场值。
 
-## 4. 修复后的复跑（见 §5 的实际输出）
+## 4. 修复后的实测（三轮连续，commit `eaef34a`）
 
-待补：修复提交后的三轮连续实测结果与日志路径。
+| 轮次 | 结果 | `stalls` | 日志 |
+| --- | --- | --- | --- |
+| 1 | **89/89 通过** | 0 | `docs/evidence/f405-selftest-d3-round1.log` |
+| 2 | **89/89 通过** | 0 | `docs/evidence/f405-selftest-d3-round2.log` |
+| 3 | **89/89 通过** | 0 | `docs/evidence/f405-selftest-d3-round3.log` |
 
-## 5. 结论（待补）
+三轮的实机断言诊断行（温度/压力/校准系数全部来自真实器件）：
 
-- 若三轮连续 87/87 且日志中 `stalls=0`：偶发停摆未再出现，但仍保留 `reset()` 与停摆记录能力；
-- 若某个轮次出现 `stalls=1` 且经 `reset()` 恢复后仍 87/87：说明"偶发停摆 + 复位恢复"确实是该器件
-  的正常处置路径，日志会明确记录，**不隐藏**。
+```text
+round1: prod_id=0x00 rev_id=0x01 c0=199 c1=-255 c00=78232 c10=-49510 tmp_mc=[8798,8886] prs_pa=[102317,102317] samples=8 stalls=0 fuse32=0x02
+round2: prod_id=0x00 rev_id=0x01 c0=199 c1=-255 c00=78232 c10=-49510 tmp_mc=[8242,8364] prs_pa=[102321,102323] samples=8 stalls=0 fuse32=0x02
+round3: prod_id=0x00 rev_id=0x01 c0=199 c1=-255 c00=78232 c10=-49510 tmp_mc=[7727,7870] prs_pa=[102322,102323] samples=8 stalls=0 fuse32=0x02
+```
+
+同时：IWDG 负向测试 PASS（`f405-iwdg-neg-d-2026-12-23.log`）；应用示例 RTT 日志 39 笔有效样本
+（`f405-app-dps310-2026-12-23.log`）。
+
+## 5. 结论
+
+- 偶发失败**有确定根因**（模式写入丢失）并已被"写间隔 + 回读校验 + 明确错误"消除；
+- 修复前后共 6 轮实机运行里，修复后 3 轮连续 89/89、`stalls=0`；修复前 3 轮里 1 轮失败；
+- 保留 `reset()`（官方处置）与停摆现场记录能力：将来若再出现，日志会直接给出 `meas_cfg` 现场，
+  不会再是"只报一句超时"。
+

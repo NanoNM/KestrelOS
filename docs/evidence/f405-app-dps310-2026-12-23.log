@@ -1,0 +1,97 @@
+================================
+20:11:43.073: Kestrel RTOS
+20:11:43.073: 架构：ARM Cortex-M4F / STM32F405 (J-Link SWD, HSE 8 MHz -> PLL 168 MHz)
+20:11:43.073: 里程碑 M1：启动成功
+20:11:43.073: ================================
+20:11:43.073: 里程碑 M2：节拍源已启动（1000 Hz）
+20:11:43.073: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+20:11:43.073: ================================================
+20:11:43.073: Kestrel 应用固件（FreeRTOS 风格 task_create API）
+20:11:43.073: 应用目录：applications/   板级：kestrel-f405 (STM32F405RG, 8 MHz HSE -> PLL 168 MHz, RTT console)
+20:11:43.073: ================================================
+20:11:43.073: [button] pressed at tick=0
+20:11:43.073: [baro] DPS310 @0x76 目标配置: Config { mode: Continuous, temperature: ChannelConfig { rate: Hz4, oversampling: X8 }, pressure: ChannelConfig { rate: Hz4, oversampling: X8 }, poll: PollPolicy { interval_us: 5000, max_attempts: 64 } }
+20:11:43.073: [baro] 身份: PROD_ID=0x00 REV_ID=0x01 (0x0D=0x10)
+20:11:43.073: [baro] 校准: c0=199 c1=-255 c00=78232 c10=-49510 c01=-3312 c11=1078 c20=-8193 c21=-114 c30=-977
+20:11:43.073: [baro] #1 T=8.988C P=102323Pa
+20:11:43.073: [button] pressed at tick=210
+20:11:43.073: [baro] #2 T=8.957C P=102323Pa
+20:11:43.073: [button] pressed at tick=420
+20:11:43.073: [baro] #3 T=8.949C P=102323Pa
+20:11:43.073: [button] pressed at tick=630
+20:11:43.073: [baro] #4 T=8.931C P=102323Pa
+20:11:43.073: [button] pressed at tick=840
+20:11:43.073: [baro] #5 T=8.933C P=102323Pa
+20:11:43.073: [button] pressed at tick=1050
+20:11:43.073: [baro] #6 T=8.920C P=102323Pa
+20:11:43.073: [button] pressed at tick=1260
+20:11:43.073: [baro] #7 T=8.929C P=102322Pa
+20:11:43.073: [button] pressed at tick=1470
+20:11:43.092: [baro] #8 T=8.929C P=102323Pa
+20:11:43.092: [button] pressed at tick=1680
+20:11:43.222: [baro] #9 T=8.925C P=102323Pa
+20:11:43.351: [button] pressed at tick=1890
+20:11:43.482: [baro] #10 T=8.925C P=102323Pa
+20:11:43.482: [button] pressed at tick=2100
+20:11:43.725: [baro] #11 T=8.933C P=102323Pa
+20:11:43.725: [button] pressed at tick=2310
+20:11:43.968: [button] pressed at tick=2520
+20:11:43.968: [baro] #12 T=8.929C P=102323Pa
+20:11:44.211: [button] pressed at tick=2730
+20:11:44.211: [baro] #13 T=8.922C P=102323Pa
+20:11:44.340: [button] pressed at tick=2940
+20:11:44.468: [baro] #14 T=8.928C P=102323Pa
+20:11:44.597: [button] pressed at tick=3150
+20:11:44.726: [baro] #15 T=8.937C P=102323Pa
+20:11:44.743: [button] pressed at tick=3360
+20:11:44.987: [baro] #16 T=8.942C P=102323Pa
+20:11:44.987: [button] pressed at tick=3570
+20:11:45.230: [baro] #17 T=8.943C P=102323Pa
+20:11:45.230: [button] pressed at tick=3780
+20:11:45.474: [button] pressed at tick=3990
+20:11:45.474: [baro] #18 T=8.943C P=102323Pa
+20:11:45.603: [button] pressed at tick=4200
+20:11:45.754: [baro] #19 T=8.956C P=102323Pa
+20:11:45.886: [button] pressed at tick=4410
+20:11:45.904: [baro] #20 T=8.962C P=102323Pa
+20:11:46.033: [button] pressed at tick=4620
+20:11:46.163: [baro] #21 T=8.973C P=102323Pa
+20:11:46.292: [button] pressed at tick=4830
+20:11:46.422: [baro] #22 T=8.986C P=102322Pa
+20:11:46.440: [button] pressed at tick=5040
+20:11:46.684: [baro] #23 T=8.998C P=102323Pa
+20:11:46.684: [button] pressed at tick=5250
+20:11:46.927: [button] pressed at tick=5460
+20:11:46.927: [baro] #24 T=9.002C P=102323Pa
+20:11:47.170: [button] pressed at tick=5670
+20:11:47.170: [baro] #25 T=9.016C P=102323Pa
+20:11:47.299: [button] pressed at tick=5880
+20:11:47.428: [baro] #26 T=9.030C P=102322Pa
+20:11:47.557: [button] pressed at tick=6090
+20:11:47.685: [baro] #27 T=9.038C P=102323Pa
+20:11:47.702: [button] pressed at tick=6300
+20:11:47.945: [baro] #28 T=9.037C P=102323Pa
+20:11:47.945: [button] pressed at tick=6510
+20:11:48.188: [button] pressed at tick=6720
+20:11:48.188: [baro] #29 T=9.056C P=102322Pa
+20:11:48.431: [button] pressed at tick=6930
+20:11:48.431: [baro] #30 T=9.044C P=102323Pa
+20:11:48.560: [button] pressed at tick=7140
+20:11:48.690: [baro] #31 T=9.072C P=102323Pa
+20:11:48.819: [button] pressed at tick=7350
+20:11:48.948: [baro] #32 T=9.078C P=102323Pa
+20:11:48.965: [button] pressed at tick=7560
+20:11:49.210: [baro] #33 T=9.089C P=102323Pa
+20:11:49.210: [button] pressed at tick=7770
+20:11:49.453: [baro] #34 T=9.093C P=102323Pa
+20:11:49.453: [button] pressed at tick=7980
+20:11:49.695: [button] pressed at tick=8190
+20:11:49.695: [baro] #35 T=9.109C P=102322Pa
+20:11:49.824: [button] pressed at tick=8400
+20:11:49.953: [baro] #36 T=9.113C P=102323Pa
+20:11:50.082: [button] pressed at tick=8610
+20:11:50.212: [baro] #37 T=9.122C P=102323Pa
+20:11:50.229: [button] pressed at tick=8820
+20:11:50.359: [baro] #38 T=9.129C P=102323Pa
+20:11:50.488: [button] pressed at tick=9030
+20:11:50.617: [baro] #39 T=9.135C P=102323Pa
