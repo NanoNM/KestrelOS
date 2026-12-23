@@ -7391,8 +7391,14 @@ mod m34d {
             let spread_ok = samples == 8 && (tmp_max - tmp_min) <= 1_000 && (prs_max - prs_min) <= 200;
             let recover_ok = baro.recover().is_ok() && baro.state().is_ready();
 
+            // 诊断（**只读**，不写任何未公开寄存器）：读 0x32 自校准状态字节。
+            // Linux 驱动的判断是"bit1 == 1 → 芯片已带温度修正，无需写修正序列"；这里只记录实机值，
+            // 不在自测里执行那 5 条未公开寄存器写入（那是应用显式决定的行为）。
+            let mut fuse = [0u8; 1];
+            let fuse_read = shared.with_bus(|b| b.write_read(0x76, &[0x32], &mut fuse).is_ok());
+
             crate::kprintln!(
-                "  [diag] m34d_dps310_hw prod_id=0x{:02X} rev_id=0x{:02X} c0={} c1={} c00={} c10={} tmp_mc=[{},{}] prs_pa=[{},{}] samples={} id_ok={} init_ok={} coef_ok={} spread_ok={} recover_ok={}",
+                "  [diag] m34d_dps310_hw prod_id=0x{:02X} rev_id=0x{:02X} c0={} c1={} c00={} c10={} tmp_mc=[{},{}] prs_pa=[{},{}] samples={} fuse32=0x{:02X}/{} id_ok={} init_ok={} coef_ok={} spread_ok={} recover_ok={}",
                 product_id,
                 revision_id,
                 c0,
@@ -7404,6 +7410,8 @@ mod m34d {
                 prs_min,
                 prs_max,
                 samples,
+                fuse[0],
+                fuse_read,
                 id_ok,
                 init_ok,
                 coef_ok,
