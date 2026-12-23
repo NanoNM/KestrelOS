@@ -561,6 +561,7 @@ pub enum Error<E> {
     NotInitialized,
     Calibration(CalibrationError),// NotReady / DegenerateRead
     Config(ConfigError),
+    ModeRejected { wanted, got }, // MEAS_CFG 写入后回读不一致（写成功但没生效）
     NotReady(Activity),           // 非阻塞读：就绪位未置
     Timeout(Activity),            // 阻塞读：轮询预算用尽
     InvalidData(Activity),        // 换算越界 / 依赖温度缺失
@@ -599,13 +600,37 @@ fn read_regs(&mut self, reg: u8, buf: &mut [u8]) -> Result<(), Error<D::Error>> 
 2. 读 0x28，取 bit7 作为 `TMP_CFG` bit7（校准来源传感器）；
 3. 写 `PRS_CFG`、`TMP_CFG`（连续用配置的 rate，单次固定 rate=0）；
 4. 读改写 `CFG_REG`：按过采样是否 >8× 置/清 shift 位，**保留其它位**（`m34d.reg_rw` 预置了 FIFO_EN 验证保留）；
-5. `MEAS_CFG`：先写 `meas & !0x07`（控制位清 0），再按模式写 `0x07`（连续）或 `0x00`（单次/空闲）；
+5. `MEAS_CFG`：先写 `meas & !0x07`（控制位清 0），**等 1 ms**，再按模式写 `0x07`（连续）或 `0x00`
+   （单次/空闲），**再等 1 ms 后回读控制位校验**；不一致重试一次，仍不一致 →
+   `Error::ModeRejected { wanted, got }`（见 §7.8：实机上出现过"写成功但没生效"）；
 6. `wait_mask(SENSOR_RDY | COEF_RDY)`：有界轮询，超时 → `Error::Calibration(NotReady)`；
 7. 连续读 18 字节 → `Coefficients::from_bytes`：全 0/全 0xFF → `Error::Calibration(DegenerateRead)`；
 8. 成功 → `DeviceHealth::mark_ready()`。
 
 任何一步失败都会把 `initialized` 置 `false` 并原样返回错误（不会留下"半个可用"的状态）。
-`recover()` 就是再一次 `init()`；`reconfigure(cfg)` 先校验再替换配置并 `init()`。
+`recover()` 就是再一次 `init()`；`reconfigure(cfg)` 先校验再替换配置并 `init()`；
+`reset()` 是**设备级**恢复：写 `RESET=0x09` → 等 15 ms → `init()`（依据见 §6.8）。
+
+### 6.8 一次真实的排障：`MEAS_CFG` 模式写入丢失（`ModeRejected` 的由来）
+
+这是本项目里**唯一一次实机失败**，也是最有教学价值的一段：
+
+1. **现象**：F405 自测偶发 86/87，`m34d.dps310_hw` 报 `timed out while reading temperature`
+   （连续模式，预算 64×5 ms = 320 ms）；同一固件其它轮次全部通过；
+2. **现场**：断言在失败时读 `MEAS_CFG`，得到 **0xC0**——状态位 `SENSOR_RDY|COEF_RDY` 正常，
+   但**控制位 bit2:0 = 0**。含义是目标模式 `0x07` 没被器件接受、器件停在空闲态，
+   于是永远不会有 `TMP_RDY`：这不是"等得不够久"，而是"根本没在测"；
+3. **依据**：Linux 内核驱动对"等就绪超时"的处置是**复位 + 重新初始化**（说明这类停摆是该芯片
+   已知行为）；而 Linux/Infineon 写 `MEAS_CFG` 都是 read-modify-write 独立事务，两次写之间有
+   明显间隔；本驱动原先在 100 kHz 下紧挨着发两次写（约 0.3 ms）；
+4. **修复**：两次写之间加 1 ms（`regs::MEAS_MODE_SWITCH_DELAY_US`）+ **回读控制位校验** +
+   新增 `Error::ModeRejected` + 新增官方处置 `Dps310::reset()`；实机断言记录 `stalls`/`stall_meas`，
+   **不静默重试**；
+5. **结果**：修复后三轮连续 **89/89**，`stalls=0`。完整记录（含一次证据保管失误的说明）见
+   `docs/evidence/f405-selftest-d-round2-anomaly-2026-12-23.md`。
+
+教学要点：**"写成功"不等于"生效"**。对 MCU 外设和传感器都一样——写配置后应回读校验，把
+"静默失效"变成"可定位的错误"；否则它会以远处一个超时的形式出现，极难查。
 
 **等待**（`wait_mask`）：
 
@@ -638,7 +663,7 @@ fn wait_mask(&mut self, mask: u8) -> Result<bool, Error<D::Error>> {
 **健康度记账**（`track`）：所有硬件访问方法的 `Result` 都过一遍 `track`——成功 `note_ok()`，
 失败 `note_err()`；但 `Config`/`NotInitialized` 属于**用法错误**，不污染健康度（不把"参数写错"记成硬件故障）。
 
-### 6.8 与设计契约的一处有意偏差（如实记录）
+### 6.9 与设计契约的一处有意偏差（如实记录）
 
 `m3-4-driver-design.md` §4.3 写 `new(dev, cfg) -> Self`。本驱动是
 `new(dev, delay, cfg) -> Result<Self, ConfigError>`：
@@ -647,7 +672,7 @@ fn wait_mask(&mut self, mask: u8) -> Result<bool, Error<D::Error>> {
 - 返回 `Result`：非法配置必须在触碰总线前失败（任务书 §4.4/§4.6 的"非法配置"错误），
   而"配置非法却已构造"的句柄没有可用语义。
 
-### 6.9 Application 调用（`applications/examples/baro_logger.rs`）
+### 6.10 Application 调用（`applications/examples/baro_logger.rs`）
 
 关键步骤（与 §5.3 对应）：
 
@@ -770,8 +795,8 @@ baro_logger::start(i2c1, addr7)
 
 | 量 | 合理范围（本板在室内桌面） | 备注 |
 | --- | --- | --- |
-| 温度 | 约 5..35 °C（本机实测约 10.8 °C） | 若读到 ~60 °C 以上，考虑 §3.7 的批次缺陷（用 `apply_temperature_correction()`） |
-| 气压 | 约 95 000..105 000 Pa（海拔/天气影响） | 本机实测约 102 272 Pa（≈1022.7 hPa） |
+| 温度 | 约 5..35 °C（本机实测约 7.7–10.3 °C，室温环境） | 若读到 ~60 °C 以上，考虑 §3.7 的批次缺陷（用 `apply_temperature_correction()`；本机 `0x32 = 0x02`，bit1=1 表示该芯片已带修正，无需写修正序列） |
+| 气压 | 约 95 000..105 000 Pa（海拔/天气影响） | 本机实测约 102 300 Pa（≈1023 hPa） |
 | 稳定性 | 短时间温度抖动 < 0.1 °C、压力抖动 < 几 Pa | 缓慢漂移（自热）正常；跳变说明配置/时序有问题 |
 | 物理自检 | 手按压传感器的开孔时压力应明显上升 | 用于确认读的是真实器件而不是常量 |
 
@@ -825,7 +850,8 @@ reset → 启动代码 → runtime::boot()
 ```
 
 > 上表时间是**示意性**的（各步骤耗时取决于 I2C 时钟与器件内部时序）；实机看到的真实节奏见
-> `docs/evidence/f405-app-*.log`：应用以 200 ms 周期打印，读数稳定。
+> `docs/evidence/f405-app-dps310-2026-12-23.log`：应用以 200 ms 周期打印，39 笔样本
+> `T≈8.95..9.14 °C`、`P=102323 Pa`，身份 `0x0D=0x10`、校准系数为真实读数。
 
 ---
 
@@ -920,7 +946,7 @@ reset → 启动代码 → runtime::boot()
 | `src/hal/i2c.rs`（`I2cTarget`）、`src/hal/mock.rs`（MockI2c 128 字节/错误注入） | M3-4-D 的 HAL 小补齐 |
 | `src/selftest.rs`（`m34d` 模块） | 13 条 mock/算法断言 + 1 条实机断言 |
 | `docs/evidence/gen_dps310_vectors.py` + `m3-4-d-dps310-algorithm-vectors-2026-12-23.log` | 独立算法向量与输出 |
-| `docs/evidence/f405-selftest-d-round{1,2,3}.log`、`f405-app-dps310-*.log`、`f405-iwdg-neg-d-*.log` | 实机证据 |
+| `docs/evidence/f405-selftest-d3-round1.log`、`docs/evidence/f405-selftest-d3-round2.log`、`docs/evidence/f405-selftest-d3-round3.log`（最终三轮）、`f405-app-dps310-2026-12-23.log`（应用 RTT）、`f405-iwdg-neg-d-2026-12-23.log`（IWDG 负向）、`f405-selftest-d-round2-anomaly-2026-12-23.md`（实机偶发失败记录与修复） | 实机证据 |
 | `docs/evidence/qemu-{arm,riscv}-selftest-m3-4-d-*.log` | QEMU 证据 |
 | `docs/architecture/m3-4-d-dps310-audit.md`、`m3-4-driver-design.md` | 审计与设计 |
 
@@ -941,8 +967,10 @@ reset → 启动代码 → runtime::boot()
 | `m34d.bus_error` | 总线错误透传为 `Error::Bus`、Faulted、恢复 Ready、init/read 路径 |
 | `m34d.not_ready` | 非阻塞：连续模式两就绪位、空闲模式、单次模式两阶段状态机 |
 | `m34d.timeout` | 阻塞：就绪位永不来 → `Timeout(阶段)`、轮询次数有界、单次模式完整序列 |
+| `m34d.reset` | 软复位：写 `RESET=0x09`、等待 ≥15 ms、重新 `init()` 后回到 `Ready` 并重读校准系数 |
+| `m34d.mode_rejected` | `MEAS_CFG` 写入"不生效"（实机现象）→ `init()` 报 `ModeRejected`、不留已初始化状态；解除后 `reset()` 恢复 |
 | `m34d.dps310_hw`（实机） | 真实器件：身份、真实校准、init、8 次采样合理性与稳定性、`recover()` |
 
 > 断言计数会随阶段变化：M3-4-C 时 F405 为 73/73、QEMU ARM 为 51/51；M3-4-D 后为
-> F405 **87/87**、QEMU ARM **64/64**、QEMU RISC-V **35/35**（RISC-V 无 `hal`，不编译 `m34d`）。
+> F405 **89/89**、QEMU ARM **66/66**、QEMU RISC-V **35/35**（RISC-V 无 `hal`，不编译 `m34d`）。
 > 基线以 `STATUS.md` 为准。
