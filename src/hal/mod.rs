@@ -70,7 +70,7 @@ pub mod slot;
 pub mod spi;
 pub mod timer;
 pub use bus::RecoverableBus;
-pub use i2c::SharedI2c;
+pub use i2c::{I2cTarget, SharedI2c};
 pub use slot::SharedSlot;
 pub use spi::{CsSpiDevice, CsStats, SharedSpiBus, SharedSpiDevice};
 

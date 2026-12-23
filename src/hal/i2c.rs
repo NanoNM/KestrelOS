@@ -199,6 +199,40 @@ where
     }
 }
 
+/// M3-4-D：**已绑定 7 位地址**的 I2C 从设备句柄——驱动层唯一需要的总线能力：把绑定好的地址
+/// 原样回填给事务。
+///
+/// # 为什么需要这个 trait
+///
+/// `embedded_hal::i2c::I2c::transaction` 每次调用都要传地址，但**驱动不该知道"这块板把器件接在哪个
+/// 地址"**——那是 Board/应用侧的连接事实（`docs/architecture/m3-4-driver-design.md` §6.1）。
+/// 绑定关系在取句柄时确定一次（[`SharedI2c::device`]），驱动只把它回填给事务。
+///
+/// # 边界
+///
+/// - 只加一条方法，不改 `embedded_hal::i2c::I2c` 的任何语义；
+/// - 不提供等锁超时版本（`Timeout` 属于内核类型，驱动层不得依赖 `kernel`；等锁有界的入口仍是
+///   [`I2cDevice::transaction_timeout`]，由应用侧使用）。
+pub trait I2cTarget: embedded_hal::i2c::I2c<embedded_hal::i2c::SevenBitAddress> {
+    /// 本句柄固定的 7 位地址（不含读写位）。
+    fn addr7(&self) -> u8;
+}
+
+impl<B> I2cTarget for I2cDevice<'_, B>
+where
+    B: embedded_hal::i2c::I2c<embedded_hal::i2c::SevenBitAddress, Error = HalError>,
+{
+    fn addr7(&self) -> u8 {
+        self.addr
+    }
+}
+
+impl<T: I2cTarget + ?Sized> I2cTarget for &mut T {
+    fn addr7(&self) -> u8 {
+        (**self).addr7()
+    }
+}
+
 /// M2-03：判断 `operations[i]` 与 `operations[i+1]` 是否应合并为一次 repeated START 事务
 /// （`Write → Read`）。纯函数、平台无关，可在 mock/主机上单测；STM32F4 适配器与任何总线
 /// 实现共用同一判定。

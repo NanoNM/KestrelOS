@@ -7,8 +7,10 @@
 //! - [`MockSpiBus`]：`embedded_hal::spi::SpiBus<u8>`——**回环**模型（MOSI 短接 MISO 的移位寄存器）：
 //!   `transfer_in_place` 原样返回写出的字节，`transfer` 的读缓冲得到写缓冲的字节，`read` 收到空闲字节
 //!   `0xFF`，`write` 记入 `last_write`；
-//! - [`MockI2c`]：`embedded_hal::i2c::I2c<SevenBitAddress>`——一个带 8 字节寄存器文件的假从设备
+//! - [`MockI2c`]：`embedded_hal::i2c::I2c<SevenBitAddress>`——一个带 128 字节寄存器文件的假从设备
 //!   （默认地址 `0x50`）：`write` 首字节设寄存器指针、其余写入；`read` 从指针处读出；地址不符 → `NoAck`；
+//!   M3-4-D 起还支持注入一次总线错误 [`MockI2c::fail_next`] 与按地址取值/写值（寄存器空间到 0x7F，
+//!   够 DPS310 的 0x00..0x28 + 18 字节校准块）；
 //! - [`MockUart`]：自研 [`super::serial::{Read, Write}`]——`echo=true` 时写出的字节进入读缓冲（环回）；
 //! - [`MockDelay`]：`embedded_hal::delay::DelayNs`——只累计请求的纳秒数，不真的忙等；
 //! - [`MockDma`]：自研 [`super::dma::MemCopy`]；[`MockIrq`]：自研 [`super::irq::Controller`]。
@@ -216,13 +218,17 @@ impl embedded_hal::spi::SpiBus<u8> for MockSpiBus {
 
 // ============================ I2C ============================
 
-/// mock I2C 从设备：一个地址 + 8 字节寄存器文件 + 当前寄存器指针。
+/// mock I2C 从设备：一个地址 + 128 字节寄存器文件 + 当前寄存器指针。
+///
+/// M3-4-D：寄存器文件由 8 字节扩到 [`MockI2c::REG_COUNT`] = 128 字节（指针按长度回绕）。
+/// 动机是 DPS310 的寄存器空间（0x00..0x28 含 18 字节校准块）放不进 8 字节；既有自测只用 0..7
+/// 的读写，扩大文件不改变它的期望。
 #[derive(Debug)]
 pub struct MockI2c {
     /// 从设备 7 位地址（默认 `0x50`）。
     pub addr: u8,
-    /// 寄存器文件。
-    pub regs: [u8; 8],
+    /// 寄存器文件（128 字节）。
+    pub regs: [u8; 128],
     /// 当前寄存器指针。
     pub reg: u8,
     /// 成功的写事务数。
@@ -233,19 +239,42 @@ pub struct MockI2c {
     pub recovers: u32,
     /// M3-4-C：为 `true` 时 `recover_bus()` 返回 `Err(HalError::Bus)`（自测覆盖失败分支）。
     pub fail_recover: bool,
+    /// M3-4-D：为 `true` 时**下一次**事务返回 `Err(HalError::Bus)` 并自动清零（总线错误注入）。
+    pub fail_next: bool,
 }
 
 impl MockI2c {
+    /// 寄存器文件字节数（地址按它回绕）。
+    pub const REG_COUNT: usize = 128;
+
     /// 新建从设备：地址 `addr`，寄存器初值全 0。
     pub fn new(addr: u8) -> Self {
         Self {
             addr,
-            regs: [0; 8],
+            regs: [0; 128],
             reg: 0,
             writes: 0,
             reads: 0,
             recovers: 0,
             fail_recover: false,
+            fail_next: false,
+        }
+    }
+
+    /// 读寄存器文件里的值（诊断/断言用；不回绕指针、不计数）。
+    pub fn reg_value(&self, reg: u8) -> u8 {
+        self.regs[(reg as usize) % Self::REG_COUNT]
+    }
+
+    /// 写寄存器文件里的值（搭测试场景用；不改指针、不计数）。
+    pub fn set_reg(&mut self, reg: u8, value: u8) {
+        self.regs[(reg as usize) % Self::REG_COUNT] = value;
+    }
+
+    /// 批量写寄存器文件（`(寄存器, 值)` 列表）。
+    pub fn set_regs(&mut self, pairs: &[(u8, u8)]) {
+        for &(reg, value) in pairs {
+            self.set_reg(reg, value);
         }
     }
 }
@@ -273,12 +302,24 @@ impl embedded_hal::i2c::ErrorType for MockI2c {
     type Error = HalError;
 }
 
+/// M3-4-D：mock 从设备也是"已绑定 7 位地址"的句柄（驱动层只要 [`super::i2c::I2cTarget`]）。
+impl super::i2c::I2cTarget for MockI2c {
+    fn addr7(&self) -> u8 {
+        self.addr
+    }
+}
+
 impl embedded_hal::i2c::I2c<embedded_hal::i2c::SevenBitAddress> for MockI2c {
     fn transaction(
         &mut self,
         address: embedded_hal::i2c::SevenBitAddress,
         operations: &mut [embedded_hal::i2c::Operation<'_>],
     ) -> Result<(), Self::Error> {
+        // 总线错误注入（M3-4-D）：只影响下一次事务，模拟"地址之后的传输失败"。
+        if self.fail_next {
+            self.fail_next = false;
+            return Err(HalError::Bus);
+        }
         if address != self.addr {
             // 没有设备应答该地址。
             return Err(HalError::NoAck);
@@ -291,7 +332,7 @@ impl embedded_hal::i2c::I2c<embedded_hal::i2c::SevenBitAddress> for MockI2c {
                         self.reg = first;
                     }
                     for &b in it {
-                        let idx = (self.reg as usize) & 7;
+                        let idx = (self.reg as usize) % Self::REG_COUNT;
                         self.regs[idx] = b;
                         self.reg = self.reg.wrapping_add(1);
                     }
@@ -299,7 +340,7 @@ impl embedded_hal::i2c::I2c<embedded_hal::i2c::SevenBitAddress> for MockI2c {
                 }
                 embedded_hal::i2c::Operation::Read(buf) => {
                     for b in buf.iter_mut() {
-                        let idx = (self.reg as usize) & 7;
+                        let idx = (self.reg as usize) % Self::REG_COUNT;
                         *b = self.regs[idx];
                         self.reg = self.reg.wrapping_add(1);
                     }

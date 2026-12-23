@@ -1,0 +1,67 @@
+# M3-4-D 独立算法向量（2026-12-23，主机 Python 3.13 `fractions.Fraction`）
+
+- 脚本：`docs/evidence/gen_dps310_vectors.py`（与命令输出一一对应）
+- 运行命令：`python docs/evidence/gen_dps310_vectors.py`
+- 口径：按 DPS310 数据手册 §4.9.1（压力七项式）与 §4.9.2（温度）用**精确有理数**算解，
+  再按驱动约定的舍入（四舍五入、半值远离零）取整（温度 m°C、压力 Pa）。
+- 这些期望值被抄进 `src/selftest.rs` 的 `m34d.temperature` / `m34d.pressure` /
+  `m34d.precision` 断言；Rust 实现（`drivers/official/dps310/calc.rs`，i64/i128 整数通分）
+  与向量是两条独立的计算路径。
+- **这不是实机证据**：它只验证补偿数学；实机（真实校准系数 + 真实原始值）见
+  `f405-selftest-d-round*.log` 与 `f405-app-*.log`。
+
+## 原始输出
+
+```
+== v1 OSR 1x (kt=kp=524288), 场景：room temp / sea-level pressure
+   coeffs={'c0': 80, 'c1': -100, 'c00': 70000, 'c10': 62650, 'c01': -100, 'c11': 200, 'c20': -100, 'c21': 50, 'c30': -30}
+   t_raw=104857 p_raw=262144 kt=524288 kp=524288
+   temperature_mc = 20000  (in range: True)
+   pressure_exact = 106219438065/1048576 = 101298.749986 Pa
+   pressure_pa    = 101299  (in range: True)
+   intermediate: denominator=75557863725914323419136 numerator_abs=7653917147024599658885283840 (< 2^127: True)
+
+== v2 OSR 8x (kt=kp=7864320), 同一组系数、同一物理量、原始值按 15 倍缩放
+   coeffs={'c0': 80, 'c1': -100, 'c00': 70000, 'c10': 62650, 'c01': -100, 'c11': 200, 'c20': -100, 'c21': 50, 'c30': -30}
+   t_raw=1572864 p_raw=3932160 kt=7864320 kp=7864320
+   temperature_mc = 20000  (in range: True)
+   pressure_exact = 405195/4 = 101298.750000 Pa
+   pressure_pa    = 101299  (in range: True)
+   intermediate: denominator=3825116851124412623093760000 numerator_abs=387479555622839093203619020800000 (< 2^127: True)
+
+== v3 temperature half-way positive (c0=0,c1=1,t=32768,kt=524288) -> 62.5 应进位到 63
+   coeffs={'c0': 0, 'c1': 1, 'c00': 101325, 'c10': 0, 'c01': 0, 'c11': 0, 'c20': 0, 'c21': 0, 'c30': 0}
+   t_raw=32768 p_raw=0 kt=524288 kp=524288
+   temperature_mc = 63  (in range: True)
+   pressure_exact = 101325/1 = 101325.000000 Pa
+   pressure_pa    = 101325  (in range: True)
+   intermediate: denominator=75557863725914323419136 numerator_abs=7655900542028268820443955200 (< 2^127: True)
+
+== v4 temperature half-way negative (c0=0,c1=-1,t=32768,kt=524288) -> -62.5 应进位到 -63
+   coeffs={'c0': 0, 'c1': -1, 'c00': 101325, 'c10': 0, 'c01': 0, 'c11': 0, 'c20': 0, 'c21': 0, 'c30': 0}
+   t_raw=32768 p_raw=0 kt=524288 kp=524288
+   temperature_mc = -63  (in range: True)
+   pressure_exact = 101325/1 = 101325.000000 Pa
+   pressure_pa    = 101325  (in range: True)
+   intermediate: denominator=75557863725914323419136 numerator_abs=7655900542028268820443955200 (< 2^127: True)
+
+== v5 mixed OSR (kt=7864320, kp=1040384=2^13*127), 非 2 的幂分母下的舍入
+   coeffs={'c0': 80, 'c1': -100, 'c00': 70000, 'c10': 62650, 'c01': -100, 'c11': 200, 'c20': -100, 'c21': 50, 'c30': -30}
+   t_raw=1572864 p_raw=520192 kt=7864320 kp=1040384
+   temperature_mc = 20000  (in range: True)
+   pressure_exact = 405195/4 = 101298.750000 Pa
+   pressure_pa    = 101299  (in range: True)
+   intermediate: denominator=8856093038891576359649280 numerator_abs=897111154723418070762022502400 (< 2^127: True)
+
+== v6 max-magnitude coefficients & full-scale raw (溢出边界 -> 越界 None)
+   coeffs={'c0': -2048, 'c1': -2048, 'c00': -524288, 'c10': -524288, 'c01': -32768, 'c11': -32768, 'c20': -32768, 'c21': -32768, 'c30': -32768}
+   t_raw=8388607 p_raw=8388607 kt=7864320 kp=7864320
+   temperature_mc = -3208533  (in range: False)
+   pressure_exact = -9444732096987698561023/7421703487488000 = -1272582.785463 Pa
+   pressure_pa    = -1272583  (in range: False)
+   intermediate: denominator=3825116851124412623093760000 numerator_abs=4867777857125239852068005436456960 (< 2^127: True)
+
+== rounding sensitivity with odd c0
+   exact (c0/2 = 20.5 C) : 20500 mC
+   early-truncated c0/2 : 20000 mC   <- 说明不能先整除 c0
+```

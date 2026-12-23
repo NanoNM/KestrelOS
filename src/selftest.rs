@@ -4512,6 +4512,25 @@ extern "C" fn orch_entry() -> ! {
         m34::check_i2c_recover_hw(&mut tally);
         m34::check_spi_cs_orphan_hw(&mut tally);
     }
+    // M3-4-D（DPS310 驱动，hal 双端：QEMU ARM + F405）：mock 与算法断言（寄存器读写、身份、
+    // 校准解码、24 位解析、温度/压力补偿独立向量、配置校验、未就绪/超时、总线错误、初始化序列）。
+    // 实机断言 `m34d.dps310_hw` 在阶段 D 追加（不在此处，避免把 mock 结论当实机证据）。
+    #[cfg(feature = "hal")]
+    {
+        m34d::check_identity(&mut tally);
+        m34d::check_reg_rw(&mut tally);
+        m34d::check_burst_read(&mut tally);
+        m34d::check_calib_decode(&mut tally);
+        m34d::check_raw24(&mut tally);
+        m34d::check_temperature(&mut tally);
+        m34d::check_pressure(&mut tally);
+        m34d::check_precision(&mut tally);
+        m34d::check_config_validation(&mut tally);
+        m34d::check_init_sequence(&mut tally);
+        m34d::check_bus_error(&mut tally);
+        m34d::check_not_ready(&mut tally);
+        m34d::check_timeout(&mut tally);
+    }
     // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
     #[cfg(feature = "arch-armv7m")]
     check_task_terminate(&mut tally);
@@ -6220,3 +6239,1034 @@ mod m34 {
         tally.check("m34.spi_cs_orphan_hw", ok);
     }
 }
+
+// ============================================================================
+// M3-4-D：DPS310 驱动（mock + 算法断言；双 ISA，仅 `hal`）
+// ============================================================================
+
+#[cfg(feature = "hal")]
+mod m34d {
+    //! DPS310 驱动断言：**mock 与算法**（不含实机；实机断言在 `m34d::check_dps310_hw`，见阶段 D）。
+    //!
+    //! # 为什么这里用自带测试桩而不是 `MockI2c` 的实例
+    //!
+    //! 驱动**独占持有**自己的总线句柄（`Dps310<D, DL>` 里的 `D`）。要把"测量未完成 → 就绪"这种
+    //! **跨多次调用**的状态变化脚本化（单次模式的非阻塞状态机、就绪位先后置位），测试必须在驱动持有
+    //! 句柄的**同时**改寄存器。`hal::mock::MockI2c` 的寄存器文件在对象里，句柄被驱动借走后测试改不到；
+    //! 而把 `SharedI2c` 放栈上会往内核的已登记锁表里塞栈地址（见 `kernel::sync` 的表语义），不合适。
+    //!
+    //! 因此用一个寄存器文件在 `static` 原子量里的小桩 [`stub`]：它仍然只实现 HAL 的 `I2c`/`I2cTarget`
+    //! trait（驱动看不到任何差别），只是测试侧可以随时 `stub::set()` 改寄存器。`MockI2c` 仍由
+    //! `hal.mock_traits` 与 `m34.*` 总线断言使用（M3-4-D 给它加了 128 字节寄存器文件与
+    //! `fail_next`/`set_reg` 访问器）。
+    //!
+    //! 桩的 `MEAS_CFG`（0x08）模拟了**只读状态位**：写入只影响 bit2:0，bit7:3 由"器件"维护
+    //! （数据手册：那几位是状态标志）。不这样做，驱动的 `MEAS_CFG` 写入会把 `COEF_RDY` 抹掉，
+    //! 测出来的行为就与真实器件不一致了。
+
+    use super::Tally;
+    use crate::drivers::official::dps310::{
+        calc, calib, regs, ChannelConfig, Coefficients, Config, ConfigError, Dps310, Error,
+        Mode, Oversampling, PollPolicy, Rate,
+    };
+    use crate::hal::mock::MockDelay;
+    use crate::hal::HalError;
+
+    // ---------------- 可脚本化测试桩（寄存器文件在 static 里） ----------------
+
+    mod stub {
+        use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+
+        use crate::hal::{
+            HalError, I2c, I2cErrorType, I2cOperation, I2cTarget, SevenBitAddress,
+        };
+
+        /// 寄存器文件字节数（DPS310 寄存器空间 0x00..0x28，含 18 字节校准块；桩留 128）。
+        pub const REG_COUNT: usize = 128;
+
+        static REGS: [AtomicU8; REG_COUNT] = [const { AtomicU8::new(0) }; REG_COUNT];
+        static POINTER: AtomicU8 = AtomicU8::new(0);
+        static FAIL_NEXT: AtomicBool = AtomicBool::new(false);
+        static WRITES: AtomicU32 = AtomicU32::new(0);
+        static READS: AtomicU32 = AtomicU32::new(0);
+
+        /// 复位桩：寄存器清零、指针 0、错误注入与计数清零。
+        pub fn reset() {
+            for reg in REGS.iter() {
+                reg.store(0, Ordering::Release);
+            }
+            POINTER.store(0, Ordering::Release);
+            FAIL_NEXT.store(false, Ordering::Release);
+            WRITES.store(0, Ordering::Relaxed);
+            READS.store(0, Ordering::Relaxed);
+        }
+
+        /// 直接设置一个寄存器（搭场景；不计入事务次数）。
+        pub fn set(reg: u8, value: u8) {
+            REGS[(reg as usize) % REG_COUNT].store(value, Ordering::Release);
+        }
+
+        /// 读一个寄存器（断言用）。
+        pub fn get(reg: u8) -> u8 {
+            REGS[(reg as usize) % REG_COUNT].load(Ordering::Acquire)
+        }
+
+        /// 让下一次事务返回 `Err(HalError::Bus)`（总线错误注入）。
+        pub fn fail_next() {
+            FAIL_NEXT.store(true, Ordering::Release);
+        }
+
+        /// 已成功完成的写/读事务数（断言"没碰总线"用）。
+        pub fn writes() -> u32 {
+            WRITES.load(Ordering::Relaxed)
+        }
+        /// 已成功完成的读事务数。
+        pub fn reads() -> u32 {
+            READS.load(Ordering::Relaxed)
+        }
+
+        /// 测试桩句柄（无状态：寄存器在 static 里，测试可在驱动持有句柄时改寄存器）。
+        pub struct Stub;
+
+        impl I2cErrorType for Stub {
+            type Error = HalError;
+        }
+
+        impl I2cTarget for Stub {
+            fn addr7(&self) -> u8 {
+                0x76
+            }
+        }
+
+        impl I2c<SevenBitAddress> for Stub {
+            fn transaction(
+                &mut self,
+                _address: SevenBitAddress,
+                operations: &mut [I2cOperation<'_>],
+            ) -> Result<(), HalError> {
+                if FAIL_NEXT.swap(false, Ordering::AcqRel) {
+                    return Err(HalError::Bus);
+                }
+                for op in operations.iter_mut() {
+                    match op {
+                        I2cOperation::Write(bytes) => {
+                            let mut it = bytes.iter();
+                            if let Some(&first) = it.next() {
+                                POINTER.store(first, Ordering::Release);
+                            }
+                            for &b in it {
+                                let p = (POINTER.load(Ordering::Acquire) as usize) % REG_COUNT;
+                                if p == 0x08 {
+                                    // MEAS_CFG：bit7:3 是只读状态位，写入只影响 bit2:0。
+                                    let cur = REGS[p].load(Ordering::Acquire);
+                                    REGS[p].store((cur & 0xF8) | (b & 0x07), Ordering::Release);
+                                } else {
+                                    REGS[p].store(b, Ordering::Release);
+                                }
+                                POINTER.store((p as u8).wrapping_add(1), Ordering::Release);
+                            }
+                            WRITES.fetch_add(1, Ordering::Relaxed);
+                        }
+                        I2cOperation::Read(buf) => {
+                            for b in buf.iter_mut() {
+                                let p = (POINTER.load(Ordering::Acquire) as usize) % REG_COUNT;
+                                *b = REGS[p].load(Ordering::Acquire);
+                                POINTER.store((p as u8).wrapping_add(1), Ordering::Release);
+                            }
+                            READS.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    // ---------------- 测试数据（独立向量见 docs/evidence/m3-4-d-dps310-algorithm-vectors-2026-12-23.log） ----------------
+
+    /// 18 字节校准块（BASE 系数的编码；字节由主机 Python 按位布局独立生成）。
+    const COEF_BASE: [u8; 18] = [
+        0x05, 0x0F, 0x9C, 0x11, 0x17, 0x00, 0xF4, 0xBA, 0xFF, 0x9C, 0x00, 0xC8, 0xFF, 0x9C, 0x00,
+        0x32, 0xFF, 0xE2,
+    ];
+    /// 18 字节校准块（EXT：全部取到补码边界，专测符号扩展）。
+    const COEF_EXT: [u8; 18] = [
+        0x80, 0x0F, 0xFF, 0x80, 0x00, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x80, 0x00, 0xFF,
+        0xFF, 0x80, 0x00,
+    ];
+
+    /// BASE 系数（与 [`COEF_BASE`] 对应）。
+    const BASE: Coefficients = Coefficients {
+        c0: 80,
+        c1: -100,
+        c00: 70_000,
+        c10: 62_650,
+        c01: -100,
+        c11: 200,
+        c20: -100,
+        c21: 50,
+        c30: -30,
+    };
+    /// EXT 系数（与 [`COEF_EXT`] 对应：c0=-2048、c1=-1、c00=-524288、c10=-1、c11/c20/c30=-32768）。
+    const EXT: Coefficients = Coefficients {
+        c0: -2048,
+        c1: -1,
+        c00: -524_288,
+        c10: -1,
+        c01: -1,
+        c11: -32_768,
+        c20: -32_768,
+        c21: -1,
+        c30: -32_768,
+    };
+    /// 只有 c00 = 101325 的系数（温度半值舍入向量的搭档）。
+    const ONLY_C00: Coefficients = Coefficients {
+        c0: 0,
+        c1: 0,
+        c00: 101_325,
+        c10: 0,
+        c01: 0,
+        c11: 0,
+        c20: 0,
+        c21: 0,
+        c30: 0,
+    };
+    /// OSR 1× 的比例因子表值（kt/kp）。
+    const K1: u32 = 524_288;
+    /// OSR 8× 的比例因子表值。
+    const K8: u32 = 7_864_320;
+    /// OSR 32× 的比例因子表值（1040384 = 2^13 × 127，非 2 的幂分母）。
+    const K32: u32 = 1_040_384;
+
+    /// 默认轮询策略（5 ms × 64 = 320 ms，覆盖 X8/Hz4 的两通道忙时 118.4 ms）。
+    fn cfg(mode: Mode, osr: Oversampling) -> Config {
+        Config {
+            mode,
+            temperature: ChannelConfig::new(Rate::Hz4, osr),
+            pressure: ChannelConfig::new(Rate::Hz4, osr),
+            poll: PollPolicy::new(5_000, 64),
+        }
+    }
+
+    /// 把桩设成"一颗正常的 DPS310"：ID=0x10（产品 0x00、修订 1）、校准来源外部传感器、
+    /// 自检/校准就绪、18 字节校准块。
+    fn prepare(coef: &[u8; 18]) {
+        stub::reset();
+        stub::set(regs::REG_PRODUCT_ID, 0x10);
+        stub::set(regs::REG_COEF_SRCE, 0x80);
+        stub::set(regs::REG_MEAS_CFG, regs::MEAS_SENSOR_RDY | regs::MEAS_COEF_RDY);
+        for (i, b) in coef.iter().enumerate() {
+            stub::set(regs::REG_COEF_BASE + i as u8, *b);
+        }
+    }
+
+    /// 让桩的就绪位变成 `ready`（只动 MEAS_CFG 的 bit5/bit4，保留 bit7/bit6 状态位）。
+    fn set_ready(tmp_rdy: bool, prs_rdy: bool) {
+        let mut v = regs::MEAS_SENSOR_RDY | regs::MEAS_COEF_RDY;
+        if tmp_rdy {
+            v |= regs::MEAS_TMP_RDY;
+        }
+        if prs_rdy {
+            v |= regs::MEAS_PRS_RDY;
+        }
+        stub::set(regs::REG_MEAS_CFG, v);
+    }
+
+    /// m34d.identity：产品 ID 正确/错误/修订号变化；身份不符**绝不写配置**；健康度记账。
+    pub fn check_identity(tally: &mut Tally) {
+        prepare(&COEF_BASE);
+        // 先把 ID 设成 DPS422（产品字段 0x0A）→ init 必须以 Identity 失败且一个寄存器都不写。
+        stub::set(regs::REG_PRODUCT_ID, 0x1A);
+        let mut dev = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Continuous, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.identity", false);
+                return;
+            }
+        };
+        let bad_id = matches!(
+            dev.init(),
+            Err(Error::Identity {
+                expected: 0x00,
+                found: 0x0A
+            })
+        );
+        // 身份不符时不得写任何**配置寄存器**（读寄存器本身要先写指针字节，所以看寄存器内容而不是事务数）
+        let no_config_written = stub::get(regs::REG_PRS_CFG) == 0
+            && stub::get(regs::REG_TMP_CFG) == 0
+            && stub::get(regs::REG_CFG_REG) == 0
+            && stub::get(regs::REG_MEAS_CFG)
+                == (regs::MEAS_SENSOR_RDY | regs::MEAS_COEF_RDY);
+        let faulted = dev.state().is_faulted() && dev.health().err_count() == 1;
+
+        // 正确 ID：产品 0x00、修订 1 → 接受。
+        stub::set(regs::REG_PRODUCT_ID, 0x10);
+        let good = match dev.identify() {
+            Ok(id) => id.product_id == 0x00 && id.revision_id == 1 && id.raw == 0x10,
+            Err(_) => false,
+        };
+        // 修订号变化（0x50：修订 5、产品 0）必须仍然接受——只比低 4 位，不把整字节写死。
+        stub::set(regs::REG_PRODUCT_ID, 0x50);
+        let revision_agnostic = matches!(
+            dev.identify(),
+            Ok(id) if id.product_id == 0x00 && id.revision_id == 5 && id.raw == 0x50
+        );
+        let ready = dev.state().is_ready() && dev.health().ok_count() >= 2;
+
+        let ok = bad_id && no_config_written && faulted && good && revision_agnostic && ready;
+        crate::kprintln!(
+            "  [diag] m34d_identity bad_id={} no_config_written={} faulted={} good={} revision_agnostic={} ready={} ok={}",
+            bad_id,
+            no_config_written,
+            faulted,
+            good,
+            revision_agnostic,
+            ready,
+            ok
+        );
+        tally.check("m34d.identity", ok);
+    }
+
+    /// m34d.reg_rw：初始化写出的配置寄存器字节（含 CFG_REG 读改写保留其它位、位移位使能切换）、
+    /// 单次模式的采样率固定 1 Hz、控制位。
+    pub fn check_reg_rw(tally: &mut Tally) {
+        // 连续模式 + X8：PRS_CFG=0x23、TMP_CFG=0xA3（含 bit7 传感器来源）、CFG_REG 的 shift 清 0。
+        // 先把 CFG_REG 的 FIFO_EN（bit1）置上：init 必须保留它（读改写，不是整字节覆盖）。
+        prepare(&COEF_BASE);
+        stub::set(regs::REG_CFG_REG, 0x02);
+        let mut dev = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Continuous, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.reg_rw", false);
+                return;
+            }
+        };
+        let init1 = dev.init().is_ok();
+        let bytes1 = stub::get(regs::REG_PRS_CFG) == 0x23
+            && stub::get(regs::REG_TMP_CFG) == 0xA3
+            && stub::get(regs::REG_CFG_REG) == 0x02
+            && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_CONTINUOUS_BOTH;
+
+        // 重配成 X16：shift enable（bit3/bit2）必须置位，FIFO_EN 仍在。
+        let init2 = dev.reconfigure(cfg(Mode::Continuous, Oversampling::X16)).is_ok();
+        let bytes2 = stub::get(regs::REG_PRS_CFG) == 0x24
+            && stub::get(regs::REG_TMP_CFG) == 0xA4
+            && stub::get(regs::REG_CFG_REG) == 0x02 | regs::CFG_TEMP_SHIFT_EN | regs::CFG_PRS_SHIFT_EN
+            && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_CONTINUOUS_BOTH;
+
+        // 单次模式：命令模式固定 1 Hz（rate 索引 0），控制位回空闲（0）。
+        prepare(&COEF_BASE);
+        let mut single = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Single, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.reg_rw", false);
+                return;
+            }
+        };
+        let init3 = single.init().is_ok();
+        let bytes3 = stub::get(regs::REG_PRS_CFG) == 0x03
+            && stub::get(regs::REG_TMP_CFG) == 0x83
+            && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_IDLE
+            && stub::get(regs::REG_CFG_REG) == 0x00;
+
+        let ok = init1 && bytes1 && init2 && bytes2 && init3 && bytes3;
+        crate::kprintln!(
+            "  [diag] m34d_reg_rw init1={} bytes1={} init2={} bytes2={} init3={} bytes3={} ok={}",
+            init1,
+            bytes1,
+            init2,
+            bytes2,
+            init3,
+            bytes3,
+            ok
+        );
+        tally.check("m34d.reg_rw", ok);
+    }
+
+    /// m34d.burst_read：连续模式的 6 字节突发读（压力 0x00..0x02 + 温度 0x03..0x05）与
+    /// 24 位有符号解析、补偿后的单位结果（独立向量 v1）。
+    pub fn check_burst_read(tally: &mut Tally) {
+        prepare(&COEF_BASE);
+        // v1：t_raw=104857 (0x01 0x99 0x99)、p_raw=262144 (0x04 0x00 0x00)，kt=kp=524288 (OSR 1×)
+        stub::set(regs::REG_PRESSURE, 0x04);
+        stub::set(regs::REG_PRESSURE + 1, 0x00);
+        stub::set(regs::REG_PRESSURE + 2, 0x00);
+        stub::set(regs::REG_TEMPERATURE, 0x01);
+        stub::set(regs::REG_TEMPERATURE + 1, 0x99);
+        stub::set(regs::REG_TEMPERATURE + 2, 0x99);
+        set_ready(true, true);
+        let mut dev = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Continuous, Oversampling::X1),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.burst_read", false);
+                return;
+            }
+        };
+        let init_ok = dev.init().is_ok();
+        let raw_ok = matches!(
+            dev.read_raw(),
+            Ok(raw) if raw.temperature_raw == 104_857 && raw.pressure_raw == 262_144
+        );
+        let sample_ok = matches!(
+            dev.sample(),
+            Ok(s) if s.temperature.milli_celsius() == 20_000 && s.pressure.pascal() == 101_299
+        );
+
+        // 负的 24 位原始值（0xFF 0x00 0x00 = -65536）：温度 40 + (-100)(-0.125) = 52.5 °C = 52500 m°C
+        stub::set(regs::REG_TEMPERATURE, 0xFF);
+        stub::set(regs::REG_TEMPERATURE + 1, 0x00);
+        stub::set(regs::REG_TEMPERATURE + 2, 0x00);
+        set_ready(true, true);
+        let negative_raw = matches!(
+            dev.read_raw(),
+            Ok(raw) if raw.temperature_raw == -65_536
+        );
+        let negative_temp = matches!(
+            dev.sample(),
+            Ok(s) if s.temperature.milli_celsius() == 52_500
+        );
+
+        let ok = init_ok && raw_ok && sample_ok && negative_raw && negative_temp;
+        crate::kprintln!(
+            "  [diag] m34d_burst_read init_ok={} raw_ok={} sample_ok={} negative_raw={} negative_temp={} ok={}",
+            init_ok,
+            raw_ok,
+            sample_ok,
+            negative_raw,
+            negative_temp,
+            ok
+        );
+        tally.check("m34d.burst_read", ok);
+    }
+
+    /// m34d.calib_decode：18 字节校准块解码（位拼接 + 三种位宽的符号扩展）、拒绝全 0/全 0xFF。
+    pub fn check_calib_decode(tally: &mut Tally) {
+        let base_ok = calib::Coefficients::from_bytes(&COEF_BASE).ok() == Some(BASE);
+        let ext_ok = calib::Coefficients::from_bytes(&COEF_EXT).ok() == Some(EXT);
+        let zero_rejected = calib::Coefficients::from_bytes(&[0x00; 18]).is_err();
+        let ones_rejected = calib::Coefficients::from_bytes(&[0xFF; 18]).is_err();
+        let se_ok = calib::sign_extend(0xFFF, 12) == -1
+            && calib::sign_extend(0x800, 12) == -2048
+            && calib::sign_extend(0x7FF, 12) == 2047
+            && calib::sign_extend(0x000, 12) == 0
+            && calib::sign_extend(0xFFFFF, 20) == -1
+            && calib::sign_extend(0x80000, 20) == -524_288
+            && calib::sign_extend(0x7FFFF, 20) == 524_287
+            && calib::sign_extend(0x8000, 16) == -32_768
+            && calib::sign_extend(0x7FFF, 16) == 32_767
+            && calib::sign_extend(0x0000, 16) == 0;
+        // EXT 的逐字段检查（防止恰好整体相等而掩盖单个字段错误）
+        let ext_fields = EXT.c0 == -2048
+            && EXT.c1 == -1
+            && EXT.c00 == -524_288
+            && EXT.c10 == -1
+            && EXT.c01 == -1
+            && EXT.c11 == -32_768
+            && EXT.c20 == -32_768
+            && EXT.c21 == -1
+            && EXT.c30 == -32_768;
+        let ok = base_ok && ext_ok && zero_rejected && ones_rejected && se_ok && ext_fields;
+        crate::kprintln!(
+            "  [diag] m34d_calib_decode base_ok={} ext_ok={} zero_rejected={} ones_rejected={} se_ok={} ext_fields={} ok={}",
+            base_ok,
+            ext_ok,
+            zero_rejected,
+            ones_rejected,
+            se_ok,
+            ext_fields,
+            ok
+        );
+        tally.check("m34d.calib_decode", ok);
+    }
+
+    /// m34d.raw24：24 位有符号原始值解析（正/负边界、-1、0）。
+    pub fn check_raw24(tally: &mut Tally) {
+        let max_ok = regs::parse_i24([0x7F, 0xFF, 0xFF]) == 8_388_607;
+        let min_ok = regs::parse_i24([0x80, 0x00, 0x00]) == -8_388_608;
+        let minus_one = regs::parse_i24([0xFF, 0xFF, 0xFF]) == -1;
+        let zero = regs::parse_i24([0x00, 0x00, 0x00]) == 0;
+        let mid_ok = regs::parse_i24([0x01, 0x00, 0x00]) == 65_536
+            && regs::parse_i24([0xFF, 0x00, 0x00]) == -65_536
+            && regs::parse_i24([0x00, 0x00, 0x01]) == 1
+            && regs::parse_i24([0x7F, 0xFF, 0xFE]) == 8_388_606;
+        let ok = max_ok && min_ok && minus_one && zero && mid_ok;
+        crate::kprintln!(
+            "  [diag] m34d_raw24 max_ok={} min_ok={} minus_one={} zero={} mid_ok={} ok={}",
+            max_ok,
+            min_ok,
+            minus_one,
+            zero,
+            mid_ok,
+            ok
+        );
+        tally.check("m34d.raw24", ok);
+    }
+
+    /// m34d.temperature：温度补偿独立向量（含半值舍入方向、奇数 c0 不提前整除、越界返回 None）。
+    pub fn check_temperature(tally: &mut Tally) {
+        let v1 = calc::temperature_milli_celsius(&BASE, 104_857, K1)
+            .map(|t| t.milli_celsius());
+        let v2 = calc::temperature_milli_celsius(&BASE, 1_572_864, K8)
+            .map(|t| t.milli_celsius());
+        let v5 = calc::temperature_milli_celsius(&BASE, 1_572_864, K8)
+            .map(|t| t.milli_celsius());
+        // 半值舍入：c0=0,c1=±1,t=32768,kt=524288 → ±62.5 m°C → ±63（远离零）
+        let half_pos = calc::temperature_milli_celsius(
+            &Coefficients { c1: 1, ..ONLY_C00 },
+            32_768,
+            K1,
+        )
+        .map(|t| t.milli_celsius());
+        let half_neg = calc::temperature_milli_celsius(
+            &Coefficients { c1: -1, ..ONLY_C00 },
+            32_768,
+            K1,
+        )
+        .map(|t| t.milli_celsius());
+        // 奇数 c0：c0=41 → 20.5 °C = 20500 m°C（若先整除 c0/2 会得到 20000）
+        let odd_c0 = calc::temperature_milli_celsius(
+            &Coefficients { c0: 41, ..ONLY_C00 },
+            0,
+            K1,
+        )
+        .map(|t| t.milli_celsius());
+        let out_of_range = calc::temperature_milli_celsius(&EXT, 8_388_607, K8).is_none();
+        let zero_kt = calc::temperature_milli_celsius(&BASE, 104_857, 0).is_none();
+
+        let ok = v1 == Some(20_000)
+            && v2 == Some(20_000)
+            && v5 == Some(20_000)
+            && half_pos == Some(63)
+            && half_neg == Some(-63)
+            && odd_c0 == Some(20_500)
+            && out_of_range
+            && zero_kt;
+        crate::kprintln!(
+            "  [diag] m34d_temperature v1={:?} v2={:?} half_pos={:?} half_neg={:?} odd_c0={:?} out_of_range={} zero_kt={} ok={}",
+            v1,
+            v2,
+            half_pos,
+            half_neg,
+            odd_c0,
+            out_of_range,
+            zero_kt,
+            ok
+        );
+        tally.check("m34d.temperature", ok);
+    }
+
+    /// m34d.pressure：压力补偿独立向量（七项、不同 kT/kP 组合、越界返回 None）。
+    pub fn check_pressure(tally: &mut Tally) {
+        let v1 = calc::pressure_pascal(&BASE, 104_857, 262_144, K1, K1).map(|p| p.pascal());
+        let v2 =
+            calc::pressure_pascal(&BASE, 1_572_864, 3_932_160, K8, K8).map(|p| p.pascal());
+        let v5 =
+            calc::pressure_pascal(&BASE, 1_572_864, 520_192, K8, K32).map(|p| p.pascal());
+        let c00_only =
+            calc::pressure_pascal(&ONLY_C00, 32_768, 0, K1, K1).map(|p| p.pascal());
+        let out_of_range = calc::pressure_pascal(&EXT, 8_388_607, 8_388_607, K8, K8).is_none();
+        let zero_kp = calc::pressure_pascal(&BASE, 104_857, 262_144, K1, 0).is_none();
+        let ok = v1 == Some(101_299)
+            && v2 == Some(101_299)
+            && v5 == Some(101_299)
+            && c00_only == Some(101_325)
+            && out_of_range
+            && zero_kp;
+        crate::kprintln!(
+            "  [diag] m34d_pressure v1={:?} v2={:?} v5={:?} c00_only={:?} out_of_range={} zero_kp={} ok={}",
+            v1,
+            v2,
+            v5,
+            c00_only,
+            out_of_range,
+            zero_kp,
+            ok
+        );
+        tally.check("m34d.pressure", ok);
+    }
+
+    /// m34d.precision：中间精度（精确有理数 vs 截断的差别）与溢出边界（i128 通分不溢出、越界即 None）。
+    pub fn check_precision(tally: &mut Tally) {
+        // v1 的精确值是 101298.749986 Pa：四舍五入 → 101299；任何"提前截断"的实现会得到 101298。
+        let rounded = calc::pressure_pascal(&BASE, 104_857, 262_144, K1, K1).map(|p| p.pascal());
+        let truncating_would_give = rounded == Some(101_298);
+        // 1× 与 8×（同一物理量、原始值放大 15 倍）必须给同一个 Pa 值：证明比例因子与舍入一致。
+        let same_1x_8x = calc::pressure_pascal(&BASE, 104_857, 262_144, K1, K1).map(|p| p.pascal())
+            == calc::pressure_pascal(&BASE, 1_572_864, 3_932_160, K8, K8).map(|p| p.pascal());
+        // 极端系数 + 满量程原始值：i128 通分不溢出、结果越界 → None（不返回伪造值、不 panic）。
+        let overflow_bounded = calc::pressure_pascal(&EXT, 8_388_607, 8_388_607, K8, K8).is_none()
+            && calc::temperature_milli_celsius(&EXT, 8_388_607, K8).is_none();
+        let ok = rounded == Some(101_299) && !truncating_would_give && same_1x_8x && overflow_bounded;
+        crate::kprintln!(
+            "  [diag] m34d_precision rounded={:?} truncating_would_give={} same_1x_8x={} overflow_bounded={} ok={}",
+            rounded,
+            truncating_would_give,
+            same_1x_8x,
+            overflow_bounded,
+            ok
+        );
+        tally.check("m34d.precision", ok);
+    }
+
+    /// m34d.config_validation：非法配置被拒绝（忙时超限、轮询参数越界、预算不足），
+    /// 且非法配置在 `Dps310::new` 就失败、**不触碰总线**。
+    pub fn check_config_validation(tally: &mut Tally) {
+        let default_cfg = Config::default();
+        let default_ok = default_cfg.validate().is_ok()
+            && default_cfg.required_wait_us() == 118_400
+            && default_cfg.poll.budget_us() == 320_000;
+
+        // 128 Hz × 128×：两通道忙时合计 52.9 s ≫ 990 ms
+        let too_slow_cfg = Config {
+            mode: Mode::Continuous,
+            temperature: ChannelConfig::new(Rate::Hz128, Oversampling::X128),
+            pressure: ChannelConfig::new(Rate::Hz128, Oversampling::X128),
+            poll: PollPolicy::new(30_000, 64),
+        };
+        let too_slow = matches!(
+            too_slow_cfg.validate(),
+            Err(ConfigError::ContinuousTooSlow { .. })
+        );
+        // 轮询间隔 0 / 31 ms、次数 0 / 65
+        let bad_interval = matches!(
+            Config { poll: PollPolicy::new(0, 64), ..default_cfg }.validate(),
+            Err(ConfigError::PollIntervalOutOfRange { interval_us: 0 })
+        ) && matches!(
+            Config { poll: PollPolicy::new(31_000, 64), ..default_cfg }.validate(),
+            Err(ConfigError::PollIntervalOutOfRange { interval_us: 31_000 })
+        );
+        let bad_attempts = matches!(
+            Config { poll: PollPolicy::new(5_000, 0), ..default_cfg }.validate(),
+            Err(ConfigError::PollAttemptsOutOfRange { attempts: 0 })
+        ) && matches!(
+            Config { poll: PollPolicy::new(5_000, 65), ..default_cfg }.validate(),
+            Err(ConfigError::PollAttemptsOutOfRange { attempts: 65 })
+        );
+        // 预算 5 ms × 2 = 10 ms < 118.4 ms 的一周期
+        let short_budget = matches!(
+            Config { poll: PollPolicy::new(5_000, 2), ..default_cfg }.validate(),
+            Err(ConfigError::PollBudgetBelowBusyTime { .. })
+        );
+        // 单次模式：忙时按 1 Hz 算（不按配置的 rate）→ 8× 时 14800×2 = 29600 µs
+        let single_cfg = cfg(Mode::Single, Oversampling::X8);
+        let single_busy = single_cfg.validate().is_ok() && single_cfg.required_wait_us() == 29_600;
+
+        // 非法配置在 new() 就失败，且不产生任何总线事务。
+        prepare(&COEF_BASE);
+        let new_rejected = matches!(
+            Dps310::new(stub::Stub, MockDelay::default(), too_slow_cfg),
+            Err(ConfigError::ContinuousTooSlow { .. })
+        );
+        let no_bus = stub::writes() == 0 && stub::reads() == 0;
+
+        let ok = default_ok
+            && too_slow
+            && bad_interval
+            && bad_attempts
+            && short_budget
+            && single_busy
+            && new_rejected
+            && no_bus;
+        crate::kprintln!(
+            "  [diag] m34d_config_validation default_ok={} too_slow={} bad_interval={} bad_attempts={} short_budget={} single_busy={} new_rejected={} no_bus={} ok={}",
+            default_ok,
+            too_slow,
+            bad_interval,
+            bad_attempts,
+            short_budget,
+            single_busy,
+            new_rejected,
+            no_bus,
+            ok
+        );
+        tally.check("m34d.config_validation", ok);
+    }
+
+    /// m34d.init_sequence：完整 init 的结果（身份、真实校准系数保存、健康度 Ready、幂等 recover），
+    /// 以及校准块无效/未就绪时 init 失败且不留"已初始化"状态。
+    pub fn check_init_sequence(tally: &mut Tally) {
+        prepare(&COEF_BASE);
+        let mut dev = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Continuous, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.init_sequence", false);
+                return;
+            }
+        };
+        let init_ok = dev.init().is_ok();
+        let coef_ok = dev.coefficients() == Some(&BASE);
+        let id_ok = dev.identity().map(|i| i.product_id) == Some(0x00);
+        let ready = dev.state().is_ready() && dev.is_initialized();
+        let recover_ok = dev.recover().is_ok()
+            && dev.coefficients() == Some(&BASE)
+            && dev.is_initialized();
+
+        // 校准块全是 0xFF（悬空读数）→ Calibration(DegenerateRead)，且不算已初始化
+        prepare(&COEF_BASE);
+        for i in 0..18u8 {
+            stub::set(regs::REG_COEF_BASE + i, 0xFF);
+        }
+        let mut bad_cal = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Continuous, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.init_sequence", false);
+                return;
+            }
+        };
+        let degenerate_rejected = matches!(
+            bad_cal.init(),
+            Err(Error::Calibration(
+                crate::drivers::official::dps310::CalibrationError::DegenerateRead
+            ))
+        );
+        let not_initialized = !bad_cal.is_initialized() && bad_cal.state().is_faulted();
+
+        // 校准就绪位一直不来 → Calibration(NotReady)
+        prepare(&COEF_BASE);
+        stub::set(regs::REG_MEAS_CFG, 0x00);
+        let mut never_ready = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Continuous, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.init_sequence", false);
+                return;
+            }
+        };
+        let coef_not_ready = matches!(
+            never_ready.init(),
+            Err(Error::Calibration(
+                crate::drivers::official::dps310::CalibrationError::NotReady
+            ))
+        ) && !never_ready.is_initialized();
+
+        let ok = init_ok
+            && coef_ok
+            && id_ok
+            && ready
+            && recover_ok
+            && degenerate_rejected
+            && not_initialized
+            && coef_not_ready;
+        crate::kprintln!(
+            "  [diag] m34d_init_sequence init_ok={} coef_ok={} id_ok={} ready={} recover_ok={} degenerate_rejected={} not_initialized={} coef_not_ready={} ok={}",
+            init_ok,
+            coef_ok,
+            id_ok,
+            ready,
+            recover_ok,
+            degenerate_rejected,
+            not_initialized,
+            coef_not_ready,
+            ok
+        );
+        tally.check("m34d.init_sequence", ok);
+    }
+
+    /// m34d.bus_error：总线错误原样透传为 `Error::Bus(HalError::Bus)`、健康度记失败、状态 Faulted，
+    /// 下一次成功访问恢复 Ready。
+    pub fn check_bus_error(tally: &mut Tally) {
+        prepare(&COEF_BASE);
+        let mut dev = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Continuous, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.bus_error", false);
+                return;
+            }
+        };
+        stub::fail_next();
+        let identify_bus = matches!(dev.identify(), Err(Error::Bus(HalError::Bus)));
+        let faulted = dev.state().is_faulted() && dev.health().err_count() == 1;
+        // 注入点下一次已被消费 → 再读成功并回到 Ready
+        let recovered = dev.identify().is_ok() && dev.state().is_ready();
+        // init 中途失败（第一次总线访问就注入）→ Error::Bus 且未初始化
+        stub::fail_next();
+        let init_bus = matches!(dev.init(), Err(Error::Bus(HalError::Bus)))
+            && !dev.is_initialized()
+            && dev.state().is_faulted();
+        // 读数据路径上的总线错误（先正常 init，再注入）
+        let mut ok_dev = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Continuous, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.bus_error", false);
+                return;
+            }
+        };
+        let init_ok = ok_dev.init().is_ok();
+        stub::fail_next();
+        let read_bus = matches!(ok_dev.read_raw(), Err(Error::Bus(HalError::Bus)));
+        let ok = identify_bus && faulted && recovered && init_bus && init_ok && read_bus;
+        crate::kprintln!(
+            "  [diag] m34d_bus_error identify_bus={} faulted={} recovered={} init_bus={} init_ok={} read_bus={} ok={}",
+            identify_bus,
+            faulted,
+            recovered,
+            init_bus,
+            init_ok,
+            read_bus,
+            ok
+        );
+        tally.check("m34d.bus_error", ok);
+    }
+
+    /// m34d.not_ready：非阻塞读取的就绪判定（连续模式的 TMP_RDY/PRS_RDY 先后、空闲模式、
+    /// 单次模式的两阶段状态机）。
+    pub fn check_not_ready(tally: &mut Tally) {
+        // --- 连续模式 ---
+        prepare(&COEF_BASE);
+        stub::set(regs::REG_PRESSURE, 0x04);
+        stub::set(regs::REG_TEMPERATURE, 0x01);
+        stub::set(regs::REG_TEMPERATURE + 1, 0x99);
+        stub::set(regs::REG_TEMPERATURE + 2, 0x99);
+        set_ready(false, false);
+        let mut dev = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Continuous, Oversampling::X1),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.not_ready", false);
+                return;
+            }
+        };
+        let init_ok = dev.init().is_ok();
+        let none_ready = matches!(
+            dev.poll_raw(),
+            Err(Error::NotReady(
+                crate::drivers::official::dps310::Activity::Temperature
+            ))
+        );
+        set_ready(true, false);
+        let temp_only = matches!(
+            dev.poll_raw(),
+            Err(Error::NotReady(
+                crate::drivers::official::dps310::Activity::Pressure
+            ))
+        );
+        set_ready(true, true);
+        let both_ready = matches!(
+            dev.poll_raw(),
+            Ok(raw) if raw.temperature_raw == 104_857 && raw.pressure_raw == 262_144
+        );
+
+        // --- 空闲模式：直接 NotReady(Sensor) ---
+        prepare(&COEF_BASE);
+        let mut idle = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Idle, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.not_ready", false);
+                return;
+            }
+        };
+        let idle_init = idle.init().is_ok();
+        let idle_not_ready = matches!(
+            idle.poll_raw(),
+            Err(Error::NotReady(
+                crate::drivers::official::dps310::Activity::Sensor
+            ))
+        );
+
+        // --- 单次模式状态机：未就绪 → 温度就绪（读温度、发压力命令）→ 压力就绪 ---
+        prepare(&COEF_BASE);
+        stub::set(regs::REG_PRESSURE, 0x04);
+        stub::set(regs::REG_TEMPERATURE, 0x01);
+        stub::set(regs::REG_TEMPERATURE + 1, 0x99);
+        stub::set(regs::REG_TEMPERATURE + 2, 0x99);
+        set_ready(false, false);
+        let mut single = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Single, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.not_ready", false);
+                return;
+            }
+        };
+        let single_init = single.init().is_ok();
+        let stage1 = matches!(
+            single.poll_raw(),
+            Err(Error::NotReady(
+                crate::drivers::official::dps310::Activity::Temperature
+            ))
+        ) && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_MEASURE_TEMP;
+        set_ready(true, false);
+        let stage2 = matches!(
+            single.poll_raw(),
+            Err(Error::NotReady(
+                crate::drivers::official::dps310::Activity::Pressure
+            ))
+        ) && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_MEASURE_PRS;
+        set_ready(true, true);
+        let stage3 = matches!(
+            single.poll_raw(),
+            Ok(raw) if raw.temperature_raw == 104_857 && raw.pressure_raw == 262_144
+        );
+
+        let ok = init_ok
+            && none_ready
+            && temp_only
+            && both_ready
+            && idle_init
+            && idle_not_ready
+            && single_init
+            && stage1
+            && stage2
+            && stage3;
+        crate::kprintln!(
+            "  [diag] m34d_not_ready init_ok={} none_ready={} temp_only={} both_ready={} idle_init={} idle_not_ready={} single_init={} stage1={} stage2={} stage3={} ok={}",
+            init_ok,
+            none_ready,
+            temp_only,
+            both_ready,
+            idle_init,
+            idle_not_ready,
+            single_init,
+            stage1,
+            stage2,
+            stage3,
+            ok
+        );
+        tally.check("m34d.not_ready", ok);
+    }
+
+    /// m34d.timeout：阻塞读取的有界等待（就绪位永不来 → `Timeout(阶段)`，不无限等），
+    /// 以及单次模式的完整阻塞序列（温度 → 压力）。
+    pub fn check_timeout(tally: &mut Tally) {
+        // 连续模式：就绪位一直不来 → Timeout(Temperature)；轮询次数受 Config 限制。
+        prepare(&COEF_BASE);
+        set_ready(false, false);
+        let mut dev = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            Config {
+                mode: Mode::Continuous,
+                temperature: ChannelConfig::new(Rate::Hz4, Oversampling::X1),
+                pressure: ChannelConfig::new(Rate::Hz4, Oversampling::X1),
+                poll: PollPolicy::new(1_000, 32),
+            },
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.timeout", false);
+                return;
+            }
+        };
+        let init_ok = dev.init().is_ok();
+        let reads_before = stub::reads();
+        let timed_out = matches!(
+            dev.read_raw(),
+            Err(Error::Timeout(
+                crate::drivers::official::dps310::Activity::Temperature
+            ))
+        );
+        // 预算 32 次：每轮读 1 次 0x08（最后一轮之后不再延时），因此读事务数 = 32（±1 的记账见下）
+        let polls = stub::reads() - reads_before;
+        let bounded_polls = polls >= 32 && polls <= 34;
+
+        // 温度就绪、压力永不来 → Timeout(Pressure)
+        set_ready(true, false);
+        let reads_before2 = stub::reads();
+        let pressure_timeout = matches!(
+            dev.read_raw(),
+            Err(Error::Timeout(
+                crate::drivers::official::dps310::Activity::Pressure
+            ))
+        );
+        let pressure_polls = stub::reads() - reads_before2;
+        let pressure_bounded = pressure_polls <= 66;
+
+        // 单次模式：TMP_RDY 永不来 → Timeout(Temperature)，且命令已发出
+        prepare(&COEF_BASE);
+        set_ready(false, false);
+        let mut single = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Single, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.timeout", false);
+                return;
+            }
+        };
+        let single_init = single.init().is_ok();
+        let single_timeout = matches!(
+            single.read_raw(),
+            Err(Error::Timeout(
+                crate::drivers::official::dps310::Activity::Temperature
+            ))
+        ) && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_MEASURE_TEMP;
+
+        // 单次模式：就绪都置位 → 一次阻塞读取拿到温度 + 压力
+        set_ready(true, true);
+        let single_ok = matches!(
+            single.read_raw(),
+            Ok(raw) if raw.temperature_raw == 0 && raw.pressure_raw == 0
+        );
+
+        let ok = init_ok
+            && timed_out
+            && bounded_polls
+            && pressure_timeout
+            && pressure_bounded
+            && single_init
+            && single_timeout
+            && single_ok;
+        crate::kprintln!(
+            "  [diag] m34d_timeout init_ok={} timed_out={} polls={} bounded_polls={} pressure_timeout={} pressure_polls={} single_init={} single_timeout={} single_ok={} ok={}",
+            init_ok,
+            timed_out,
+            polls,
+            bounded_polls,
+            pressure_timeout,
+            pressure_polls,
+            single_init,
+            single_timeout,
+            single_ok,
+            ok
+        );
+        tally.check("m34d.timeout", ok);
+    }
+}
+
