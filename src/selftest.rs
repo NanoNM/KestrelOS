@@ -4531,6 +4531,13 @@ extern "C" fn orch_entry() -> ! {
         m34d::check_not_ready(&mut tally);
         m34d::check_timeout(&mut tally);
     }
+    // M3-4-D 实机断言（仅 STM32F4 + hal）：真实 DPS310（I2C1 @PB8/PB7，0x76）身份/校准/温度/压力。
+    #[cfg(all(
+        feature = "hal",
+        feature = "arch-armv7m",
+        any(feature = "platform-stm32f405", feature = "platform-stm32f407")
+    ))]
+    m34d::check_dps310_hw(&mut tally);
     // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
     #[cfg(feature = "arch-armv7m")]
     check_task_terminate(&mut tally);
@@ -7280,6 +7287,132 @@ mod m34d {
             ok
         );
         tally.check("m34d.timeout", ok);
+    }
+
+    // ==========================================================================
+    // M3-4-D 实机断言（仅 STM32F4 + hal）：真实 DPS310（I2C1 @PB8/PB7，0x76）
+    // ==========================================================================
+
+    /// 实机（F405 板）：DPS310 驱动读**真实器件**——身份、真实校准系数、初始化、温度/压力合理性、
+    /// 连续 8 次采样的稳定性、`recover()` 幂等。
+    ///
+    /// 判据（全部来自真实硬件读数，常量只定"合理范围"）：
+    /// - `identify()` 产品 ID 字段 == 0x00（修订号记录进日志，不参与判定）；
+    /// - `init()` 成功，且读到的校准系数**不是**全 0（真实校准，不是伪造/默认值）；
+    /// - 8 次 `sample()` 都成功，温度 ∈ 数据手册工作范围（`Temperature` 类型本身已保证）、
+    ///   压力 ∈ 数据手册工作范围（`Pressure` 类型本身已保证）；
+    /// - 稳定性：8 次里温度极差 ≤ 1.000 °C、压力极差 ≤ 200 Pa（板上静止环境的合理抖动）；
+    /// - 再 `recover()` 一次成功且状态为 `Ready`（幂等）。
+    ///
+    /// 边界（如实）：本断言**不**验证错误注入（无法在实机上安全制造 I2C 故障，且禁止扫描其它地址）；
+    /// 错误路径由 mock 断言 `m34d.bus_error` / `m34d.not_ready` / `m34d.timeout` 覆盖。
+    #[cfg(all(
+        feature = "arch-armv7m",
+        any(feature = "platform-stm32f405", feature = "platform-stm32f407")
+    ))]
+    pub fn check_dps310_hw(tally: &mut Tally) {
+        use crate::hal::SharedI2c;
+        use crate::hal::stm32f4::{DwtDelay, I2c};
+        use crate::platform::stm32f4::i2c as i2cdrv;
+        use crate::platform::{Pin, Port};
+
+        // 共享总线放在 static 槽里（内核已登记锁表存的是锁地址；不要用栈地址）。
+        static HW_BUS: crate::hal::SharedSlot<SharedI2c<I2c>> = crate::hal::SharedSlot::new();
+
+        let ok = (|| -> bool {
+            // 与 boards/kestrel_f405 的已确认接线一致：I2C1 = SCL PB8 / SDA PB7，传感器 7 位地址 0x76。
+            let bus = match I2c::init(
+                i2cdrv::Instance::I2c1,
+                Pin::new(Port::B, 8),
+                Pin::new(Port::B, 7),
+                100_000,
+            ) {
+                Ok(b) => b,
+                Err(_) => {
+                    crate::kprintln!("  [diag] m34d_dps310_hw I2C1 init failed");
+                    return false;
+                }
+            };
+            if !HW_BUS.publish(SharedI2c::new(bus)) {
+                crate::kprintln!("  [diag] m34d_dps310_hw bus already published");
+                return false;
+            }
+            let Some(shared) = HW_BUS.get() else {
+                return false;
+            };
+            let mut baro = match Dps310::new(shared.device(0x76), DwtDelay, Config::default()) {
+                Ok(d) => d,
+                Err(_) => {
+                    crate::kprintln!("  [diag] m34d_dps310_hw config rejected");
+                    return false;
+                }
+            };
+
+            let (product_id, revision_id) = match baro.identify() {
+                Ok(id) => (id.product_id, id.revision_id),
+                Err(e) => {
+                    crate::kprintln!("  [diag] m34d_dps310_hw identify failed: {}", e);
+                    return false;
+                }
+            };
+            let id_ok = product_id == 0x00;
+            let init_ok = baro.init().is_ok();
+            let (coef_ok, c0, c1, c00, c10) = match baro.coefficients() {
+                Some(c) => {
+                    let real = !(c.c0 == 0 && c.c1 == 0 && c.c00 == 0 && c.c10 == 0);
+                    (real, c.c0, c.c1, c.c00, c.c10)
+                }
+                None => (false, 0, 0, 0, 0),
+            };
+
+            let mut tmp_min = i32::MAX;
+            let mut tmp_max = i32::MIN;
+            let mut prs_min = i32::MAX;
+            let mut prs_max = i32::MIN;
+            let mut samples = 0u32;
+            for _ in 0..8 {
+                match baro.sample() {
+                    Ok(s) => {
+                        let t = s.temperature.milli_celsius();
+                        let p = s.pressure.pascal();
+                        tmp_min = tmp_min.min(t);
+                        tmp_max = tmp_max.max(t);
+                        prs_min = prs_min.min(p);
+                        prs_max = prs_max.max(p);
+                        samples += 1;
+                    }
+                    Err(e) => {
+                        crate::kprintln!("  [diag] m34d_dps310_hw sample failed: {}", e);
+                        return false;
+                    }
+                }
+                crate::tasks::delay_ms(50);
+            }
+            let spread_ok = samples == 8 && (tmp_max - tmp_min) <= 1_000 && (prs_max - prs_min) <= 200;
+            let recover_ok = baro.recover().is_ok() && baro.state().is_ready();
+
+            crate::kprintln!(
+                "  [diag] m34d_dps310_hw prod_id=0x{:02X} rev_id=0x{:02X} c0={} c1={} c00={} c10={} tmp_mc=[{},{}] prs_pa=[{},{}] samples={} id_ok={} init_ok={} coef_ok={} spread_ok={} recover_ok={}",
+                product_id,
+                revision_id,
+                c0,
+                c1,
+                c00,
+                c10,
+                tmp_min,
+                tmp_max,
+                prs_min,
+                prs_max,
+                samples,
+                id_ok,
+                init_ok,
+                coef_ok,
+                spread_ok,
+                recover_ok
+            );
+            id_ok && init_ok && coef_ok && spread_ok && recover_ok
+        })();
+        tally.check("m34d.dps310_hw", ok);
     }
 }
 
