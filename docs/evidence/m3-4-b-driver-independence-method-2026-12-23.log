@@ -1,0 +1,107 @@
+# M3-4-B 方法验证：Driver "不依赖 STM32" 的编译级独立性检查（2026-12-23）
+
+> 目的：M3-4-B 设计 §7 提出的"跨 ISA 编译检查"是否真的能抓到违规、又抓不到什么。
+> 方法：向 `drivers/official/mod.rs` **临时**追加一段违规代码 → 跑检查 → 还原。
+> 结果：两次注入均已还原（`git status --porcelain` 为空），**未提交任何违规代码**。
+> 这不是测试结果行（不写入 `results.jsonl`），是检查方法本身的验证。
+
+## 0. 环境
+
+| 项 | 值 |
+| --- | --- |
+| 日期时间 | 2026-12-23 14:4x (Asia/Shanghai) |
+| 基线 | HEAD `9637867`（M3-4-A 审计提交）+ 未提交的设计文档 |
+| 工具链 | `cargo +stable`（rustc 1.99.1） |
+| 检查命令 A（层 2，非 STM32 目标） | `cargo +stable check --target riscv32imac-unknown-none-elf --no-default-features --features arch-riscv32,platform-qemu-virt-riscv32,hal` |
+| 检查命令 B（层 2，STM32 目标，对照组） | `cargo +stable check --target thumbv7em-none-eabihf --release --no-default-features --features arch-armv7m,platform-stm32f405,hal,board-kestrel-f405` |
+| 检查命令 C（层 1，静态 grep） | `grep -rnE "platform::\|stm32\|qemu\|0x400\|0xE000\|volatile\|cortex_m" drivers/ \| grep -v '://!'`（`run.sh` L173 的同一条规则） |
+
+## 1. 基线（未注入）：非 STM32 目标上 `hal` + `drivers` 能编译
+
+```text
+$ cargo +stable check --target riscv32imac-unknown-none-elf --no-default-features \
+    --features arch-riscv32,platform-qemu-virt-riscv32,hal
+warning: `KestrelOS` (lib) generated 5 warnings
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.93s
+```
+
+说明：`drivers` 模块由 `#[cfg(feature = "hal")]` 挂入（`src/lib.rs` L90–91），所以这个 RISC-V + `hal`
+构建**确实会编译 drivers**。此前 M2/M3 的 RISC-V 构建不带 `hal`，drivers 不参与编译（审计 §3 Q5）。
+
+## 2. 实验 A：注入"只在 STM32 存在的符号"（应失败）
+
+临时追加到 `drivers/official/mod.rs`：
+
+```rust
+#[allow(dead_code)]
+fn _negative_control(p: crate::platform::Pin) -> u32 {
+    let _ = crate::platform::stm32f4::spi::init(
+        crate::platform::stm32f4::spi::Instance::Spi1,
+        p, p, p,
+        crate::platform::stm32f4::spi::Config::mode0(4),
+    );
+    0
+}
+```
+
+| 检查 | 结果 |
+| --- | --- |
+| A（RISC-V + `hal`） | **失败**：`error[E0433]: cannot find `stm32f4` in `platform`` ×3（`--> drivers\official\mod.rs`），`could not compile` |
+| B（F405 ARM，对照） | **通过**（`Finished release profile`）：同一段代码在 STM32 平台是合法代码 → 说明 A 的失败**正是因为**缺 STM32 平台 |
+| C（grep） | **检出**（打印 4 行匹配） |
+
+原始输出（节选）：
+
+```text
+=== [1] RISC-V + hal check with injected stm32f4 dependency (expect FAIL) ===
+error[E0433]: cannot find `stm32f4` in `platform`
+  --> src\..\drivers\official\mod.rs:8:30
+error[E0433]: cannot find `stm32f4` in `platform`
+  --> src\..\drivers\official\mod.rs:9:26
+error[E0433]: cannot find `stm32f4` in `platform`
+  --> src\..\drivers\official\mod.rs:13:26
+error: could not compile `KestrelOS` (lib) due to 3 previous errors
+=== [2] F405 ARM check with the SAME injection (expect OK: injection is valid code on STM32) ===
+    Finished `release` profile [optimized + debuginfo] target(s) in 8.87s
+=== [3] purity grep (drivers/) on the same injected file (expect FAIL/detected) ===
+drivers/official/mod.rs:7:fn _negative_control(p: crate::platform::Pin) -> u32 {
+drivers/official/mod.rs:8:    let _ = crate::platform::stm32f4::spi::init(
+drivers/official/mod.rs:9:        crate::platform::stm32f4::spi::Instance::Spi1,
+drivers/official/mod.rs:13:        crate::platform::stm32f4::spi::Config::mode0(4),
+grep: detected (as expected)
+=== [4] reverted; git status (expect clean) ===
+=== [5] RISC-V + hal check after revert (expect OK) ===
+warning: `KestrelOS` (lib) generated 5 warnings
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1.30s
+```
+
+## 3. 实验 B：注入"ISA 无关的 platform 类型"（编译检查抓不到，grep 抓到）
+
+临时追加到 `drivers/official/mod.rs`：
+
+```rust
+#[allow(dead_code)]
+fn _negative_control() -> crate::platform::Pin {
+    crate::platform::Pin::new(crate::platform::Port::A, 5)
+}
+```
+
+| 检查 | 结果 |
+| --- | --- |
+| A（RISC-V + `hal`） | **通过**（`Finished dev profile … in 1.35s`）——`platform::Pin`/`Port` 是与 ISA/平台无关的类型，RISC-V 构建里同样存在 → **编译检查抓不到** |
+| C（grep） | **检出**（`drivers/official/mod.rs:7/8`） |
+
+## 4. 结论（写进设计 §7.2）
+
+1. **层 2（跨 ISA 编译检查）** 能证明"驱动不依赖 STM32/ARM 专属 API"（`platform::stm32f4::*`、
+   `hal::stm32f4::*` 这类只在 STM32 平台存在的符号）。
+2. **层 1（grep）** 必须保留：它能抓"驱动依赖 `platform` 抽象类型/寄存器语义"这类跨 ISA 也能编过的违规。
+3. 两层合起来才构成任务书 §5 第 5 条要求的"Driver 不依赖具体 MCU 的独立性检查"；
+   单靠任何一层都不完整（实验 A/B 各自给出反例）。
+4. 方法可重复、成本低（一次 `cargo check` 约 1–4 s）；C 阶段把它接进 `run.sh --check`（C7）。
+
+## 5. 边界（本次**没有**做的）
+
+- 没有编译 x86_64 host 目标（`kestrel` 库依赖 `arch-*`/`main`，当前不是 host 可编译形态）。
+- 没有拆分 `drivers` 为独立 crate（设计 §7.5 评估后暂缓）。
+- 没有触碰任何硬件（本次全部是主机侧编译）。
