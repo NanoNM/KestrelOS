@@ -4531,6 +4531,7 @@ extern "C" fn orch_entry() -> ! {
         m34d::check_not_ready(&mut tally);
         m34d::check_timeout(&mut tally);
         m34d::check_reset(&mut tally);
+        m34d::check_mode_rejected(&mut tally);
     }
     // M3-4-D 实机断言（仅 STM32F4 + hal）：真实 DPS310（I2C1 @PB8/PB7，0x76）身份/校准/温度/压力。
     #[cfg(all(
@@ -6310,6 +6311,9 @@ mod m34d {
         static FAIL_NEXT: AtomicBool = AtomicBool::new(false);
         static WRITES: AtomicU32 = AtomicU32::new(0);
         static READS: AtomicU32 = AtomicU32::new(0);
+        /// 为 true 时**忽略对 MEAS_CFG（0x08）的写入**：模拟实机上观察到的
+        /// "写成功但没生效"（读回控制位仍为 0）——用于 `m34d.mode_rejected`。
+        static MEAS_LOCKED: AtomicBool = AtomicBool::new(false);
 
         /// 复位桩：寄存器清零、指针 0、错误注入与计数清零。
         pub fn reset() {
@@ -6320,6 +6324,12 @@ mod m34d {
             FAIL_NEXT.store(false, Ordering::Release);
             WRITES.store(0, Ordering::Relaxed);
             READS.store(0, Ordering::Relaxed);
+            MEAS_LOCKED.store(false, Ordering::Release);
+        }
+
+        /// 让对 MEAS_CFG 的写入"不生效"（模拟实机观察到的模式写入丢失）。
+        pub fn set_meas_locked(locked: bool) {
+            MEAS_LOCKED.store(locked, Ordering::Release);
         }
 
         /// 直接设置一个寄存器（搭场景；不计入事务次数）。
@@ -6378,9 +6388,12 @@ mod m34d {
                             for &b in it {
                                 let p = (POINTER.load(Ordering::Acquire) as usize) % REG_COUNT;
                                 if p == 0x08 {
-                                    // MEAS_CFG：bit7:3 是只读状态位，写入只影响 bit2:0。
-                                    let cur = REGS[p].load(Ordering::Acquire);
-                                    REGS[p].store((cur & 0xF8) | (b & 0x07), Ordering::Release);
+                                    // MEAS_CFG：bit7:3 是只读状态位，写入只影响 bit2:0；
+                                    // MEAS_LOCKED 时整笔写入被忽略（模拟"写成功但没生效"）。
+                                    if !MEAS_LOCKED.load(Ordering::Acquire) {
+                                        let cur = REGS[p].load(Ordering::Acquire);
+                                        REGS[p].store((cur & 0xF8) | (b & 0x07), Ordering::Release);
+                                    }
                                 } else {
                                     REGS[p].store(b, Ordering::Release);
                                 }
@@ -7345,6 +7358,45 @@ mod m34d {
             ok
         );
         tally.check("m34d.reset", ok);
+    }
+
+    /// m34d.mode_rejected：`MEAS_CFG` 写入"不生效"时（实机观察到的现象）`init()` 必须报
+    /// `Error::ModeRejected` 而不是静默成功；解除后 `reset()` 能恢复。
+    pub fn check_mode_rejected(tally: &mut Tally) {
+        prepare(&COEF_BASE);
+        stub::set_meas_locked(true);
+        let mut dev = match Dps310::new(
+            stub::Stub,
+            MockDelay::default(),
+            cfg(Mode::Continuous, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.mode_rejected", false);
+                return;
+            }
+        };
+        let rejected = matches!(
+            dev.init(),
+            Err(Error::ModeRejected {
+                wanted: regs::CTRL_CONTINUOUS_BOTH,
+                got: 0x00
+            })
+        );
+        let not_ready_state = !dev.is_initialized() && dev.state().is_faulted();
+        stub::set_meas_locked(false);
+        let reset_ok = dev.reset().is_ok()
+            && dev.is_initialized()
+            && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_CONTINUOUS_BOTH;
+        let ok = rejected && not_ready_state && reset_ok;
+        crate::kprintln!(
+            "  [diag] m34d_mode_rejected rejected={} not_ready_state={} reset_ok={} ok={}",
+            rejected,
+            not_ready_state,
+            reset_ok,
+            ok
+        );
+        tally.check("m34d.mode_rejected", ok);
     }
 
     // ==========================================================================

@@ -55,6 +55,16 @@ pub enum Error<E> {
         /// 实际读到的产品 ID 字段。
         found: u8,
     },
+    /// **配置未生效**：写入 `MEAS_CFG` 后回读的控制位与目标模式不一致（重试一次仍不一致）。
+    ///
+    /// 实机出现过这种"写成功但没生效"（读回控制位仍为 0）——不校验就会变成后续
+    /// "等不到就绪位"的难查故障。处置：调用 [`super::Dps310::reset`] 做设备级复位后重试。
+    ModeRejected {
+        /// 目标控制位（0x08 bit2:0）。
+        wanted: u8,
+        /// 回读到的控制位。
+        got: u8,
+    },
     /// **尚未初始化**：`init()`/`recover()` 还没有成功过就要求读数据（不访问总线）。
     NotInitialized,
     /// **校准参数错误**（见 [`CalibrationError`]）。
@@ -78,6 +88,9 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
                 write!(f, "unexpected product id: found {found:#04x}, expected {expected:#04x}")
             }
             Error::NotInitialized => f.write_str("device not initialized"),
+            Error::ModeRejected { wanted, got } => {
+                write!(f, "measurement mode rejected: wanted {wanted:#04x}, read back {got:#04x}")
+            }
             Error::Calibration(CalibrationError::NotReady) => f.write_str("calibration not ready"),
             Error::Calibration(CalibrationError::DegenerateRead) => {
                 f.write_str("calibration block looks empty (all 0x00 or all 0xFF)")

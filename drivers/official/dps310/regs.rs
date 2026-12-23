@@ -50,6 +50,14 @@ pub const REG_COEF_SRCE: u8 = 0x28;
 pub const RESET_MAGIC: u8 = 0x09;
 /// 软复位后到可以再次访问器件的最短等待（微秒）——数据手册 §4.8 的"约 15 ms"。
 pub const RESET_WAIT_US: u32 = 15_000;
+/// `MEAS_CFG` 两次写（先清控制位、再写目标模式）之间的间隔（微秒）。
+///
+/// 数据手册/官方库没有给出数字；这里是**实测得出的工程间隔**：Linux 驱动的注释指出
+/// "MEAS_CFG 必须先写 0 才会正确更新"，而它用 read-modify-write + 独立事务（间隔数百微秒）。
+/// 本驱动在 100 kHz 下把两次写紧挨着发（间隔约 0.3 ms）时，实机偶发模式写入未生效
+/// （读回 `MEAS_CFG = 0xC0`：控制位仍为 0；证据见
+/// `docs/evidence/f405-selftest-d-round2-anomaly-2026-12-23.md`），因此留 1 ms。
+pub const MEAS_MODE_SWITCH_DELAY_US: u32 = 1_000;
 
 /// 产品 ID 字段掩码（0x0D bit3:0）。
 pub const PRODUCT_ID_MASK: u8 = 0x0F;

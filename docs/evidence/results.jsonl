@@ -101,3 +101,6 @@
 {"platform":"f405","build":"release","mode":"selftest","result":"87/87","commit":"7cc6f5b","date":"2026-12-23","log":"docs/evidence/f405-selftest-d-round1.log","note":"hw.sh"}
 {"platform":"f405","build":"release","mode":"selftest","result":"FAIL","commit":"7cc6f5b","date":"2026-12-23","log":"docs/evidence/f405-selftest-d-round2-anomaly-2026-12-23.md","note":"hw.sh round2/3: FAIL 86/87 - m34d.dps310_hw timed out waiting TMP_RDY; original log overwritten by next run (see note file)"}
 {"platform":"f405","build":"release","mode":"selftest","result":"87/87","commit":"7cc6f5b","date":"2026-12-23","log":"docs/evidence/f405-selftest-d-round3.log","note":"hw.sh"}
+{"platform":"f405","build":"release","mode":"selftest","result":"88/88","commit":"8fe0500","date":"2026-12-23","log":"docs/evidence/f405-selftest-d2-round1.log","note":"hw.sh"}
+{"platform":"f405","build":"release","mode":"selftest","result":"FAIL","commit":"8fe0500","date":"2026-12-23","log":"docs/evidence/f405-selftest-d2-round2.log","note":"hw.sh"}
+{"platform":"f405","build":"release","mode":"selftest","result":"88/88","commit":"8fe0500","date":"2026-12-23","log":"docs/evidence/f405-selftest-d2-round3.log","note":"hw.sh"}

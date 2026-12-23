@@ -299,6 +299,8 @@ where
     /// 3. 写 0x06 PRS_CFG / 0x07 TMP_CFG（过采样 + 采样率；单次模式的采样率固定 1 Hz）；
     /// 4. 读改写 0x09 CFG_REG：过采样 > 8× 时置位移位使能，否则清 0（其余位保持不动）；
     /// 5. 0x08 MEAS_CFG：先把控制位清 0（器件要求），再按模式写：连续 → `0x07`；单次/空闲 → `0x00`；
+    ///    两次写之间留 [`regs::MEAS_MODE_SWITCH_DELAY_US`]，写完**回读校验**控制位（不一致重试一次，
+    ///    仍不一致 → [`Error::ModeRejected`]；实机出现过"写成功但没生效"）；
     /// 6. 有界等待 `SENSOR_RDY` 与 `COEF_RDY`（上电/复位后约 40 ms 置位）；
     /// 7. 连续读 0x10..0x21 共 18 字节 → 解码校准系数并保存；
     /// 8. 成功则 `DeviceHealth::mark_ready()`。
@@ -350,15 +352,35 @@ where
             self.write_reg(regs::REG_CFG_REG, cfg_new)?;
         }
 
-        // MEAS_CFG：控制位先写 0，再写目标模式（器件要求；Linux 驱动同一条注释）
-        let meas_now = self.read_reg(regs::REG_MEAS_CFG)?;
-        self.write_reg(regs::REG_MEAS_CFG, meas_now & !regs::MEAS_CTRL_MASK)?;
+        // MEAS_CFG：控制位先写 0，再写目标模式（器件要求；Linux 驱动同一条注释）。
+        // 两次写之间留固定间隔（见 regs::MEAS_MODE_SWITCH_DELAY_US 的实测说明），
+        // 写完回读校验——实机上出现过"写成功但没生效"（读回控制位仍为 0），
+        // 不校验就会变成后续"等不到就绪位"的难查故障。校验失败重试一次，仍失败即报错。
         let ctrl = if continuous {
             regs::CTRL_CONTINUOUS_BOTH
         } else {
             regs::CTRL_IDLE
         };
-        self.write_reg(regs::REG_MEAS_CFG, ctrl)?;
+        let mut mode_ok = false;
+        let mut mode_got = 0u8;
+        for _ in 0..2 {
+            let meas_now = self.read_reg(regs::REG_MEAS_CFG)?;
+            self.write_reg(regs::REG_MEAS_CFG, meas_now & !regs::MEAS_CTRL_MASK)?;
+            self.delay.delay_us(regs::MEAS_MODE_SWITCH_DELAY_US);
+            self.write_reg(regs::REG_MEAS_CFG, ctrl)?;
+            self.delay.delay_us(regs::MEAS_MODE_SWITCH_DELAY_US);
+            mode_got = self.read_reg(regs::REG_MEAS_CFG)? & regs::MEAS_CTRL_MASK;
+            if mode_got == ctrl {
+                mode_ok = true;
+                break;
+            }
+        }
+        if !mode_ok {
+            return Err(Error::ModeRejected {
+                wanted: ctrl,
+                got: mode_got,
+            });
+        }
 
         if !self.wait_mask(regs::MEAS_SENSOR_RDY | regs::MEAS_COEF_RDY)? {
             return Err(Error::Calibration(CalibrationError::NotReady));
