@@ -379,15 +379,24 @@ pub fn verify_after_reset() -> NegativeVerify {
 /// Phase 1：武装标记 → 启动 IWDG → 停止喂狗 → 自旋等硬件复位（不返回）。
 ///
 /// 不调用 `software_reset()`、不 panic/fail_fast、不造异常：唯一可能的复位源就是 IWDG。
+///
+/// 可观察性：启动 IWDG 之前先打印 `IWDG_NEG_PHASE1_WRITE` 并等 ≈2 s —— 让取证脚本有机会
+/// attach 上来看到 Phase 1（IWDG 一旦启动，约 101 ms 后芯片就复位了，打印时序来不及）。
 pub fn arm_and_wait() -> ! {
     let _ = iwdg::clear_reset_flags();
     let marked = write(TEST_NEG, PHASE_ARMED);
+    crate::kprintln!(
+        "IWDG_NEG_PHASE1_WRITE marked={} seq={} → 2 s 后启动 IWDG 并停止喂狗（破坏性）",
+        marked,
+        read().map(|m| m.sequence).unwrap_or(0)
+    );
+    busy_ms(2000);
     let pr = iwdg::Prescaler::Div32;
     let rlr = 100u16;
     let expect_ms = iwdg::timeout_ms(pr, rlr);
     let started = marked && iwdg::start(pr, rlr).is_ok();
     crate::kprintln!(
-        "IWDG_NEG_PHASE1_ARMED marked={} started={} expect_timeout_ms~{} rlr_rb={} pr_rb={} sr={:#06x} cause_before={:?} flags_before={:#010x}",
+        "IWDG_NEG_PHASE1_ARMED marked={} started={} expect_timeout_ms~{} rlr_rb={} pr_rb={} sr={:#06x} cause_before={:?} flags_before={:#010x} → 停止喂狗，等待 IWDG 硬件复位",
         marked,
         started,
         expect_ms,
@@ -400,7 +409,10 @@ pub fn arm_and_wait() -> ! {
     if !started {
         // 没能武装/启动：不进入自旋等待（否则会一直挂着），直接以 FAIL 结束，保留证据。
         crate::kprintln!("IWDG_NEG_RESULT: FAIL(arm-failed)");
-        crate::console::halt()
+        loop {
+            busy_ms(1000);
+            crate::kprintln!("IWDG_NEG_RESULT: FAIL(arm-failed)");
+        }
     }
     // 停止喂狗：从这里开始不再 reload，等 IWDG 硬件超时复位。
     loop {
