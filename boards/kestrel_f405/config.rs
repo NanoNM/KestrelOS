@@ -1,4 +1,4 @@
-﻿//! kestrel-f405 板级配置（纯常量）。
+//! kestrel-f405 板级配置（纯常量）。
 //!
 //! **M3-1：能力不再在这里用 `has_*` 布尔重复声明。** 本板有哪些外设、用什么实例/引脚/默认配置，
 //! 唯一定义在 [`super::peripherals::BOARD_PERIPHERALS`]。这里只保留与"外设有无"无关的板级事实
@@ -20,7 +20,7 @@ pub struct BoardConfig {
     pub led_count: u8,
     /// 是否有用户按键。
     pub has_button: bool,
-    /// 板上是否已确认连接任何 I2C 从器件（当前实机扫描结果为无；外设本身见 `BOARD_PERIPHERALS`）。
+    /// 板上是否已确认连接任何 I2C 从器件（M3-4-D 起为 `true`：DPS310 气压计 @0x76，见 `devices.rs`）。
     pub has_i2c_devices: bool,
 }
 
@@ -31,5 +31,5 @@ pub const BOARD_CONFIG: BoardConfig = BoardConfig {
     console_rtt: true,
     led_count: 2,
     has_button: true,
-    has_i2c_devices: false,
+    has_i2c_devices: true,
 };

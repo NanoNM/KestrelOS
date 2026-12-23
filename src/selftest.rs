@@ -6129,12 +6129,24 @@ mod m34 {
         tally.check("m34.i2c_recover", ok);
     }
 
-    /// C8（仅 F405 真实 Board）：板载器件表当前必须为**空**（硬件盘点未确认任何器件），
-    /// 且 `DeviceLink`/`DeviceSpec` 的类型形状可用（不虚构条目）。
+    /// C8（仅 F405 真实 Board）：板载器件表必须**恰好**是"用户确认的那 1 条"（DPS310 @0x76），
+    /// 且 `DeviceLink`/`DeviceSpec` 的类型形状可用；类型形状用**不入表**的临时描述值验证。
     #[cfg(feature = "board-kestrel-f405")]
     pub fn check_board_devices(tally: &mut Tally) {
         use crate::platform::stm32f4::i2c;
-        let empty = crate::board::DEVICES.is_empty();
+        let devices = crate::board::DEVICES;
+        // 表里恰好 1 条：name/driver 字符串、I2C1、0x76、无 IRQ。
+        let one_ok = devices.len() == 1
+            && devices[0].name == "baro0"
+            && devices[0].driver == "dps310"
+            && devices[0].irq.is_none()
+            && matches!(
+                devices[0].link,
+                crate::board::DeviceLink::I2c {
+                    instance: i2c::Instance::I2c1,
+                    addr7: 0x76
+                }
+            );
         // 类型形状（仅构造一个描述值，**不加入表**、不访问任何硬件）。
         let shape = crate::board::DeviceLink::I2c {
             instance: i2c::Instance::I2c1,
@@ -6144,11 +6156,11 @@ mod m34 {
             shape,
             crate::board::DeviceLink::I2c { addr7: 0x50, .. }
         );
-        let ok = empty && shape_ok;
+        let ok = one_ok && shape_ok;
         crate::kprintln!(
-            "  [diag] m34_board_devices devices={} empty={} shape_ok={} ok={}",
-            crate::board::DEVICES.len(),
-            empty,
+            "  [diag] m34_board_devices devices={} one_ok={} shape_ok={} ok={}",
+            devices.len(),
+            one_ok,
             shape_ok,
             ok
         );
@@ -6159,7 +6171,8 @@ mod m34 {
     // M3-4-C 实机断言（仅 STM32F4 + hal）：在真实外设上验证总线恢复与孤儿片选归位
     // ==========================================================================
 
-    /// C3 实机（F405）：`SharedI2c::recover()` 在**真实 I2C1**上恢复（无器件，不访问任何地址）。
+    /// C3 实机（F405）：`SharedI2c::recover()` 在**真实 I2C1**（PB8/PB7，M3-4-D 起与板级接线一致）上恢复
+    /// （不访问任何地址）。
     ///
     /// 判据：恢复返回 `Ok`；`recover_timeout(Immediate)` 也 `Ok`；恢复后 `SR2.BUSY==0`、
     /// `CCR` 仍为 100 kHz 配置值、锁未被持有；`lock_timeouts()` 为 0（本测试没有竞争）。
@@ -6170,7 +6183,7 @@ mod m34 {
         use crate::platform::{Pin, Port};
         let shared = match I2c::init(
             i2cdrv::Instance::I2c1,
-            Pin::new(Port::B, 6),
+            Pin::new(Port::B, 8),
             Pin::new(Port::B, 7),
             100_000,
         ) {

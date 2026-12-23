@@ -13,11 +13,14 @@
 //! | 按键 BUTTON | **PD8**，上拉输入、按下读到低 | 同上 |
 //! | USART1 | PA9 (TX) / PA10 (RX)，AF7 | H4/H6 实机验证（`m7.gpio_alt_and_nvic`、`m7.uart_config`） |
 //! | SPI1 | PA5 (SCK) / PA6 (MISO) / PA7 (MOSI)，AF5；软件片选 **PA4** | H4/H7/`m7.hal_stm32f4` 实机验证 |
-//! | I2C1 | PB6 (SCL) / PB7 (SDA)，AF4 开漏 + 上拉 | H4/H8 实机验证 |
+//! | I2C1 | **PB8** (SCL) / PB7 (SDA)，AF4 开漏 + 上拉 | 用户确认的板级接线（M3-4-D；原记录 PB6 已修正） |
+//! | 气压计 | DPS310XTSA1，I2C1 地址 **0x76**，SDO 10 kΩ 下拉，无 IRQ 引脚 | 用户确认（M3-4-D；见 `devices.rs`） |
 //! | 控制台 | SEGGER RTT（SWD） | 平台事实（F4 平台） |
 //!
-//! **没有的东西不会写在这里**：本板未验证任何传感器/I2C 从器件/SPI 从器件（I2C 扫描
-//! 实测 `NoAck`），因此 Board **不虚构** MPU/气压计等资源（见 `docs/architecture/board-design.md`）。
+//! **没有的东西不会写在这里**：本板未确认的器件（SPI 从设备、第二个 I2C 器件等）不写进 Board，
+//! 也不虚构（见 `docs/architecture/board-design.md`）。
+//!
+//! 已确认的器件列在 `devices.rs::DEVICES`（只描述连接事实，不含协议；Board 不依赖 Driver）。
 //!
 //! # 用法（M1.2 资源所有权）
 //!
@@ -53,7 +56,7 @@ pub use devices::{DEVICES, DeviceLink, DeviceSpec};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::hal::HalError;
-use crate::hal::stm32f4::{GpioInput, GpioOutput, I2c, Serial, Spi, SpiDeviceCs, spi_device};
+use crate::hal::stm32f4::{DwtDelay, GpioInput, GpioOutput, I2c, Serial, Spi, SpiDeviceCs, spi_device};
 use crate::platform::Pin;
 use crate::platform::config::{I2cConfig, SpiConfig, UartConfig};
 use crate::platform::gpio::Pull;
@@ -97,6 +100,15 @@ struct Leds {
 pub type HalLedOutput = GpioOutput;
 /// 本板通过 HAL 适配器提供的按键输入句柄类型（STM32F4 真实引脚，`!Copy`）。
 pub type HalButtonInput = GpioInput;
+/// 本板 I2C1 的总线句柄类型（HAL 适配器，`!Copy`）。
+///
+/// 应用/驱动只需要这个类型名（以及它的 `embedded_hal::i2c::I2c` 能力）；具体是哪个 MCU 的
+/// 适配器由 Board 选型决定——应用代码不写平台路径（见 `run.sh --check` 的 `applications/` 纯度检查）。
+pub type HalI2cBus = I2c;
+/// 本板 HAL 的阻塞延时类型（DWT 周期计数器忙等，`Copy`；实现 `embedded_hal::delay::DelayNs`）。
+pub type HalDelay = DwtDelay;
+/// 本板 HAL 延时类型的一个值（`DwtDelay` 是单元结构体；类型别名不能当值用，所以这里给常量）。
+pub const HAL_DELAY: HalDelay = DwtDelay;
 
 /// 本人才可获取一次的板级资源令牌。
 ///
@@ -164,10 +176,11 @@ impl Board {
         self.config
     }
 
-    /// 本板**已确认存在**的器件连接表（M3-4-C C8；当前为空表——硬件盘点未确认任何器件）。
+    /// 本板**已确认存在**的器件连接表（M3-4-D 起 1 条：DPS310 气压计 @0x76）。
     ///
     /// 只读；不构造任何驱动句柄（Board 不依赖 Driver 模块，见
-    /// `docs/architecture/m3-4-driver-design.md` §6.3）。加入条目前提见 `devices.rs` 模块文档。
+    /// `docs/architecture/m3-4-driver-design.md` §6.3）。应用按 `driver` 名/`name` 找到条目，
+    /// 用 `link` 里的地址取设备句柄，再显式初始化驱动（Q9）。
     pub fn devices(&self) -> &'static [DeviceSpec] {
         DEVICES
     }
@@ -212,7 +225,7 @@ pub struct BoardResources {
     pub spi1: Spi1Resource,
     /// USART1（PA9/PA10）。
     pub usart1: Usart1Resource,
-    /// I2C1（PB6/PB7）。
+    /// I2C1（PB8/PB7，DPS310 @0x76）。
     pub i2c1: I2c1Resource,
 }
 
@@ -324,18 +337,18 @@ impl Usart1Resource {
     }
 }
 
-/// I2C1 资源包装（`!Copy`）。`into_i2c(cfg)` 占用 I2C1 实例 + PB6/PB7。
+/// I2C1 资源包装（`!Copy`）。`into_i2c(cfg)` 占用 I2C1 实例 + PB8/PB7。
 pub struct I2c1Resource {
     pins: I2cPins,
 }
 
 impl I2c1Resource {
     /// 占用引脚并初始化 I2C1（7 位地址，有界等待）。
-    pub fn into_i2c(self, cfg: I2cConfig) -> Result<I2c, HalError> {
+    pub fn into_i2c(self, cfg: I2cConfig) -> Result<HalI2cBus, HalError> {
         I2c::init_with(self.pins.instance, self.pins.scl, self.pins.sda, cfg)
     }
     /// 板级默认配置（100 kHz，来自 `BOARD_PERIPHERALS`）。
-    pub fn into_i2c_default(self) -> Result<I2c, HalError> {
+    pub fn into_i2c_default(self) -> Result<HalI2cBus, HalError> {
         let cfg = self.pins.default_cfg;
         self.into_i2c(cfg)
     }

@@ -1,4 +1,4 @@
-﻿//! kestrel-f405 板级外设实例与引脚组织（**单一外设事实来源**，纯描述）。
+//! kestrel-f405 板级外设实例与引脚组织（**单一外设事实来源**，纯描述）。
 //!
 //! M3-1 规整化后，本文件是"这块板有哪些外设、各用什么实例/引脚、默认配置是什么"的**唯一位置**：
 //! 能力不再由 `config.rs` 的 `has_*` 布尔重复表达；AF 号由
@@ -63,7 +63,7 @@ pub struct BoardPeripherals {
     pub usart1: UartPins,
     /// SPI1（PA5/PA6/PA7 + 片选 PA4）。
     pub spi1: SpiPins,
-    /// I2C1（PB6/PB7）。
+    /// I2C1（PB8/PB7；DPS310 气压计 @0x76 挂在这条总线上，见 `devices.rs`）。
     pub i2c1: I2cPins,
 }
 

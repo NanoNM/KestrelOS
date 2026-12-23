@@ -98,16 +98,16 @@ extern "C" fn button_watch(_param: *mut u8) -> ! {
     button_loop(button)
 }
 
-/// 拆分并分配设备资源，然后创建三个任务（名称/栈/优先级与迁移前一致）。
+/// 拆分并分配 LED/按键资源，然后创建三个任务（名称/栈/优先级与迁移前一致）。
 ///
-/// `resources` 是 Runtime 传入的唯一 `Board` 经 `Board::split()` 得到的 move-only 资源集合；
-/// 本函数只消费自己需要的 LED1/LED2/BUTTON，其余资源（SPI1/USART1/I2C1）保持未初始化并被丢弃
-/// （不占引脚、不写寄存器）。
-pub fn start(resources: board::BoardResources) -> bool {
-    let board::BoardResources {
-        led1, led2, button, ..
-    } = resources;
-
+/// **M3-4-D 起**签名由 `start(BoardResources)` 改为逐个资源传入：`applications::main` 会先把
+/// `Board::split()` 的结果分给多个示例（LED/按键给本示例、I2C1 给 `baro_logger`），不再由这里
+/// 独自消费整个 `BoardResources`（其余资源保持未初始化并被丢弃：不占引脚、不写寄存器）。
+pub fn start(
+    led1: board::LedResource,
+    led2: board::LedResource,
+    button: board::ButtonResource,
+) -> bool {
     // 每个资源只能消费一次：成功即得到该任务专用的唯一句柄。
     let led1 = match led1.into_output() {
         Ok(v) => v,

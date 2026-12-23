@@ -9,6 +9,9 @@
 //! - `examples/my_led.rs`：默认示例（LED1/LED2 闪烁 + 按键切换），**引脚从 Board 拆分得到**，
 //!   每个任务只拿到自己那一个设备句柄（经 [`DeviceSlot`] 一次性交接）；不再自行获取 Board；
 //! - `examples/example.rs`：队列生产者/消费者/心跳示例（默认未挂载，按需 `mod` 引入）。
+//! - `examples/baro_logger.rs`（**仅 F405 板**，M3-4-D）：DPS310 气压计周期采样示例——从 Board 的
+//!   器件表取地址、消费 I2C1 资源、`SharedI2c` + `SharedSlot` 建共享总线、显式 `init()`、周期
+//!   `sample()` 并处理错误；`./scripts/hw.sh --chip f405 --app` 的 RTT 日志就是它的输出。
 //!
 //! 编译/运行：`./run.sh --app`（QEMU ARM，mock board）、`./run.sh --arch riscv --app`（QEMU RISC-V，
 //! mock board）、`./scripts/hw.sh --chip f405 --app`（F405 实机，`boards/kestrel_f405`）。
@@ -19,6 +22,9 @@
 
 #[path = "examples/my_led.rs"]
 mod my_led;
+#[cfg(feature = "board-kestrel-f405")]
+#[path = "examples/baro_logger.rs"]
+mod baro_logger;
 // #[path = "examples/example.rs"]
 // mod example;
 
@@ -150,12 +156,53 @@ pub fn main(board: Board) -> ! {
     crate::kprintln!("================================================");
 
     // Runtime 注入的唯一 Board：Application 负责拆分并分配设备资源（M1.2）。
+    //
+    // M3-4-D：先读 Board 的**器件连接事实**表（只读、'static），再消费 Board 资源。
+    // 表里 `driver == "dps310"` 的条目给出 7 位地址（0x76）；没有任何条目就跳过气压计任务。
+    #[cfg(feature = "board-kestrel-f405")]
+    let baro_addr: Option<u8> = {
+        let mut found = None;
+        for spec in board.devices() {
+            if spec.driver == "dps310" {
+                if let crate::board::DeviceLink::I2c { addr7, .. } = spec.link {
+                    found = Some(addr7);
+                    break;
+                }
+            }
+        }
+        found
+    };
+
     let resources = board.split();
-    let ok = my_led::start(resources);
+    #[cfg(feature = "board-kestrel-f405")]
+    let crate::board::BoardResources {
+        led1,
+        led2,
+        button,
+        i2c1,
+        ..
+    } = resources;
+    #[cfg(not(feature = "board-kestrel-f405"))]
+    let crate::board::BoardResources {
+        led1, led2, button, ..
+    } = resources;
+
+    let ok = my_led::start(led1, led2, button);
 
     if !ok {
         crate::kprintln!("!! 任务创建失败（栈池耗尽或参数非法）");
         crate::console::halt()
+    }
+    // M3-4-D：F405 板上再起一个气压计任务（I2C1 资源 + Board 器件表里的地址）。
+    #[cfg(feature = "board-kestrel-f405")]
+    match baro_addr {
+        Some(addr7) => {
+            if !baro_logger::start(i2c1, addr7) {
+                crate::kprintln!("!! 气压计任务创建失败");
+                crate::console::halt()
+            }
+        }
+        None => crate::kprintln!("[app] Board 器件表里没有 dps310 条目，跳过气压计任务"),
     }
     start_scheduler()
 }
