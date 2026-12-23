@@ -56,6 +56,7 @@ pub use embedded_hal::spi::{
 };
 
 pub mod block;
+pub mod bus;
 pub mod clock;
 pub mod dma;
 pub mod i2c;
@@ -65,9 +66,12 @@ pub mod mock;
 pub mod pin;
 pub mod reclaim;
 pub mod serial;
+pub mod slot;
 pub mod spi;
 pub mod timer;
+pub use bus::RecoverableBus;
 pub use i2c::SharedI2c;
+pub use slot::SharedSlot;
 pub use spi::{CsSpiDevice, CsStats, SharedSpiBus, SharedSpiDevice};
 
 /// M3-3：统一的等待语义入口（有界自旋 vs 任务阻塞，见 [`block`]）。

@@ -757,7 +757,13 @@ impl Default for RecursiveMutex {
 // ---------------------------------------------------------------------------
 
 /// 能参与"任务删除时自动释放"的内核互斥锁上限（静态表、无堆）。
-pub const TRACKED_MUTEXES: usize = 16;
+///
+/// M3-4-C 起 16 → 24：共享总线互斥锁（上层总线锁，每条总线各占一个登记项）在自测里是
+/// `static`、永久占用（登记表只能追加、不回收）。16 项时 M3-4-C 新增的两条总线锁把表占满，
+/// 导致**后获取**的锁无法登记 → `task_terminate` 不再能代任务释放它
+/// （QEMU ARM 首次实测：`api.task_terminate_other` 的 `lock_released=false`）。
+/// 表项是 `AtomicUsize`，24 项 = 192 B 静态 RAM（F405 `.bss` 有余量）。
+pub const TRACKED_MUTEXES: usize = 24;
 
 /// 已登记锁内核的地址表（0 = 空位）。只有 [`MutexCore::register_self`] 写入。
 static TRACKED: [AtomicUsize; TRACKED_MUTEXES] = [const { AtomicUsize::new(0) }; TRACKED_MUTEXES];

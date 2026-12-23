@@ -20,7 +20,12 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 pub type ClearWaiterFn = fn(usize, usize);
 
 /// 最多登记的可等待对象数（远超当前内核自带的静态队列/信号量/互斥锁数）。
-pub const MAX_WAIT_OBJECTS: usize = 32;
+///
+/// M3-4-C 起 32 → 48：自测里新增的静态等待对象（互斥锁/信号量，每对象一格、只追加不回收）
+/// 把 32 格占满后，新对象的 `register` 被静默忽略 → 终止一个阻塞在该对象上的任务时它的等待位
+/// 残留，名额可能被"交给"已退役任务（QEMU ARM 首次实测：`api.task_terminate_other` 的
+/// `dead_not_woken=false`）。两表都是 `AtomicUsize`，48 格 = 384 B 静态 RAM。
+pub const MAX_WAIT_OBJECTS: usize = 48;
 
 static OBJECTS: [AtomicUsize; MAX_WAIT_OBJECTS] = [const { AtomicUsize::new(0) }; MAX_WAIT_OBJECTS];
 static CLEARERS: [AtomicUsize; MAX_WAIT_OBJECTS] = [const { AtomicUsize::new(0) }; MAX_WAIT_OBJECTS];

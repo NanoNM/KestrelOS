@@ -12,5 +12,16 @@
 //! （读取 SPI NOR Flash 的 JEDEC ID，如 W25Q 系列 `0x9F` 指令；**未接任何真实 SPI Flash →
 //! 实机 `NOT VERIFIED`**，仅 mock 验证）。飞控传感器驱动（MPU6000/BMI088/ICM42688/BMP280/
 //! MS5611/GPS 等）属后续任务，需真实器件与实机证据后才会加入。
+//!
+//! # M3-4（Driver 生态）
+//!
+//! - 设计：[`docs/architecture/m3-4-driver-design.md`](../docs/architecture/m3-4-driver-design.md)；
+//! - 设备**状态/健康度**（本层公共小类型，C5）：[`device::DeviceState`]、[`device::DeviceHealth`]；
+//! - 设备句柄仍是**驱动自己的泛型 struct**（`!Copy`、静态、无 trait 对象/注册表）；驱动遵守
+//!   `driver-design.md` §4.3 的九条契约（身份常量 / 协议配置 / 句柄 / 构造 / 识别 / 初始化 /
+//!   数据 / 解析 / 健康与恢复）。
+//! - **仍没有任何真实器件驱动**：`m3-4-driver-audit.md` §5.2 的硬件盘点结论是"0 个器件被确认"，
+//!   M3-4-D 处于硬件事实阻塞状态；不得按常见飞控配置推测型号。
 
+pub mod device;
 pub mod official;

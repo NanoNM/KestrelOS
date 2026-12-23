@@ -9,23 +9,37 @@
 //!   （内核互斥锁，带优先级继承），因此不会有两个任务同时驱动 START/STOP。
 //! - 本模块平台无关、不碰寄存器（纯度检查覆盖）。
 //!
-//! # repeated START 现况（不得虚报）
+//! # repeated START 现况（不得虚报；**M3-4-C 修正了此处旧说法**）
 //!
-//! **不支持**。底层轮询驱动对每次 `write`/`read` 各自产生完整的 START…STOP；`transaction`
-//! 只是按顺序执行多条独立事务并全程持锁。因此 `[Write, Read]` 不是原子"写指针 + repeated START
-//! 读"，只是两次相邻的完整事务；本板没有第二主设备，所以这种写法在当前硬件上可用，但协议上
-//! 不等价。真正实现合并事务属于后续工作，未完成前一律标注 `NOT IMPLEMENTED`。
+//! **已支持"相邻 `Write → Read` 合并为一次 repeated START 事务"**（M2-03 起）：
+//! 判定在纯函数 [`should_merge_write_read`]，真正发出合并序列的是底层总线实现
+//! （`hal::stm32f4::I2c::transaction` 调用 `write_read`：`START → addr(W) → wr… → Sr → addr(R) → rd… → STOP`）。
+//! 经 [`SharedI2c`]/[`I2cDevice`] 的事务**委托**底层 `B::transaction`，所以共享句柄同样得到合并语义。
+//!
+//! 未合并的组合（两条 `Write`、两条 `Read`、`Read` + `Write`）仍然是各自独立的 START…STOP；
+//! 单独调用 `write()`/`read()` 也各是一条完整事务。因此"同一个 `operations` 切片"不等于"一次原子事务"——
+//! 只有相邻 `[Write, Read]` 才是。
+//!
+//! **仍然不得虚报的两点**：① 数据相位（ACK 之后、repeated START 成功之后的读写序列）在本板上
+//! 没有真实从器件 → `NOT VERIFIED`；② 总线恢复只做 `SWRST` + 重写配置（[`super::bus::RecoverableBus`]），
+//! **不含 9 个 SCL 脉冲的消死锁**、不支持 10 位地址/SMBus。
+//!
+//! 历史说明：M1.2 设计文档（[`docs/architecture/m1-2-ownership-design.md`]）写的"repeated START 不支持"
+//! 是当时的真实状态；M2-03 实现合并事务后该结论已不成立，历史文档只加注、不改历史验证结论。
 //!
 //! # 边界
 //!
 //! - 锁只在任务上下文使用（见 [`super::lock`] 模块文档）；ISR 不得取锁。
 //! - [`SharedI2c::with_bus`] 绕过地址语义直接访问底层总线（诊断/特殊序列），闭包内不得再次调用
 //!   本总线上设备的 `transaction`（同一任务重复加锁会 `fail_fast`）。
+//! - 等锁超时（M3-4-C）：[`SharedI2c::recover_timeout`]、[`I2cDevice::transaction_timeout`]；trait
+//!   `embedded_hal::i2c::I2c::transaction` 仍是永久等待（embedded-hal 1.0 没有超时参数）。
 
 use core::cell::UnsafeCell;
 
 use super::HalError;
 use super::lock::BusLock;
+use crate::kernel::ipc::Timeout;
 
 /// 可被多个 [`I2cDevice`] 共享的 I2C 总线（`!Copy`/`!Clone`；设备以共享引用借用它）。
 ///
@@ -74,9 +88,40 @@ impl<B> SharedI2c<B> {
         self.lock.contention()
     }
 
+    /// 发生过多少次等锁超时（诊断/自测用；M3-4-C）。
+    pub fn lock_timeouts(&self) -> u32 {
+        self.lock.timeouts()
+    }
+
     /// 锁当前是否被持有（诊断）。
     pub fn is_locked(&self) -> bool {
         self.lock.is_held()
+    }
+}
+
+impl<B: super::bus::RecoverableBus> SharedI2c<B> {
+    /// M3-4-C（C3）：**总线级恢复**——先取总线锁，再委托 [`super::bus::RecoverableBus::recover_bus`]。
+    ///
+    /// 因为恢复发生在锁内，它不会插入另一个任务正在进行的设备事务中间；恢复失败即返回
+    /// `Err(HalError::Bus)`（总线仍不可用，调用方应把设备标为 `Faulted`）。
+    ///
+    /// 边界：只复位/重写 I2C 外设状态与配置（**不含 9 个 SCL 脉冲的消死锁**，见
+    /// [`super::bus`] 模块文档）。
+    pub fn recover(&self) -> Result<(), HalError> {
+        let _guard = self.lock.acquire();
+        // SAFETY: 持有 lock，无其它路径能同时得到 &mut B。
+        unsafe { (*self.bus.get()).recover_bus() }
+    }
+
+    /// 带等锁超时的总线级恢复（M3-4-C）：等锁超时 → `Err(HalError::Timeout)`；
+    /// 内核的等待超时错误与总线传输超时在上游共享同一类别（见设计 §5.3 的 Q1 裁决）。
+    pub fn recover_timeout(&self, timeout: Timeout) -> Result<(), HalError> {
+        let _guard = match self.lock.acquire_timeout(timeout) {
+            Ok(g) => g,
+            Err(_) => return Err(HalError::Timeout),
+        };
+        // SAFETY: 持有 lock。
+        unsafe { (*self.bus.get()).recover_bus() }
     }
 }
 
@@ -97,6 +142,34 @@ impl<B> I2cDevice<'_, B> {
     /// 底层共享总线的竞争计数（诊断）。
     pub fn bus_contention(&self) -> u32 {
         self.bus.lock.contention()
+    }
+    /// 底层共享总线的等锁超时计数（诊断；M3-4-C）。
+    pub fn bus_timeouts(&self) -> u32 {
+        self.bus.lock.timeouts()
+    }
+}
+
+impl<B> I2cDevice<'_, B>
+where
+    B: embedded_hal::i2c::I2c<embedded_hal::i2c::SevenBitAddress, Error = HalError>,
+{
+    /// M3-4-C（C1/C3）：**带等锁超时的事务**。
+    ///
+    /// 语义与 `I2c::transaction(self.addr, ops)` 完全相同（整段持锁、合并 `Write→Read`、错误即停），
+    /// 只是等锁有界：超时 → `Err(HalError::Timeout)` 且不持锁（计进 [`SharedI2c::lock_timeouts`]）。
+    /// 地址固定为本设备的地址（不需要再传 `address`）。
+    pub fn transaction_timeout(
+        &mut self,
+        timeout: Timeout,
+        operations: &mut [embedded_hal::i2c::Operation<'_>],
+    ) -> Result<(), HalError> {
+        let _guard = match self.bus.lock.acquire_timeout(timeout) {
+            Ok(g) => g,
+            Err(_) => return Err(HalError::Timeout),
+        };
+        // SAFETY: 持有 lock，无其它路径能同时得到 &mut B。
+        let bus = unsafe { &mut *self.bus.bus.get() };
+        bus.transaction(self.addr, operations)
     }
 }
 

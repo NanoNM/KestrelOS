@@ -4488,6 +4488,30 @@ extern "C" fn orch_entry() -> ! {
         m3::check_uart_block_read(&mut tally);
         m3::check_dma_errors(&mut tally);
     }
+    // M3-4-C（Driver 基础设施，hal 双端：QEMU ARM + F405）：BusLock 等锁超时 / SharedSlot /
+    // DeviceHealth / SharedSpiDevice 的孤儿片选归位与等锁超时 / SharedI2c 总线恢复（mock 层面）；
+    // 以及 F405 Board 的器件表必须为空（硬件盘点未确认任何器件，不得虚构）。
+    #[cfg(feature = "hal")]
+    {
+        m34::check_lock_timeout(&mut tally);
+        m34::check_shared_slot(&mut tally);
+        m34::check_device_health(&mut tally);
+        m34::check_spi_cs_orphan(&mut tally);
+        m34::check_spi_lock_timeout(&mut tally);
+        m34::check_i2c_recover(&mut tally);
+    }
+    #[cfg(all(feature = "hal", feature = "board-kestrel-f405"))]
+    m34::check_board_devices(&mut tally);
+    // M3-4-C 实机断言（仅 STM32F4 + hal）：真实 I2C1 上的总线恢复、真实 SPI2 上的孤儿片选归位。
+    #[cfg(all(
+        feature = "hal",
+        feature = "arch-armv7m",
+        any(feature = "platform-stm32f405", feature = "platform-stm32f407")
+    ))]
+    {
+        m34::check_i2c_recover_hw(&mut tally);
+        m34::check_spi_cs_orphan_hw(&mut tally);
+    }
     // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
     #[cfg(feature = "arch-armv7m")]
     check_task_terminate(&mut tally);
@@ -5761,5 +5785,438 @@ mod m3 {
             after_close_free, dma1_rejected, ok
         );
         tally.check("m3.dma_lifecycle_errors", ok);
+    }
+}
+
+// ===========================================================================
+// M3-4-C（Driver 基础设施，hal 双端：QEMU ARM + F405）：BusLock 超时 / SharedSlot /
+// DeviceHealth / SharedSpiDevice 的 CS 归位与等锁超时 / SharedI2c 总线恢复 / Board 器件表
+// ===========================================================================
+#[cfg(feature = "hal")]
+mod m34 {
+    use super::Tally;
+    use crate::hal::lock::BusLock;
+    use crate::hal::mock::{MockDelay, MockI2c, MockPin, MockSpiBus};
+    use crate::hal::spi::SharedSpiDevice;
+    use crate::hal::{HalError, I2cOperation, SharedI2c, SharedSlot, SharedSpiBus, SpiDevice as _};
+    use crate::kernel::ipc::{Timeout, WaitError};
+    use crate::kernel::sync::Semaphore;
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    // ---- m34.lock_timeout 用 ----
+    static LOCK: BusLock = BusLock::new();
+    static LOCK_HOLD: Semaphore = Semaphore::new(0);
+    static LOCK_RELEASE: Semaphore = Semaphore::new(0);
+    static LOCK_DONE: Semaphore = Semaphore::new(0);
+
+    /// 等待本模块的临时任务真正**退役**（`task_delete_self()` 之后 TCB 仍是 DORMANT/retired）。
+    ///
+    /// 为什么必须等：子任务在 `give()` 之后才 `task_delete_self()`，而 orch（优先级 7）会立刻抢占
+    /// 并继续；不等的话这些临时任务会在后面的断言中途退役，把 `live_task_count()` 的期望打乱
+    /// （QEMU ARM 首次实测：`api.task_terminate_other` 的 `live0+1` 不再成立）。
+    fn wait_retired(name: &str) -> bool {
+        for _ in 0..20 {
+            match crate::tasks::task_find(name) {
+                None => return true,
+                Some(i) => {
+                    let dormant = crate::tasks::task_stats(i)
+                        .map(|st| st.state == "DORMANT" && st.retired)
+                        .unwrap_or(true);
+                    if dormant {
+                        return true;
+                    }
+                }
+            }
+            crate::kernel::sched::delay(1);
+        }
+        false
+    }
+
+    extern "C" fn lock_holder(_p: *mut u8) -> ! {
+        let guard = LOCK.acquire();
+        LOCK_HOLD.give();
+        let _ = LOCK_RELEASE.take(Timeout::Ticks(50));
+        drop(guard);
+        LOCK_DONE.give();
+        crate::tasks::task_delete_self();
+    }
+
+    /// C1：`BusLock::acquire_timeout` —— 等锁有界、超时**不持锁**、计数、释放后可再取。
+    ///
+    /// 1. 子任务持有锁并阻塞在 `LOCK_RELEASE`；
+    /// 2. 主任务 `acquire_timeout(Ticks(2))` → `Err(WaitError::Timeout)`，`timeouts()==1`、
+    ///    `contention()>=1`、锁仍被持有；
+    /// 3. 放行子任务 → 它释放锁 → 主任务 `acquire_timeout(Immediate)` 得到守卫（Drop 后不持有）。
+    pub fn check_lock_timeout(tally: &mut Tally) {
+        let created = crate::tasks::task_create(
+            lock_holder,
+            "m34_lock_holder",
+            512,
+            core::ptr::null_mut(),
+            2,
+        );
+        let held = created && LOCK_HOLD.take(Timeout::Ticks(10)).is_ok();
+        let timed_out = matches!(
+            LOCK.acquire_timeout(Timeout::Ticks(2)),
+            Err(WaitError::Timeout)
+        );
+        let counters_ok = LOCK.timeouts() == 1 && LOCK.contention() >= 1 && LOCK.is_held();
+        LOCK_RELEASE.give();
+        let released = LOCK_DONE.take(Timeout::Ticks(50)).is_ok();
+        let reacquired = {
+            match LOCK.acquire_timeout(Timeout::Immediate) {
+                Ok(g) => {
+                    drop(g);
+                    !LOCK.is_held()
+                }
+                Err(_) => false,
+            }
+        };
+        let retired = wait_retired("m34_lock_holder");
+        let ok = held && timed_out && counters_ok && released && reacquired && retired;
+        crate::kprintln!(
+            "  [diag] m34_lock_timeout created={} held={} timed_out={} timeouts={} contention={} released={} reacquired={} retired={} ok={}",
+            created,
+            held,
+            timed_out,
+            LOCK.timeouts(),
+            LOCK.contention(),
+            released,
+            reacquired,
+            retired,
+            ok
+        );
+        tally.check("m34.lock_timeout", ok);
+    }
+
+    // ---- m34.shared_slot 用 ----
+    static SLOT_U32: SharedSlot<u32> = SharedSlot::new();
+    static SLOT_SEEN: AtomicU32 = AtomicU32::new(0);
+    static SLOT_CHILD_DONE: Semaphore = Semaphore::new(0);
+
+    extern "C" fn slot_child(_p: *mut u8) -> ! {
+        if let Some(v) = SLOT_U32.get() {
+            SLOT_SEEN.store(*v, Ordering::Release);
+        }
+        SLOT_CHILD_DONE.give();
+        crate::tasks::task_delete_self();
+    }
+
+    /// C2：`SharedSlot<T>` —— 只能发布一次、`get()` 返回 `'static` 引用、可跨任务共享。
+    pub fn check_shared_slot(tally: &mut Tally) {
+        let empty_before = !SLOT_U32.is_published() && SLOT_U32.get().is_none();
+        let first = SLOT_U32.publish(0x4B);
+        let second_rejected = !SLOT_U32.publish(0x99); // 不覆盖
+        let value_ok = SLOT_U32.get() == Some(&0x4B) && SLOT_U32.is_published();
+        let created = crate::tasks::task_create(
+            slot_child,
+            "m34_slot_child",
+            512,
+            core::ptr::null_mut(),
+            2,
+        );
+        let child_done = created && SLOT_CHILD_DONE.take(Timeout::Ticks(20)).is_ok();
+        let child_saw = SLOT_SEEN.load(Ordering::Acquire) == 0x4B;
+        let retired = wait_retired("m34_slot_child");
+        let ok =
+            empty_before && first && second_rejected && value_ok && child_done && child_saw && retired;
+        crate::kprintln!(
+            "  [diag] m34_shared_slot empty_before={} first={} second_rejected={} value_ok={} child_done={} child_saw={} retired={} ok={}",
+            empty_before,
+            first,
+            second_rejected,
+            value_ok,
+            child_done,
+            child_saw,
+            retired,
+            ok
+        );
+        tally.check("m34.shared_slot", ok);
+    }
+
+    /// C5：`drivers::device::{DeviceState, DeviceHealth}` —— 状态迁移与计数（纯逻辑）。
+    pub fn check_device_health(tally: &mut Tally) {
+        use crate::drivers::device::{DeviceHealth, DeviceState};
+        let mut h = DeviceHealth::new();
+        let s0 = h.state() == DeviceState::Uninitialized
+            && h.ok_count() == 0
+            && h.err_count() == 0
+            && !h.state().is_ready()
+            && !h.state().is_faulted();
+        h.note_ok();
+        let s1 = h.state() == DeviceState::Ready && h.ok_count() == 1 && h.state().is_ready();
+        h.note_err();
+        let s2 = h.state() == DeviceState::Faulted
+            && h.err_count() == 1
+            && h.ok_count() == 1
+            && h.state().is_faulted();
+        h.mark_ready();
+        let s3 = h.state() == DeviceState::Ready && h.ok_count() == 2 && h.err_count() == 1;
+        h.reset();
+        let s4 = h.state() == DeviceState::Uninitialized && h.ok_count() == 0 && h.err_count() == 0;
+        let ok = s0 && s1 && s2 && s3 && s4;
+        crate::kprintln!(
+            "  [diag] m34_device_health new={} ok={} err={} ready={} reset={} ok={}",
+            s0, s1, s2, s3, s4, ok
+        );
+        tally.check("m34.device_health", ok);
+    }
+
+    // ---- m34.spi_cs_orphan 用 ----
+    static SPI_SLOT: SharedSlot<SharedSpiBus<MockSpiBus>> = SharedSlot::new();
+
+    /// C4：`SharedSpiDevice` 的**孤儿片选归位**。
+    ///
+    /// 1. 设备的 CS 初始为**有效电平**（模拟"上一个持有者没释放片选"）：一次事务必须把它归位，
+    ///    `cs_orphans()==1`，片选历史 = [无效, 有效, 无效]（先归位、再选中、最后释放）；
+    /// 2. 第二次事务：`cs_orphans()` 不再增长（正常路径不多写一次）；
+    /// 3. 同一总线上的**第二个设备**（CS 正常初始无效）：`cs_orphans()==0`，历史 = [有效, 无效]。
+    pub fn check_spi_cs_orphan(tally: &mut Tally) {
+        let bus_ok = SPI_SLOT.publish(SharedSpiBus::new(MockSpiBus::new()));
+        let Some(bus) = SPI_SLOT.get() else {
+            crate::kprintln!("  [diag] m34_spi_cs_orphan publish failed");
+            tally.check("m34.spi_cs_orphan", false);
+            return;
+        };
+        // 低有效片选：初始 level=false = 已选中 = 孤儿。
+        let mut dev_a: SharedSpiDevice<'_, MockSpiBus, MockPin, MockDelay> =
+            bus.device(MockPin::output(false), MockDelay::default());
+        let t1 = dev_a.write(&[0x11]).is_ok();
+        let orphan1 = dev_a.cs_orphans() == 1;
+        let hist1 = dev_a.cs().history() == [true, false, true] && dev_a.cs().level();
+        let stats1 = dev_a.stats().transactions == 1
+            && dev_a.stats().cs_asserts == 1
+            && dev_a.stats().cs_deasserts == 1;
+        // 第二次事务：正常路径（不再归位、不多写一次）。
+        let t2 = dev_a.write(&[0x22]).is_ok();
+        let orphan_same = dev_a.cs_orphans() == 1;
+        let hist2 = dev_a.cs().history() == [true, false, true, false, true];
+        // 同总线第二个设备：CS 正常初始无效 → 无孤儿。
+        let mut dev_b: SharedSpiDevice<'_, MockSpiBus, MockPin, MockDelay> =
+            bus.device(MockPin::output(true), MockDelay::default());
+        let t3 = dev_b.write(&[0x33]).is_ok();
+        let orphan_b = dev_b.cs_orphans() == 0;
+        let hist_b = dev_b.cs().history() == [false, true] && dev_b.cs().level();
+        let ok = bus_ok && t1 && orphan1 && hist1 && stats1 && t2 && orphan_same && hist2
+            && t3 && orphan_b && hist_b;
+        crate::kprintln!(
+            "  [diag] m34_spi_cs_orphan bus={} t1={} orphan1={} hist1={} stats1={} t2={} orphan_same={} hist2={} t3={} orphan_b={} hist_b={} ok={}",
+            bus_ok,
+            t1,
+            orphan1,
+            hist1,
+            stats1,
+            t2,
+            orphan_same,
+            hist2,
+            t3,
+            orphan_b,
+            hist_b,
+            ok
+        );
+        tally.check("m34.spi_cs_orphan", ok);
+    }
+
+    // ---- m34.spi_lock_timeout 用 ----
+    static SPI_LOCK_HOLD: Semaphore = Semaphore::new(0);
+    static SPI_LOCK_RELEASE: Semaphore = Semaphore::new(0);
+    static SPI_LOCK_DONE: Semaphore = Semaphore::new(0);
+
+    extern "C" fn spi_lock_holder(_p: *mut u8) -> ! {
+        if let Some(bus) = SPI_SLOT.get() {
+            bus.with_bus(|_| {
+                SPI_LOCK_HOLD.give();
+                let _ = SPI_LOCK_RELEASE.take(Timeout::Ticks(50));
+            });
+        }
+        SPI_LOCK_DONE.give();
+        crate::tasks::task_delete_self();
+    }
+
+    /// C1+C4：`SharedSpiDevice::transaction_timeout` —— 等锁超时返回 `HalError::Timeout`，
+    /// 且**不拉片选、不动统计**；锁释放后同一句柄可正常事务。
+    pub fn check_spi_lock_timeout(tally: &mut Tally) {
+        let Some(bus) = SPI_SLOT.get() else {
+            crate::kprintln!("  [diag] m34_spi_lock_timeout bus missing");
+            tally.check("m34.spi_lock_timeout", false);
+            return;
+        };
+        let before_timeouts = bus.lock_timeouts();
+        let mut dev: SharedSpiDevice<'_, MockSpiBus, MockPin, MockDelay> =
+            bus.device(MockPin::output(true), MockDelay::default());
+        let created = crate::tasks::task_create(
+            spi_lock_holder,
+            "m34_spi_holder",
+            512,
+            core::ptr::null_mut(),
+            2,
+        );
+        let held = created && SPI_LOCK_HOLD.take(Timeout::Ticks(10)).is_ok();
+        let mut ops = [crate::hal::SpiOperation::Write(&[0x5A])];
+        let timed_out =
+            dev.transaction_timeout(Timeout::Ticks(2), &mut ops) == Err(HalError::Timeout);
+        let no_cs_effect = dev.cs().history().is_empty()
+            && dev.cs().level()
+            && dev.cs_orphans() == 0
+            && dev.stats().cs_asserts == 0
+            && dev.stats().cs_deasserts == 0;
+        let counted = bus.lock_timeouts() == before_timeouts + 1;
+        SPI_LOCK_RELEASE.give();
+        let released = SPI_LOCK_DONE.take(Timeout::Ticks(50)).is_ok();
+        // 锁释放后同一句柄可正常事务（CS 正常窗口）。
+        let mut ops2 = [crate::hal::SpiOperation::Write(&[0x5B])];
+        let ok_after = dev.transaction_timeout(Timeout::Ticks(20), &mut ops2).is_ok()
+            && dev.cs().history() == [false, true]
+            && !bus.is_locked();
+        let retired = wait_retired("m34_spi_holder");
+        let ok = held && timed_out && no_cs_effect && counted && released && ok_after && retired;
+        crate::kprintln!(
+            "  [diag] m34_spi_lock_timeout held={} timed_out={} no_cs_effect={} counted={} released={} ok_after={} retired={} ok={}",
+            held, timed_out, no_cs_effect, counted, released, ok_after, retired, ok
+        );
+        tally.check("m34.spi_lock_timeout", ok);
+    }
+
+    /// C3：`SharedI2c::recover()/recover_timeout()` —— 总线级恢复（mock）：
+    /// 成功计数、**不动从设备寄存器**、失败注入返回 `Err(HalError::Bus)`、恢复后锁已释放、
+    /// 设备的等锁超时事务仍可用。
+    pub fn check_i2c_recover(tally: &mut Tally) {
+        let shared = SharedI2c::new(MockI2c::new(0x50));
+        let mut dev = shared.device(0x50);
+        // 先写一个寄存器，恢复之后它必须还在（总线恢复 ≠ 设备复位）。
+        shared.with_bus(|b| {
+            b.regs[0] = 0x5A;
+            b.reg = 3;
+        });
+        let rec1 = shared.recover().is_ok();
+        let state1 = shared.with_bus(|b| b.recovers == 1 && b.reg == 0 && b.regs[0] == 0x5A);
+        // 失败注入：两种入口都必须传播 `Err(HalError::Bus)`，且不计数。
+        shared.with_bus(|b| b.fail_recover = true);
+        let fail1 = matches!(shared.recover(), Err(HalError::Bus));
+        let fail2 = matches!(shared.recover_timeout(Timeout::Immediate), Err(HalError::Bus));
+        shared.with_bus(|b| b.fail_recover = false);
+        let rec2 = shared.recover_timeout(Timeout::Ticks(5)).is_ok();
+        let state2 = shared.with_bus(|b| b.recovers == 2);
+        let lock_free = !shared.is_locked();
+        // 设备事务（含等锁超时路径）仍可用；mock 从设备写入成功。
+        let tx_ok = dev
+            .transaction_timeout(Timeout::Ticks(10), &mut [I2cOperation::Write(&[0x02, 0xAB])])
+            .is_ok();
+        let ok = rec1 && state1 && fail1 && fail2 && rec2 && state2 && lock_free && tx_ok;
+        crate::kprintln!(
+            "  [diag] m34_i2c_recover rec1={} state1={} fail1={} fail2={} rec2={} state2={} lock_free={} tx_ok={} ok={}",
+            rec1, state1, fail1, fail2, rec2, state2, lock_free, tx_ok, ok
+        );
+        tally.check("m34.i2c_recover", ok);
+    }
+
+    /// C8（仅 F405 真实 Board）：板载器件表当前必须为**空**（硬件盘点未确认任何器件），
+    /// 且 `DeviceLink`/`DeviceSpec` 的类型形状可用（不虚构条目）。
+    #[cfg(feature = "board-kestrel-f405")]
+    pub fn check_board_devices(tally: &mut Tally) {
+        use crate::platform::stm32f4::i2c;
+        let empty = crate::board::DEVICES.is_empty();
+        // 类型形状（仅构造一个描述值，**不加入表**、不访问任何硬件）。
+        let shape = crate::board::DeviceLink::I2c {
+            instance: i2c::Instance::I2c1,
+            addr7: 0x50,
+        };
+        let shape_ok = matches!(
+            shape,
+            crate::board::DeviceLink::I2c { addr7: 0x50, .. }
+        );
+        let ok = empty && shape_ok;
+        crate::kprintln!(
+            "  [diag] m34_board_devices devices={} empty={} shape_ok={} ok={}",
+            crate::board::DEVICES.len(),
+            empty,
+            shape_ok,
+            ok
+        );
+        tally.check("m34.board_devices", ok);
+    }
+
+    // ==========================================================================
+    // M3-4-C 实机断言（仅 STM32F4 + hal）：在真实外设上验证总线恢复与孤儿片选归位
+    // ==========================================================================
+
+    /// C3 实机（F405）：`SharedI2c::recover()` 在**真实 I2C1**上恢复（无器件，不访问任何地址）。
+    ///
+    /// 判据：恢复返回 `Ok`；`recover_timeout(Immediate)` 也 `Ok`；恢复后 `SR2.BUSY==0`、
+    /// `CCR` 仍为 100 kHz 配置值、锁未被持有；`lock_timeouts()` 为 0（本测试没有竞争）。
+    #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
+    pub fn check_i2c_recover_hw(tally: &mut Tally) {
+        use crate::hal::stm32f4::I2c;
+        use crate::platform::stm32f4::i2c as i2cdrv;
+        use crate::platform::{Pin, Port};
+        let shared = match I2c::init(
+            i2cdrv::Instance::I2c1,
+            Pin::new(Port::B, 6),
+            Pin::new(Port::B, 7),
+            100_000,
+        ) {
+            Ok(bus) => SharedI2c::new(bus),
+            Err(_) => {
+                crate::kprintln!("  [diag] m34_i2c_recover_hw init failed");
+                tally.check("m34.i2c_recover_hw", false);
+                return;
+            }
+        };
+        let rec1 = shared.recover().is_ok();
+        let rec2 = shared.recover_timeout(Timeout::Immediate).is_ok();
+        let busy_clear = shared.with_bus(|b| b.raw().sr2() & 0b11 == 0);
+        let ccr_ok = shared.with_bus(|b| b.ccr() == 210);
+        let lock_free = !shared.is_locked() && shared.lock_timeouts() == 0;
+        let ok = rec1 && rec2 && busy_clear && ccr_ok && lock_free;
+        crate::kprintln!(
+            "  [diag] m34_i2c_recover_hw rec1={} rec2={} busy_clear={} ccr_ok={} lock_free={} ok={}",
+            rec1, rec2, busy_clear, ccr_ok, lock_free, ok
+        );
+        tally.check("m34.i2c_recover_hw", ok);
+    }
+
+    /// C4 实机（F405）：`SharedSpiDevice` 在**真实 SPI2** 上的孤儿片选归位。
+    ///
+    /// 判据：CS（PB1，低有效）初始被拉到有效电平 → 第一次事务 `cs_orphans()==1`、
+    /// 之后 CS 回到无效（高）；第二次事务 `cs_orphans()` 不增（正常路径）；片选历史
+    /// 与统计（1 次事务 / 1 次 assert / 1 次 deassert）符合合同。
+    ///
+    /// 说明：SPI2 无从设备（MISO 悬空），本断言只看**片选与事务窗口**，不判数据。
+    #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
+    pub fn check_spi_cs_orphan_hw(tally: &mut Tally) {
+        use crate::hal::stm32f4::{DwtDelay, GpioOutput, Spi};
+        use crate::platform::stm32f4::spi as spidrv;
+        use crate::platform::{Pin, Port};
+        let ok = (|| -> bool {
+            let bus = match Spi::init(
+                spidrv::Instance::Spi2,
+                Pin::new(Port::B, 13),
+                Pin::new(Port::B, 14),
+                Pin::new(Port::B, 15),
+                spidrv::Config::mode0(4),
+            ) {
+                Ok(b) => b,
+                Err(_) => return false,
+            };
+            let shared = SharedSpiBus::new(bus);
+            // CS 初始为**低**（有效电平）= 模拟上一个持有者没释放片选。
+            let cs = match GpioOutput::new(Pin::new(Port::B, 1), false) {
+                Ok(p) => p,
+                Err(_) => return false,
+            };
+            let mut dev = shared.device(cs, DwtDelay);
+            let t1 = dev.write(&[0x11]).is_ok();
+            let orphan1 = dev.cs_orphans() == 1;
+            let released1 = crate::platform::gpio::read(Pin::new(Port::B, 1)) == Some(true);
+            let stats1 = dev.stats().transactions == 1
+                && dev.stats().cs_asserts == 1
+                && dev.stats().cs_deasserts == 1;
+            let t2 = dev.write(&[0x22]).is_ok();
+            let orphan_same = dev.cs_orphans() == 1;
+            let released2 = crate::platform::gpio::read(Pin::new(Port::B, 1)) == Some(true);
+            t1 && orphan1 && released1 && stats1 && t2 && orphan_same && released2
+        })();
+        crate::kprintln!("  [diag] m34_spi_cs_orphan_hw spi2=ok cs_orphan_recovered={} ok={}", ok, ok);
+        tally.check("m34.spi_cs_orphan_hw", ok);
     }
 }

@@ -28,7 +28,8 @@
 use core::cell::UnsafeCell;
 
 use super::lock::BusLock;
-use super::{DelayNs, OutputPin, SpiBus, SpiDevice};
+use super::{DelayNs, HalError, OutputPin, SpiBus, SpiDevice, StatefulOutputPin};
+use crate::kernel::ipc::Timeout;
 use embedded_hal::spi::Operation;
 
 /// 片选统计（诊断/断言用）：事务数、实际驱动 CS 有效的次数、释放 CS 的次数。
@@ -241,6 +242,7 @@ impl<B> SharedSpiBus<B> {
             delay,
             active_low: true,
             stats: CsStats::default(),
+            cs_orphans: 0,
         }
     }
 
@@ -252,6 +254,11 @@ impl<B> SharedSpiBus<B> {
     /// 锁当前是否被持有（诊断）。
     pub fn is_locked(&self) -> bool {
         self.lock.is_held()
+    }
+
+    /// 发生过多少次等锁超时（诊断/自测用；M3-4-C）。
+    pub fn lock_timeouts(&self) -> u32 {
+        self.lock.timeouts()
     }
 }
 
@@ -265,6 +272,8 @@ pub struct SharedSpiDevice<'a, B, CS, D> {
     delay: D,
     active_low: bool,
     stats: CsStats,
+    /// M3-4-C（C4）：事务开始时发现"片选仍处于有效电平"的次数（上一个持有者没释放，例如任务被终止）。
+    cs_orphans: u32,
 }
 
 impl<'a, B, CS, D> SharedSpiDevice<'a, B, CS, D> {
@@ -276,6 +285,7 @@ impl<'a, B, CS, D> SharedSpiDevice<'a, B, CS, D> {
             delay,
             active_low: false,
             stats: CsStats::default(),
+            cs_orphans: 0,
         }
     }
     /// 片选统计（本设备自己的计数）。
@@ -298,12 +308,20 @@ impl<'a, B, CS, D> SharedSpiDevice<'a, B, CS, D> {
     pub fn bus_contention(&self) -> u32 {
         self.bus.lock.contention()
     }
+    /// 底层共享总线的等锁超时计数（诊断；M3-4-C）。
+    pub fn bus_timeouts(&self) -> u32 {
+        self.bus.lock.timeouts()
+    }
+    /// M3-4-C（C4）：事务开始时"片选仍为有效电平（孤儿片选）"被收回的次数（诊断/自测）。
+    pub fn cs_orphans(&self) -> u32 {
+        self.cs_orphans
+    }
 }
 
 impl<B, CS, D> embedded_hal::spi::ErrorType for SharedSpiDevice<'_, B, CS, D>
 where
     B: SpiBus<u8>,
-    CS: OutputPin<Error = B::Error>,
+    CS: OutputPin<Error = B::Error> + StatefulOutputPin,
     D: DelayNs,
 {
     type Error = B::Error;
@@ -312,16 +330,66 @@ where
 impl<B, CS, D> SpiDevice<u8> for SharedSpiDevice<'_, B, CS, D>
 where
     B: SpiBus<u8>,
-    CS: OutputPin<Error = B::Error>,
+    CS: OutputPin<Error = B::Error> + StatefulOutputPin,
     D: DelayNs,
 {
     fn transaction(&mut self, operations: &mut [Operation<'_, u8>]) -> Result<(), Self::Error> {
+        self.transaction_locked(operations, None, || unreachable!())
+    }
+}
+
+impl<'a, B, CS, D> SharedSpiDevice<'a, B, CS, D>
+where
+    B: SpiBus<u8>,
+    CS: OutputPin<Error = B::Error> + StatefulOutputPin,
+    D: DelayNs,
+{
+    /// 事务核心（M3-4-C：把"等锁方式"参数化；CS 归位 + 原有 5 步窗口照旧）。
+    ///
+    /// `timeout = None` = 永久等待（trait 实现用，语义与 M1.2 完全相同）；
+    /// `Some(t)` = 等锁有界，超时用 `lock_timeout_err()` 构造错误。
+    fn transaction_locked<E, F>(
+        &mut self,
+        operations: &mut [Operation<'_, u8>],
+        timeout: Option<Timeout>,
+        lock_timeout_err: F,
+    ) -> Result<(), E>
+    where
+        B: SpiBus<u8, Error = E>,
+        CS: OutputPin<Error = E> + StatefulOutputPin,
+        F: FnOnce() -> E,
+    {
         self.stats.transactions = self.stats.transactions.wrapping_add(1);
 
         // 1) 取总线锁：从这里开始直到函数返回都是本设备的独占窗口（CS 窗口在锁内）。
-        let guard = self.bus.lock.acquire();
+        let guard = match timeout {
+            None => self.bus.lock.acquire(),
+            Some(t) => match self.bus.lock.acquire_timeout(t) {
+                Ok(g) => g,
+                Err(_) => return Err(lock_timeout_err()),
+            },
+        };
         // SAFETY: guard 持有 BusLock；在 guard 释放前没有其它路径能访问总线。
         let bus = unsafe { &mut *self.bus.bus.get() };
+
+        // 1b) M3-4-C（C4）：**CS 归位**。上一个持有者（最可能是被终止的任务）若把片选留在
+        //     **有效**电平，先收回并计数（`cs_orphans`）。否则残留的有效电平会让本设备与"上一个
+        //     被杀任务选中的从设备"同时被选中，甚至让整条总线看起来永远在事务里。
+        //     归位是"写无效电平"，本来就无效时也无害（幂等）。
+        let orphan = if self.active_low {
+            self.cs.is_set_low().unwrap_or(false)
+        } else {
+            self.cs.is_set_high().unwrap_or(false)
+        };
+        // 只有**确实为孤儿**时才写：正常路径不多写一次、不改变片选历史（现有断言依赖精确历史）。
+        if orphan {
+            self.cs_orphans = self.cs_orphans.wrapping_add(1);
+            if self.active_low {
+                self.cs.set_high()?;
+            } else {
+                self.cs.set_low()?;
+            }
+        }
 
         // 2) 选中设备。CS 设置失败：guard 在此提前返回到达作用域末尾时释放（总线锁不会泄漏）。
         if self.active_low {
@@ -332,7 +400,7 @@ where
         self.stats.cs_asserts = self.stats.cs_asserts.wrapping_add(1);
 
         // 3) 按序执行事务操作；第一个错误即停止后续操作。
-        let mut result: Result<(), B::Error> = Ok(());
+        let mut result: Result<(), E> = Ok(());
         for op in operations.iter_mut() {
             let step = match op {
                 Operation::Read(buf) => bus.read(buf),
@@ -375,5 +443,25 @@ where
         // 6) 显式释放总线锁（之后才返回；错误路径同样到达这里）。
         drop(guard);
         outcome
+    }
+}
+
+impl<B, CS, D> SharedSpiDevice<'_, B, CS, D>
+where
+    B: SpiBus<u8, Error = HalError>,
+    CS: OutputPin<Error = HalError> + StatefulOutputPin,
+    D: DelayNs,
+{
+    /// M3-4-C（C1/C4）：**带等锁超时的事务**。
+    ///
+    /// 语义与 `SpiDevice::transaction` 完全相同（CS 覆盖整段事务、整段持锁、失败尽力 flush 后
+    /// 释放 CS），只是等锁有界：超时 → `Err(HalError::Timeout)` 且不持锁、不拉 CS
+    /// （计进 [`SharedSpiBus::lock_timeouts`]）。
+    pub fn transaction_timeout(
+        &mut self,
+        timeout: Timeout,
+        operations: &mut [Operation<'_, u8>],
+    ) -> Result<(), HalError> {
+        self.transaction_locked(operations, Some(timeout), || HalError::Timeout)
     }
 }

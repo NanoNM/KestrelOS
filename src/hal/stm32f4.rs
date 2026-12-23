@@ -952,6 +952,15 @@ impl super::reclaim::TrackedResource for I2c {
     }
 }
 
+/// M3-4-C（C3）：I2C 的总线级恢复 = 既有 `I2c::recover()`（SWRST + 重写 `CR2/CCR/TRISE/CR1`）。
+///
+/// 边界：**不含 9 个 SCL 脉冲的消死锁**（与 [`I2c::recover`] 的文档一致）；不改变引脚占用与时钟。
+impl super::bus::RecoverableBus for I2c {
+    fn recover_bus(&mut self) -> Result<(), HalError> {
+        self.recover()
+    }
+}
+
 impl embedded_hal::i2c::ErrorType for I2c {
     type Error = HalError;
 }

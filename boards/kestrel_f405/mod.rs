@@ -43,10 +43,12 @@
 compile_error!("board-kestrel-f405 需要 hal + arch-armv7m + platform-stm32f405/platform-stm32f407");
 
 mod config;
+mod devices;
 mod peripherals;
 mod pins;
 
 pub use config::BoardConfig;
+pub use devices::{DEVICES, DeviceLink, DeviceSpec};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -160,6 +162,14 @@ impl Board {
     /// 板级配置快照（纯值，无资源）。
     pub fn config(&self) -> BoardConfig {
         self.config
+    }
+
+    /// 本板**已确认存在**的器件连接表（M3-4-C C8；当前为空表——硬件盘点未确认任何器件）。
+    ///
+    /// 只读；不构造任何驱动句柄（Board 不依赖 Driver 模块，见
+    /// `docs/architecture/m3-4-driver-design.md` §6.3）。加入条目前提见 `devices.rs` 模块文档。
+    pub fn devices(&self) -> &'static [DeviceSpec] {
+        DEVICES
     }
 
     /// 拆分成 move-only 的板级资源（**纯描述 → 资源包装；不写寄存器、不占用引脚**）。

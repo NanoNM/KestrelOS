@@ -21,7 +21,9 @@
 //! - 单核假设；SMP 需要跨核互斥语义（M1.2 不实现）。
 //! - 持锁期间执行 `Operation::DelayNs` / 阻塞轮询会把持有者保持在运行态并继承等待者优先级，
 //!   这是"整段事务互斥"的代价；事务应保持短小。
-//! - 无超时的永久等待（与内核 Mutex 语义一致）；不提供优先级天花板/死锁检测。
+//! - [`BusLock::acquire`] 是永久等待；**M3-4-C 起**另有 [`BusLock::acquire_timeout`]（等锁有界，
+//!   到期 `Err(WaitError::Timeout)` 且不持锁，计数见 [`BusLock::timeouts`]）。仍不提供优先级
+//!   天花板/死锁检测。
 //!
 //! # 诊断
 //!
@@ -30,12 +32,14 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use crate::kernel::ipc::{Timeout, WaitError};
 use crate::kernel::sync::Mutex;
 
 /// 总线互斥锁：`const fn new()` 可在 `static` 里初始化。
 pub struct BusLock {
     inner: Mutex,
     contention: AtomicU32,
+    timeouts: AtomicU32,
 }
 
 impl BusLock {
@@ -44,6 +48,7 @@ impl BusLock {
         Self {
             inner: Mutex::new(),
             contention: AtomicU32::new(0),
+            timeouts: AtomicU32::new(0),
         }
     }
 
@@ -82,9 +87,39 @@ impl BusLock {
         self.inner.owner().is_some()
     }
 
+    /// M3-4-C（C1）：**限时取锁**——等锁最多 `timeout`；到期返回 `Err(WaitError::Timeout)`，
+    /// **返回时不持锁**，并把「等锁超时」计数 +1（[`BusLock::timeouts`]）。
+    ///
+    /// 语义与 [`BusLock::acquire`] 相同（阻塞让出 CPU + 优先级继承 + ISR 拒绝 + 非递归），
+    /// 只是把"永久等待"换成"有界等待"：内核 `Mutex::lock_timeout` 的既有语义。
+    /// `Timeout::Immediate` 等价于"立刻试一次"（失败即 `Err(Timeout)`，不阻塞）。
+    ///
+    /// **中断上下文调用会 `fail_fast`**（与 `acquire` 同一条边界）。
+    pub fn acquire_timeout(&self, timeout: Timeout) -> Result<LockGuard<'_>, WaitError> {
+        if crate::kernel::port::in_isr() {
+            crate::fail_fast("bus-lock-in-isr");
+        }
+        if self.inner.try_lock() {
+            return Ok(LockGuard { lock: self });
+        }
+        self.contention.fetch_add(1, Ordering::Relaxed);
+        match self.inner.lock_timeout(timeout) {
+            Ok(()) => Ok(LockGuard { lock: self }),
+            Err(e) => {
+                self.timeouts.fetch_add(1, Ordering::Relaxed);
+                Err(e)
+            }
+        }
+    }
+
     /// 记录到的竞争次数（诊断/自测断言用）。
     pub fn contention(&self) -> u32 {
         self.contention.load(Ordering::Relaxed)
+    }
+
+    /// 记录到的「等锁超时」次数（诊断/自测断言用；M3-4-C）。
+    pub fn timeouts(&self) -> u32 {
+        self.timeouts.load(Ordering::Relaxed)
     }
 }
 

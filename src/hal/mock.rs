@@ -229,6 +229,10 @@ pub struct MockI2c {
     pub writes: u32,
     /// 成功的读事务数。
     pub reads: u32,
+    /// M3-4-C：成功的总线级恢复次数（`RecoverableBus::recover_bus`）。
+    pub recovers: u32,
+    /// M3-4-C：为 `true` 时 `recover_bus()` 返回 `Err(HalError::Bus)`（自测覆盖失败分支）。
+    pub fail_recover: bool,
 }
 
 impl MockI2c {
@@ -240,7 +244,22 @@ impl MockI2c {
             reg: 0,
             writes: 0,
             reads: 0,
+            recovers: 0,
+            fail_recover: false,
         }
+    }
+}
+
+/// M3-4-C（C3）：mock 的总线级恢复——只清寄存器指针并计数（寄存器内容属于"从设备"，不因
+/// 总线恢复而改变）；`fail_recover=true` 时返回 `Err(HalError::Bus)` 供自测覆盖失败路径。
+impl super::bus::RecoverableBus for MockI2c {
+    fn recover_bus(&mut self) -> Result<(), HalError> {
+        if self.fail_recover {
+            return Err(HalError::Bus);
+        }
+        self.reg = 0;
+        self.recovers = self.recovers.wrapping_add(1);
+        Ok(())
     }
 }
 

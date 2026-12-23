@@ -174,9 +174,19 @@ if [[ "$DO_CHECK" -eq 1 ]]; then
         echo "!! drivers 中出现平台/寄存器/芯片相关符号" >&2
         exit 1
     fi
+    # M3-4-C：Driver 不得依赖 Board（分层方向 Board → Driver → HAL；驱动只认 hal trait）。
+    if grep -rnE "crate::board|board::" drivers/ | grep -v '://!'; then
+        echo "!! drivers 中出现 Board 依赖" >&2
+        exit 1
+    fi
     # Board 层不得直接操作寄存器（允许引用 platform 的引脚/实例类型，不允许 volatile 地址）。
     if grep -rnE "0x400|0xE000|read_volatile|write_volatile|core::arch" boards/ | grep -v '://!'; then
         echo "!! boards 中出现寄存器访问" >&2
+        exit 1
+    fi
+    # M3-4-C：Board 不得依赖 Driver（器件连接事实用字符串名表达，不出现驱动类型/模块路径）。
+    if grep -rnE "crate::drivers|drivers::" boards/ | grep -v '://!'; then
+        echo "!! boards 中出现 Driver 依赖" >&2
         exit 1
     fi
     # Application 层不得直接操作平台寄存器驱动或写引脚（应经 Board/HAL）。
@@ -191,6 +201,23 @@ if [[ "$DO_CHECK" -eq 1 ]]; then
         exit 1
     fi
     echo "OK: drivers 只依赖 HAL；boards 无寄存器访问；applications 不碰平台寄存器/裸引脚且不自行获取 Board"
+    echo "== Driver 独立性：跨 ISA 编译检查（M3-4-C）=="
+    # 在**非 STM32** 目标（RISC-V + QEMU virt）上打开 `hal`，让 drivers/ 真正参与编译：驱动若引用
+    # `platform::stm32f4::*` / `hal::stm32f4::*` 等 STM32 专属 API 会编译失败。grep 抓不到"ISA 无关的
+    # platform 类型"（如 `platform::Pin`），跨目标编译抓不到 `platform::` 抽象语义 —— 两者互补，
+    # 方法验证（负例注入）见 docs/evidence/m3-4-b-driver-independence-method-2026-12-23.log。
+    if command -v cargo >/dev/null 2>&1; then
+        if cargo +stable check --quiet --target riscv32imac-unknown-none-elf --no-default-features \
+                --features arch-riscv32,platform-qemu-virt-riscv32,hal >/tmp/kestrel-driver-indep.log 2>&1; then
+            echo "OK: drivers 在 RISC-V + hal 目标上编译通过（不依赖 STM32/ARM 专属 API）"
+        else
+            tail -20 /tmp/kestrel-driver-indep.log >&2
+            echo "!! drivers 在非 STM32 目标上编译失败（Driver 独立性检查）" >&2
+            exit 1
+        fi
+    else
+        echo "跳过跨 ISA 编译检查：找不到 cargo"
+    fi
     echo
 fi
 
