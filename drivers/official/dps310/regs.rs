@@ -48,6 +48,8 @@ pub const REG_COEF_SRCE: u8 = 0x28;
 
 /// 复位寄存器的魔数（数据手册：写 0x09；之后约 15 ms 才能再次访问）。
 pub const RESET_MAGIC: u8 = 0x09;
+/// 软复位后到可以再次访问器件的最短等待（微秒）——数据手册 §4.8 的"约 15 ms"。
+pub const RESET_WAIT_US: u32 = 15_000;
 
 /// 产品 ID 字段掩码（0x0D bit3:0）。
 pub const PRODUCT_ID_MASK: u8 = 0x0F;

@@ -382,6 +382,33 @@ where
         self.init()
     }
 
+    /// 软复位后重新初始化（设备级恢复）。
+    ///
+    /// 顺序（数据手册 §4.8）：写 `RESET` 寄存器 = 0x09 → 等 [`regs::RESET_WAIT_US`]（15 ms）→ `init()`。
+    ///
+    /// # 什么时候用它（而不是 [`Dps310::recover`]）
+    ///
+    /// 当器件"卡住"——配置写不进去、就绪位再也不来（[`Error::Timeout`]）——只重写配置不一定能把它
+    /// 拉回来。**Linux 内核对这颗芯片就是这么处理的**：轮询就绪超时后 `dps310_reset_reinit()`
+    /// （复位 + 重新初始化）再等一次。所以本驱动把这条官方处置显式化，由应用决定何时调用。
+    ///
+    /// # 边界
+    ///
+    /// - 复位会丢掉器件里的测量状态（校准系数会在 `init()` 里重新读出，不会用旧的）；
+    /// - 失败时保持 `Faulted`（`initialized = false`），错误原样返回；
+    /// - 不在这里做重试策略（重试次数/退避是应用的事）。
+    pub fn reset(&mut self) -> Result<(), Error<D::Error>> {
+        self.initialized = false;
+        let result = self.reset_inner();
+        self.track(result)
+    }
+
+    fn reset_inner(&mut self) -> Result<(), Error<D::Error>> {
+        self.write_reg(regs::REG_RESET, regs::RESET_MAGIC)?;
+        self.delay.delay_us(regs::RESET_WAIT_US);
+        self.init_inner()
+    }
+
     /// 应用新配置并重新初始化（先校验配置；非法配置**不触碰总线**、不改动当前配置）。
     pub fn reconfigure(&mut self, cfg: Config) -> Result<(), Error<D::Error>> {
         if let Err(e) = cfg.validate() {

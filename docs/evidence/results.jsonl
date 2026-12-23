@@ -98,3 +98,6 @@
 {"platform":"f405","build":"release","mode":"iwdg-neg","result":"PASS","commit":"0c570a6","date":"2026-12-23","log":"docs/evidence/f405-iwdg-neg-c-2026-12-23.log","note":"hw.sh"}
 {"platform":"qemu-arm","build":"debug","mode":"selftest","result":"51/51","commit":"0c570a6","date":"2026-12-23","log":"docs/evidence/qemu-arm-selftest-m3-4-c-2026-12-23.log","note":"run.sh"}
 {"platform":"qemu-riscv","build":"debug","mode":"selftest","result":"35/35","commit":"0c570a6","date":"2026-12-23","log":"docs/evidence/qemu-riscv-selftest-m3-4-c-2026-12-23.log","note":"run.sh"}
+{"platform":"f405","build":"release","mode":"selftest","result":"87/87","commit":"7cc6f5b","date":"2026-12-23","log":"docs/evidence/f405-selftest-d-round1.log","note":"hw.sh"}
+{"platform":"f405","build":"release","mode":"selftest","result":"FAIL","commit":"7cc6f5b","date":"2026-12-23","log":"docs/evidence/f405-selftest-d-round2-anomaly-2026-12-23.md","note":"hw.sh round2/3: FAIL 86/87 - m34d.dps310_hw timed out waiting TMP_RDY; original log overwritten by next run (see note file)"}
+{"platform":"f405","build":"release","mode":"selftest","result":"87/87","commit":"7cc6f5b","date":"2026-12-23","log":"docs/evidence/f405-selftest-d-round3.log","note":"hw.sh"}

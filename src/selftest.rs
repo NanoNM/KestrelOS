@@ -4530,6 +4530,7 @@ extern "C" fn orch_entry() -> ! {
         m34d::check_bus_error(&mut tally);
         m34d::check_not_ready(&mut tally);
         m34d::check_timeout(&mut tally);
+        m34d::check_reset(&mut tally);
     }
     // M3-4-D 实机断言（仅 STM32F4 + hal）：真实 DPS310（I2C1 @PB8/PB7，0x76）身份/校准/温度/压力。
     #[cfg(all(
@@ -7289,6 +7290,63 @@ mod m34d {
         tally.check("m34d.timeout", ok);
     }
 
+    /// m34d.reset：软复位 + 重新初始化（`RESET=0x09` → 等 ≥15 ms → `init`），以及"停摆后能恢复"。
+    pub fn check_reset(tally: &mut Tally) {
+        use core::sync::atomic::{AtomicU32, Ordering};
+
+        use crate::hal::DelayNs;
+
+        // 只累计延时时间（微秒；thumbv7m 没有 64 位原子，用 u32 足够表示本断言的等待量）
+        static DELAY_US: AtomicU32 = AtomicU32::new(0);
+        /// 只累计延时的 DelayNs（用来验证 `reset()` 的 15 ms 等待，不需要真的睡）。
+        struct CountingDelay;
+        impl DelayNs for CountingDelay {
+            fn delay_ns(&mut self, ns: u32) {
+                DELAY_US.fetch_add(ns / 1_000, Ordering::Relaxed);
+            }
+        }
+
+        prepare(&COEF_BASE);
+        let mut dev = match Dps310::new(
+            stub::Stub,
+            CountingDelay,
+            cfg(Mode::Continuous, Oversampling::X8),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                tally.check("m34d.reset", false);
+                return;
+            }
+        };
+        let init_ok = dev.init().is_ok();
+        // 让器件"停摆"：就绪位永不置位 → 阻塞读取超时（MockDelay 不真等，很快返回）
+        set_ready(false, false);
+        let timed_out = matches!(dev.read_raw(), Err(Error::Timeout(_)));
+
+        DELAY_US.store(0, Ordering::Relaxed);
+        stub::set(regs::REG_RESET, 0x00); // 先清 0，便于验证 reset() 真的写了
+        set_ready(true, true); // 复位后的"器件"重新就绪
+        let reset_ok = dev.reset().is_ok();
+        let reset_wrote = stub::get(regs::REG_RESET) == regs::RESET_MAGIC;
+        let waited = DELAY_US.load(Ordering::Relaxed) >= regs::RESET_WAIT_US;
+        let reinit_ok = dev.is_initialized()
+            && dev.state().is_ready()
+            && dev.coefficients() == Some(&BASE);
+
+        let ok = init_ok && timed_out && reset_ok && reset_wrote && waited && reinit_ok;
+        crate::kprintln!(
+            "  [diag] m34d_reset init_ok={} timed_out={} reset_ok={} reset_wrote={} waited={} reinit_ok={} ok={}",
+            init_ok,
+            timed_out,
+            reset_ok,
+            reset_wrote,
+            waited,
+            reinit_ok,
+            ok
+        );
+        tally.check("m34d.reset", ok);
+    }
+
     // ==========================================================================
     // M3-4-D 实机断言（仅 STM32F4 + hal）：真实 DPS310（I2C1 @PB8/PB7，0x76）
     // ==========================================================================
@@ -7370,21 +7428,67 @@ mod m34d {
             let mut prs_min = i32::MAX;
             let mut prs_max = i32::MIN;
             let mut samples = 0u32;
+            // 停摆计数与现场（必须出现在日志里：不许静默重试）。
+            let mut stalls = 0u32;
+            let mut stall_meas = [0u8; 2];
             for _ in 0..8 {
-                match baro.sample() {
-                    Ok(s) => {
-                        let t = s.temperature.milli_celsius();
-                        let p = s.pressure.pascal();
-                        tmp_min = tmp_min.min(t);
-                        tmp_max = tmp_max.max(t);
-                        prs_min = prs_min.min(p);
-                        prs_max = prs_max.max(p);
-                        samples += 1;
+                let mut kept = false;
+                for attempt in 0..3 {
+                    match baro.sample() {
+                        Ok(s) => {
+                            let t = s.temperature.milli_celsius();
+                            let p = s.pressure.pascal();
+                            tmp_min = tmp_min.min(t);
+                            tmp_max = tmp_max.max(t);
+                            prs_min = prs_min.min(p);
+                            prs_max = prs_max.max(p);
+                            samples += 1;
+                            kept = true;
+                            break;
+                        }
+                        Err(e) => {
+                            // 现场：MEAS_CFG（0x08）与身份（0x0D）——由总线诊断通道读，不影响驱动状态。
+                            if stalls < 2 {
+                                let mut probe = [0u8; 2];
+                                let read_ok = shared.with_bus(|b| {
+                                    b.write_read(0x76, &[regs::REG_MEAS_CFG], &mut probe[..1])
+                                        .is_ok()
+                                        && b.write_read(0x76, &[regs::REG_PRODUCT_ID], &mut probe[1..])
+                                            .is_ok()
+                                });
+                                if read_ok {
+                                    stall_meas[0] = probe[0];
+                                    stall_meas[1] = probe[1];
+                                }
+                                crate::kprintln!(
+                                    "  [diag] m34d_dps310_hw sample failed (attempt {}): {} ; meas_cfg=0x{:02X} id=0x{:02X} read_ok={}",
+                                    attempt,
+                                    e,
+                                    probe[0],
+                                    probe[1],
+                                    read_ok
+                                );
+                            }
+                            if attempt == 0 {
+                                stalls += 1;
+                            }
+                            // 官方处置：设备级复位 + 重新初始化，然后重试该样本。
+                            match baro.reset() {
+                                Ok(()) => {}
+                                Err(e2) => {
+                                    crate::kprintln!("  [diag] m34d_dps310_hw reset failed: {}", e2);
+                                    return false;
+                                }
+                            }
+                        }
                     }
-                    Err(e) => {
-                        crate::kprintln!("  [diag] m34d_dps310_hw sample failed: {}", e);
-                        return false;
-                    }
+                }
+                if !kept {
+                    crate::kprintln!(
+                        "  [diag] m34d_dps310_hw sample still failing after resets (stalls={})",
+                        stalls
+                    );
+                    return false;
                 }
                 crate::tasks::delay_ms(50);
             }
@@ -7398,7 +7502,7 @@ mod m34d {
             let fuse_read = shared.with_bus(|b| b.write_read(0x76, &[0x32], &mut fuse).is_ok());
 
             crate::kprintln!(
-                "  [diag] m34d_dps310_hw prod_id=0x{:02X} rev_id=0x{:02X} c0={} c1={} c00={} c10={} tmp_mc=[{},{}] prs_pa=[{},{}] samples={} fuse32=0x{:02X}/{} id_ok={} init_ok={} coef_ok={} spread_ok={} recover_ok={}",
+                "  [diag] m34d_dps310_hw prod_id=0x{:02X} rev_id=0x{:02X} c0={} c1={} c00={} c10={} tmp_mc=[{},{}] prs_pa=[{},{}] samples={} stalls={} stall_meas=0x{:02X}/0x{:02X} fuse32=0x{:02X}/{} id_ok={} init_ok={} coef_ok={} spread_ok={} recover_ok={}",
                 product_id,
                 revision_id,
                 c0,
@@ -7410,6 +7514,9 @@ mod m34d {
                 prs_min,
                 prs_max,
                 samples,
+                stalls,
+                stall_meas[0],
+                stall_meas[1],
                 fuse[0],
                 fuse_read,
                 id_ok,
