@@ -162,7 +162,10 @@ const CSR_BORRSTF: u32 = 1 << 25;
 const CSR_PINRSTF: u32 = 1 << 26;
 const CSR_PORRSTF: u32 = 1 << 27;
 const CSR_SFTRSTF: u32 = 1 << 28;
-const CSR_IWDGRSTF: u32 = 1 << 29;
+/// 独立看门狗复位标志位（`RCC_CSR.IWDGRSTF`，bit29）。
+///
+/// IWDG 负向测试要用它判断"确实发生了 IWDG 复位"（任务书 §7：不能只靠测试标记推断）。
+pub const CSR_IWDGRSTF: u32 = 1 << 29;
 const CSR_WWDGRSTF: u32 = 1 << 30;
 const CSR_LPWRRSTF: u32 = 1 << 31;
 

@@ -103,6 +103,11 @@ pub mod selftest;
 #[cfg(any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405"))]
 pub mod rtt;
 
+/// IWDG 正/负向测试体系（阶段 C/D：正向喂狗留常规 selftest，负向做独立破坏性固件模式）。
+/// 只在 STM32F405 上提供（其余平台没有 IWDG 驱动）。
+#[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
+pub mod iwdg_test;
+
 /// FreeRTOS 风格的任务编写门面（`task_create` / `delay_ms` / `start_scheduler`…）。
 pub mod tasks;
 
