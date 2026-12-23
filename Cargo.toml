@@ -80,6 +80,12 @@ selftest = []
 # 与 selftest 互斥（同时开会 compile_error，见 src/application.rs 顶部检查）。
 app = []
 
+# ---- 运行模式：IWDG 负向测试（破坏性：停止喂狗 → 等 IWDG 硬件复位 → 复位后校验）----
+# 独立固件，**不进** 常规 selftest（那里只跑正向喂狗 `m7.iwdg_feed`）。
+# 构建：cargo build --release --no-default-features --features platform-stm32f405,iwdg-negative
+# Host：./scripts/hw.sh --chip f405 --iwdg-neg
+iwdg-negative = []
+
 # ---- 运行模式：实时性实测探针（仅在真实芯片上有效；用 DWT 周期计数器）----
 # 关闭 app/selftest/negative，配合 platform-stm32f407 或 platform-stm32h743 构建：
 #   cargo +stable build --release --no-default-features --features platform-stm32f407,realtime

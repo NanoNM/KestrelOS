@@ -12,6 +12,7 @@
 #   ./scripts/hw.sh --selftest             # 构建并烧录 release 自测固件，等结论行并判定通过/失败（脚本不写死数字；当前结果只看 STATUS.md）
 #   ./scripts/hw.sh --realtime             # 构建并烧录实时性探针（realtime feature），等探针跑完并打印 [RT] 行
 #   ./scripts/hw.sh --neg usage-fault      # 构建并烧录负向测试固件（需恰好一个用例名），期望 FAIL-FAST 后停机
+#   ./scripts/hw.sh --iwdg-neg             # 构建并烧录 IWDG 负向测试固件（破坏性：停喂→真实 IWDG 复位→复位后校验）；判定 PASS/FAIL/INCONCLUSIVE
 #   ./scripts/hw.sh --chip h743 --app      # 换 STM32H743（--chip f405|f407|h743）
 #   ./scripts/hw.sh --debug --app          # 用 debug 构建（默认 release；debug 自测在实机上会停住，见 KI-031）
 #   ./scripts/hw.sh --timeout 5 --app      # 抓 RTT 的秒数（selftest/realtime 默认等到结论/完成，最多 15 s）
@@ -77,6 +78,7 @@ while [[ $# -gt 0 ]]; do
             esac
             shift ;;
         --demo)     MODE=demo ;;
+        --iwdg-neg) MODE=iwdg-neg ;;
         --release)  PROFILE=release ;;
         --debug)    PROFILE=debug ;;
         --no-build) DO_BUILD=0 ;;
@@ -122,6 +124,7 @@ case "$MODE" in
     selftest) FEATURES="$FEATURES,selftest" ;;
     realtime) FEATURES="$FEATURES,realtime" ;;
     neg)      FEATURES="$FEATURES,negative,neg-$NEG_CASE" ;;
+    iwdg-neg) FEATURES="$FEATURES,iwdg-negative" ;;
     demo)     : ;;
 esac
 
@@ -239,14 +242,23 @@ attach_session_lost() {
     grep -aq 'Firmware exited unexpectedly\|Error: Exception' "$1" 2>/dev/null
 }
 
-if [[ "$MODE" == "selftest" ]]; then
+if [[ "$MODE" == "selftest" || "$MODE" == "iwdg-neg" ]]; then
+    # selftest：等「自测结论/Verdict」；iwdg-neg：等 `IWDG_NEG_RESULT: PASS|FAIL`（Phase 2 每 ≈1 s 重复打印）。
+    if [[ "$MODE" == "iwdg-neg" ]]; then
+        WAIT_PATTERN="IWDG_NEG_RESULT:"
+        WAIT_SECONDS="${TIMEOUT:-20}"
+    else
+        WAIT_PATTERN="自测结论|Verdict:"
+        WAIT_SECONDS="${TIMEOUT:-15}"
+    fi
     ATTEMPT=1
     while :; do
         ATTEMPT_LOG="$(mktemp -t kestrel-hw-attach.XXXXXX)"
         GOT_CONCLUSION=0
-        attach_once "$ATTEMPT_LOG" "自测结论|Verdict:" "${TIMEOUT:-15}" && GOT_CONCLUSION=1
+        attach_once "$ATTEMPT_LOG" "$WAIT_PATTERN" "$WAIT_SECONDS" && GOT_CONCLUSION=1
+        if [[ "$GOT_CONCLUSION" -eq 1 ]]; then :; elif grep -aq "IWDG_NEG_RESULT:\|自测结论\|Verdict:" "$ATTEMPT_LOG" 2>/dev/null; then GOT_CONCLUSION=1; fi
         {
-            printf '===== probe-rs attach 尝试 %d/%d（selftest）=====\n' "$ATTEMPT" "$ATTACH_ATTEMPTS_MAX"
+            printf '===== probe-rs attach 尝试 %d/%d（%s）=====\n' "$ATTEMPT" "$ATTACH_ATTEMPTS_MAX" "$MODE"
             cat "$ATTEMPT_LOG"
             printf '\n'
         } >> "$LOG"
@@ -320,6 +332,22 @@ elif [[ "$MODE" == "neg" ]]; then
     else
         echo "OK: 实机负向测试已触发 FAIL-FAST 并停机（用例 ${NEG_CASE}）"
     fi
+elif [[ "$MODE" == "iwdg-neg" ]]; then
+    # 判定口径（任务书 §8）：只认固件 Phase 2 打印的 `IWDG_NEG_RESULT`。
+    # 调试器断连 / 没有结论行 **不等于** 复位成功 —— 那种情况是 INCONCLUSIVE（exit 2）。
+    if grep -aq "IWDG_NEG_RESULT: PASS" "$LOG"; then
+        echo "OK: IWDG 负向测试通过（真实 IWDG 硬件复位 + 复位原因/标记校验，见日志 Phase 2）"
+    elif grep -aq "IWDG_NEG_RESULT: FAIL" "$LOG"; then
+        echo "!! IWDG 负向测试失败：$(grep -a "IWDG_NEG_RESULT: FAIL" "$LOG" | tr -d '\r' | tail -1)" >&2
+        STATUS=1
+    else
+        if grep -aq "IWDG_NEG_PHASE1_ARMED" "$LOG"; then
+            echo "!! IWDG 负向测试未能判定（INCONCLUSIVE）：Phase 1 已武装但没有 Phase 2 结论行（设备未重启/未重连？）——断连不算复位成功" >&2
+        else
+            echo "!! IWDG 负向测试未能判定（INCONCLUSIVE）：日志里既没有 Phase 1 也没有 Phase 2 结论行（取证未建立）" >&2
+        fi
+        STATUS=2
+    fi
 elif [[ "$MODE" == "realtime" ]]; then
     if grep -aq "实时性实测探针结束" "$LOG"; then
         echo "OK: 实时性探针已跑完（数字见上面 [RT] 行；结果解读见 docs/realtime-measurements-f407.md）"
@@ -338,6 +366,10 @@ if [[ "${KESTREL_NO_RECORD:-0}" != "1" && -x "$(dirname "$0")/status.sh" ]]; the
         selftest) REC_RESULT="$(grep -a "自测结果" "$LOG" 2>/dev/null | tr -d '\r' | sed -n 's/.*: *\([0-9]*\/[0-9]*\).*/\1/p' | tail -1)"; [[ "$STATUS" -ne 0 || -z "$REC_RESULT" ]] && REC_RESULT="FAIL" ;;
         neg)      [[ "$STATUS" -eq 0 ]] && REC_RESULT="FAIL-FAST ok (${NEG_CASE})" || REC_RESULT="FAIL" ;;
         realtime) [[ "$STATUS" -eq 0 ]] && REC_RESULT="completed" || REC_RESULT="FAIL" ;;
+        iwdg-neg)
+            if grep -aq "IWDG_NEG_RESULT: PASS" "$LOG"; then REC_RESULT="PASS"
+            elif grep -aq "IWDG_NEG_RESULT: FAIL" "$LOG"; then REC_RESULT="$(grep -a "IWDG_NEG_RESULT: FAIL" "$LOG" | tr -d '\r' | sed -n 's/.*IWDG_NEG_RESULT: //p' | tail -1)"
+            else REC_RESULT="INCONCLUSIVE"; fi ;;
         app)      REC_RESULT="ran" ;;
     esac
     REC_LOG="${LOG_FILE:-}"

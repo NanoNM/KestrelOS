@@ -51,7 +51,11 @@ pub fn boot() -> ! {
     //   运行时静态 → Platform 芯片初始化（上面已做）→ Board 唯一获取 → Application。
     // `Board::claim()` 全局只成功一次并返回 move-only 的 `Board`；Runtime 把它按值传给
     // Application，由 Application 拆分并分配给各任务（任务不再自行获取 Board）。
-    #[cfg(feature = "app")]
+    #[cfg(feature = "iwdg-negative")]
+    {
+        crate::iwdg_test::negative_main()
+    }
+    #[cfg(all(not(feature = "iwdg-negative"), feature = "app"))]
     {
         match crate::board::Board::claim() {
             Ok(board) => crate::application::main(board),
@@ -61,15 +65,25 @@ pub fn boot() -> ! {
             }
         }
     }
-    #[cfg(all(not(feature = "app"), feature = "selftest"))]
+    #[cfg(all(
+        not(feature = "iwdg-negative"),
+        not(feature = "app"),
+        feature = "selftest"
+    ))]
     {
         crate::selftest::start()
     }
-    #[cfg(all(not(feature = "app"), not(feature = "selftest"), feature = "realtime"))]
+    #[cfg(all(
+        not(feature = "iwdg-negative"),
+        not(feature = "app"),
+        not(feature = "selftest"),
+        feature = "realtime"
+    ))]
     {
         crate::realtime::start()
     }
     #[cfg(all(
+        not(feature = "iwdg-negative"),
         not(feature = "app"),
         not(feature = "selftest"),
         not(feature = "realtime")
