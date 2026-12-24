@@ -46,7 +46,7 @@ Board/Driver/Application（也不依赖 HAL，见 §5 机械检查）。
 | **HAL Mock** | `src/hal/mock.rs`（平台无关） | 仿真/主机上的替代实现（`MockPin/MockSpiBus/MockI2c/MockUart/MockDelay/MockDma/MockIrq`） | 不得冒充硬件；实机断言不得走 Mock |
 | **Board** | `boards/kestrel_f405/`（真实板）、`boards/qemu_mock/`（仅仿真） | 引脚映射、LED/按键、UART/SPI/I2C 实例选择、板载连接关系、板级时钟/节拍/能力声明；M1.2 起 `Board::claim()`（全局唯一）+ `Board: !Copy` + `split() -> BoardResources`（move-only 资源包装；消费式 `into_output/into_input/into_bus/into_device/into_serial/into_i2c` 才初始化硬件） | 寄存器操作、外设驱动实现、器件协议；不虚构未验证资源；不对外暴露可复制的原始引脚/外设描述 |
 | **Driver** | `drivers/official/`（当前 `jedec_id.rs`）、`drivers/user/`（🕓 预留，尚未创建） | 器件协议与功能：只依赖 `hal::` trait；可被多个 Board 复用 | `platform::*`、寄存器地址、芯片名、具体引脚/实例 |
-| **Application** | `applications/mod.rs` + `applications/examples/`（`my_led.rs` 为默认应用） | 任务/业务逻辑：从 Runtime 注入的唯一 `Board` 经 `split()` 拆资源、把各任务所需句柄放入各自 `DeviceSlot<T>`、通过 `tasks::*` 创建任务 | 寄存器、`platform::stm32*`、裸 `Pin::new`、外设寄存器细节、`Board::claim/take`、直连 `hal::stm32f4`/`hal::mock`、板级原始引脚 |
+| **Application** | `applications/mod.rs` + `applications/examples/`（当前唯一示例 `baro_logger.rs`，仅 F405；`my_led.rs` 已于 2026-12-24 删除） | 任务/业务逻辑：从 Runtime 注入的唯一 `Board` 经 `split()` 拆资源、把各任务所需句柄放入各自 `DeviceSlot<T>`、通过 `tasks::*` 创建任务 | 寄存器、`platform::stm32*`、裸 `Pin::new`、外设寄存器细节、`Board::claim/take`、直连 `hal::stm32f4`/`hal::mock`、板级原始引脚 |
 
 ## 3. Schema 原则（设计原则）
 
@@ -66,7 +66,7 @@ Board/Driver/Application（也不依赖 HAL，见 §5 机械检查）。
 | 当前架构调查 + 迁移对照 | ✅ | [current-architecture.md](current-architecture.md) |
 | Board 层（F405 真实板） | ✅ | `boards/kestrel_f405/{mod,pins,peripherals,config}.rs`；F405 实机 release 自测含 `board=true(kestrel-f405…)` |
 | Board 层（QEMU mock 板） | ✅（仅仿真） | `boards/qemu_mock/`；QEMU ARM / RISC-V `--app` 构建运行，板名明确标 `simulation only` |
-| Application 迁移（`user/` → `applications/`） | ✅ | `applications/mod.rs`、`applications/examples/my_led.rs`；任务名/栈/优先级/行为不变；F405 实机烧录运行 |
+| Application 迁移（`user/` → `applications/`） | ✅ | `applications/mod.rs`、`applications/examples/my_led.rs`（该示例已于 2026-12-24 删除，现为 `baro_logger.rs`）；任务名/栈/优先级/行为不变；F405 实机烧录运行 |
 | Drivers 层最小切片 | ✅（仅 mock 验证） | `drivers/official/jedec_id.rs`；`hal.mock_traits` 的 `board_driver` diag 中 `drv=true`（mock 总线）；**无真实 SPI Flash → 实机数据 `NOT VERIFIED`** |
 | 统一初始化阶段 | 🟨 部分 | `runtime::boot()`：运行时静态 → `platform::current::init()`（芯片）→ M1.2：`Board::claim()`（全局唯一、`!Copy`，失败即停机）→ `application::main(board)` → `board.split()` → 应用消费资源得唯一句柄 → `DeviceSlot` → 任务只拿自己的句柄。**尚无 `kestrel::init() -> Result<Board, Error>` 完整 API**（见 [application-development.md](application-development.md) §4） |
 | 独立应用 Cargo 工程 | 🕓 未完成（已记录阻塞原因） | 单 crate 保留；验证路径见 [application-development.md](application-development.md) §5 与 [current-architecture.md](current-architecture.md) §9 |

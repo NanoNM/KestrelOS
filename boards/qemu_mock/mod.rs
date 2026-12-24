@@ -1,7 +1,7 @@
 //! # QEMU mock Board（`boards/qemu_mock/`）—— **仅用于仿真平台的应用构建**
 //!
 //! 这是"没有真实 GPIO 的 QEMU 平台"上的占位 Board：它**不描述任何真实开发板**，只让同一份
-//! Application 代码（`applications/examples/my_led.rs`）在 QEMU ARM / QEMU RISC-V 上编译运行。
+//! Application 代码在 QEMU ARM / QEMU RISC-V 上以 mock 引脚编译运行（原示例 `my_led.rs` 已于 2026-12-24 删除；当前示例 `baro_logger.rs` 仅 F405，QEMU 应用无默认任务）。
 //! Board 提供的引脚句柄是 `hal::mock::MockPin`（电平只存在内存里，**不是实机验证**）。
 //!
 //! 真实硬件证据一律来自 `boards/kestrel_f405` + `platform-stm32f405`（F405 实机）。

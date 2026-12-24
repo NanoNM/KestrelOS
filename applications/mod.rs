@@ -1,17 +1,18 @@
 //! # Applications（`applications/`）—— 应用入口与官方示例
 //!
-//! 架构重构 M1 起，应用代码从 `user/` 迁到这里（原 `user/my_led.rs` → `applications/examples/my_led.rs`）。
+//! 架构重构 M1 起，应用代码从 `user/` 迁到这里；2026-12-24 起默认示例
+//! `examples/my_led.rs`（LED 闪烁 + 按键）已**删除**（需要时从 git 历史 `09c8ab6` 及更早取回，
+//! 或照 `docs/app-writing-guide.md` 重新写一个 GPIO 示例）。
 //! 写应用时**只改这个目录**（或按 `docs/architecture/application-development.md` 将来独立成 crate）：
 //!
 //! - [`main()`]（本文件末尾）：接收 Runtime 准备好的**唯一**板级资源 `Board`，`board.split()` 拆成
 //!   move-only 资源并交给示例应用分配，然后创建任务并 `start_scheduler()`；对应 FreeRTOS 的
 //!   `main()` + `vTaskStartScheduler()`；
-//! - `examples/my_led.rs`：默认示例（LED1/LED2 闪烁 + 按键切换），**引脚从 Board 拆分得到**，
-//!   每个任务只拿到自己那一个设备句柄（经 [`DeviceSlot`] 一次性交接）；不再自行获取 Board；
-//! - `examples/example.rs`：队列生产者/消费者/心跳示例（默认未挂载，按需 `mod` 引入）。
+//! - 示例应用用手写完的各任务只通过 [`DeviceSlot`] 一次性交接自己那一个设备句柄，不自行获取 Board；
 //! - `examples/baro_logger.rs`（**仅 F405 板**，M3-4-D）：DPS310 气压计周期采样示例——从 Board 的
 //!   器件表取地址、消费 I2C1 资源、`SharedI2c` + `SharedSlot` 建共享总线、显式 `init()`、周期
 //!   `sample()` 并处理错误；`./scripts/hw.sh --chip f405 --app` 的 RTT 日志就是它的输出。
+//! - `examples/example.rs`：队列生产者/消费者/心跳示例（默认未挂载，按需 `mod` 引入）。
 //!
 //! 编译/运行：`./run.sh --app`（QEMU ARM，mock board）、`./run.sh --arch riscv --app`（QEMU RISC-V，
 //! mock board）、`./scripts/hw.sh --chip f405 --app`（F405 实机，`boards/kestrel_f405`）。
@@ -20,8 +21,6 @@
 //! `#[path = "../applications/mod.rs"]` 挂入，仅在 `app` feature 打开时编译），所以用 `crate::...`
 //! 引用内核/HAL/Board API；目前仍不是独立 crate（见 `docs/architecture/application-development.md`）。
 
-#[path = "examples/my_led.rs"]
-mod my_led;
 #[cfg(feature = "board-kestrel-f405")]
 #[path = "examples/baro_logger.rs"]
 mod baro_logger;
@@ -175,25 +174,13 @@ pub fn main(board: Board) -> ! {
 
     let resources = board.split();
     #[cfg(feature = "board-kestrel-f405")]
-    let crate::board::BoardResources {
-        led1,
-        led2,
-        button,
-        i2c1,
-        ..
-    } = resources;
+    let crate::board::BoardResources { i2c1, .. } = resources;
+    // 非 F405 板当前没有默认应用（`my_led` 已于 2026-12-24 删除）：资源拆分后保持未使用，
+    // 不初始化任何外设（不占引脚、不写寄存器）。
     #[cfg(not(feature = "board-kestrel-f405"))]
-    let crate::board::BoardResources {
-        led1, led2, button, ..
-    } = resources;
+    let _ = resources;
 
-    let ok = my_led::start(led1, led2, button);
-
-    if !ok {
-        crate::kprintln!("!! 任务创建失败（栈池耗尽或参数非法）");
-        crate::console::halt()
-    }
-    // M3-4-D：F405 板上再起一个气压计任务（I2C1 资源 + Board 器件表里的地址）。
+    // M3-4-D：F405 板上起一个气压计任务（I2C1 资源 + Board 器件表里的地址）。
     #[cfg(feature = "board-kestrel-f405")]
     match baro_addr {
         Some(addr7) => {

@@ -426,7 +426,7 @@ let mut baro = Dps310::new(dev, HAL_DELAY, Config::default())?;
 ```text
 Board::claim()  → 唯一 Board（全局仅一次） → split() → BoardResources（move-only）
                                                     │ 每个资源只能消费一次
-                                                    ├─ led1/led2/button → my_led 任务
+                                                    ├─ led1/led2/button → 无应用使用（原 my_led 已于 2026-12-24 删除）
                                                     └─ i2c1 → baro_logger → SharedI2c → I2cDevice → Dps310
 ```
 
@@ -815,7 +815,7 @@ reset → 启动代码 → runtime::boot()
   ├─ application::main(board)
   │    ├─ board.devices() → 找到 driver=="dps310" 的条目 → addr7 = 0x76
   │    ├─ board.split() → BoardResources
-  │    │    ├─ led1/led2/button → my_led::start(...)
+  │    │    ├─ led1/led2/button → 无应用使用（原 my_led 已于 2026-12-24 删除）
   │    │    └─ i2c1 → baro_logger::start(i2c1, 0x76) → task_create("baro", 1024, prio 2)
   │    └─ start_scheduler()
   └─ baro_task 开始运行：

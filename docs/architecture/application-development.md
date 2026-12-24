@@ -1,6 +1,7 @@
-﻿# 应用开发指南（application-development，M1 版）
+# 应用开发指南（application-development，M1 版）
 
 > 状态：M1 把应用代码从 `user/` 迁到 **`applications/`**，默认示例改为通过 **Board** 取资源。**M1.2（本文件末尾「M1.2 资源传递」）**：应用从 Runtime 接收唯一 `Board`、`board.split()` 拆分、把每个任务所需的唯一句柄放进该任务专用的 `DeviceSlot<T>`；任务入口 `take()` 一次；任务**不得**再 `Board::claim()/take()`。下方 M1 章节里的 `Board::take()`/`led_output`/`GpioPin`/`board.peripherals` 写法是历史描述，**当前 API 以文末 M1.2 章节为准**。
+> **2026-12-24 变更（用户指示）**：默认示例 `applications/examples/my_led.rs`（LED 闪烁 + 按键）**已删除**；当前唯一的仓内示例是 `applications/examples/baro_logger.rs`（仅 `board-kestrel-f405`，M3-4-D 的 DPS310 采样应用）。QEMU/RISC-V 的 `--app` 构体现在**没有默认任务**（只拆资源、不初始化外设，调度器进入 idle）。本文 §1/§2/§5 与 M1.2 示例里出现的 `my_led` 均按 **git 历史**理解（删除前最后版本见 `09c8ab6` 及更早）。
 > 注意：应用目前仍是 `kestrel` 库内的模块（由 `src/lib.rs` `#[path = "../applications/mod.rs"]` 挂入，仅 `app` feature），
 > **独立 Cargo 工程尚未实现**（§5 记录阻塞原因与验证路径）。原有 FreeRTOS 风格任务 API 与文档见 [`../app-writing-guide.md`](../app-writing-guide.md)。
 
@@ -8,17 +9,19 @@
 
 ```text
 applications/
-├── mod.rs                     # 应用入口 main(board: Board) -> !；挂载默认示例
+├── mod.rs                     # 应用入口 main(board: Board) -> !；按 Board 器件表挂载示例
 └── examples/
-    ├── my_led.rs              # 默认官方示例：LED1/LED2 闪烁 + 按键切换（原 user/my_led.rs）
+    ├── baro_logger.rs         # 当前唯一仓内示例（仅 F405）：DPS310 周期采样
     └── example.rs             # 队列/生产者-消费者示例（未挂载，按需启用）
 ```
 
 `user/` 目录只剩 `user/README.md` 迁移说明（旧路径已不再被编译）。
 
-## 2. 默认示例 `examples/my_led.rs`（迁移对照）
+## 2. 已删除的默认示例 `examples/my_led.rs`（历史对照）
 
-| 项 | 迁移前（`user/my_led.rs`） | 迁移后（`applications/examples/my_led.rs`） |
+> **该文件已于 2026-12-24 删除**（用户指示）；下表保留迁移对照作为历史记录，代码见 git `09c8ab6` 及更早提交。
+
+| 项 | 迁移前（`user/my_led.rs`） | 迁移后（`applications/examples/my_led.rs`，已删除） |
 | --- | --- | --- |
 | 引脚 | 硬编码 `Pin::new(Port::B,12)` / `(Port::B,13)` / `(Port::D,8)` | Board 资源：`board.leds.led1/led2`、`board.button`（F405 的 `boards/kestrel_f405/pins.rs`：PB12/PB13/PD8；QEMU 的 `boards/qemu_mock`） |
 | 引脚配置 | 应用直接调 `hal::stm32f4::GpioPin::output/input`（或 `hal` 关闭时旧 `platform::gpio`） | `board.led_output(led)` / `board.button_input(button)`（Board → HAL 句柄） |
@@ -51,7 +54,7 @@ _reset / _start（bin/arm.rs 或 bin/riscv.rs）
 
 ## 4. 写一个新应用（M1 当前方式，仓内模块）
 
-1. 新建 `applications/examples/<name>.rs`；`applications/mod.rs` 里 `#[path = "examples/<name>.rs"] mod <name>;`（替换或并存 `my_led`）。
+1. 新建 `applications/examples/<name>.rs`；`applications/mod.rs` 里 `#[path = "examples/<name>.rs"] mod <name>;`（M3-4-D 起按 Board 器件表决定是否启动；当前仓内示例只剩 `baro_logger`）。
 2. 入口签名 `pub fn main(board: Board) -> !`；创建任务后 `start_scheduler()`（`crate::tasks::*`）。
 3. ~~任务里 `let board = Board::take();`~~（M1 历史写法，**M1.2 已禁止**）；当前写法见文末「M1.2 资源传递」：`main` 里 `board.split()`，任务入口 `SLOT.take()`。
 4. 外设（M1.2）：`let board::BoardResources { spi1, .. } = board.split();` → `let (bus, cs) = spi1.into_parts(spi::Config::mode0(4))?;` → 独占用 `hal::stm32f4::spi_device(bus, cs)`；多设备用 `SharedSpiBus::new(bus)` + 各设备 `GpioOutput` 片选；UART/I2C 类似（`res.usart1.into_serial(hal::config::UartConfig::new(115_200))`、`res.i2c1.into_i2c(hal::config::I2cConfig::new(100_000))`；也可用 `*_default()` 取板级默认配置）。
@@ -78,7 +81,7 @@ my-kestrel-app/
 3. `cortex-m-rt` 的 `#[entry]`、`_start`（RISC-V）与 `#[panic_handler]` 目前在根 bin/库内，拆 crate 需重新归属（见 [current-architecture.md](current-architecture.md) §9 W1–W3）。
 4. 不能在 M1 内安全完成 workspace 拆分（用户任务书允许："如果当前拆分会导致链接、编译目标、feature 或实机验证风险过高，可以保留单 crate 内的模块隔离，并给出未来 Workspace 迁移方案"）。
 
-**已完成的"最小验证"**：同一份 `applications/examples/my_led.rs` 在 QEMU ARM（mock board）、QEMU RISC-V（mock board）与 F405 实机（`board-kestrel-f405`）三种目标上编译/运行，证明 Application 只依赖 Board/HAL trait 即可换板换平台；独立 crate 化在 W3 完成后补做外部示例工程。
+**已完成的"最小验证"**：历史上同一份 `applications/examples/my_led.rs`（**已于 2026-12-24 删除**）在 QEMU ARM（mock board）、QEMU RISC-V（mock board）与 F405 实机（`board-kestrel-f405`）三种目标上编译/运行，证明 Application 只依赖 Board/HAL trait 即可换板换平台；当前唯一示例 `baro_logger` 仅在 F405（`board-kestrel-f405`）构建。独立 crate 化在 W3 完成后补做外部示例工程。
 
 ## 6. 迁移/兼容性提示
 
@@ -106,7 +109,7 @@ my-kestrel-app/
 6. 任务入口签名仍为 `extern "C" fn(*mut u8) -> !`，但**不使用 `param` 传句柄**（`param` 传 `null_mut()`）：裸指针类型擦除写错类型即 UB；槽本身的类型 `T` 就是句柄类型，`take()` 返回 `Option<T>`，不存在 transmute。任务名/栈/优先级与 M1 相同（`blinker1`/`blinker2`/`button_watch` 512 字、优先级 3）。
 7. 句柄生命周期：`take()` 后归任务栈独占所有；任务运行期间一直有效。**任务被终止时 Rust 不会跑 `Drop`** → 句柄占用的引脚/外设/DMA/IRQ 直到复位才释放；持有设备句柄的任务不得自行终止或被终止后再使用设备。
 
-**示例（`applications/examples/my_led.rs`，QEMU 与 F405 同一份代码）**
+**示例（历史上是 `applications/examples/my_led.rs`；该文件已于 2026-12-24 删除，当前实际代码见 `applications/examples/baro_logger.rs`）**
 
 ```ignore
 static LED1_SLOT: DeviceSlot<board::HalLedOutput> = DeviceSlot::new();
@@ -125,6 +128,6 @@ pub fn start(resources: board::BoardResources) -> bool {
 }
 ```
 
-**共享总线（SPI/I2C）提示**：`SharedSpiBus`/`SharedI2c` 可被多个设备句柄借用；若设备要跨任务持有，总线对象本身需 `'static`：放进 `DeviceSlot<SharedSpiBus<Spi>>` 并 `lease() -> Option<&'static SharedSpiBus<Spi>>`（进入 `LEASED` 后不可再 `take`），然后 `bus.device(cs, delay)`。当前 `my_led` 不使用 SPI/I2C；该路径未在实机应用层演示（HAL + 自测验证见 [m1-2-ownership-design.md](m1-2-ownership-design.md) §5/§12/§14）。
+**共享总线（SPI/I2C）提示**：`SharedSpiBus`/`SharedI2c` 可被多个设备句柄借用；若设备要跨任务持有，总线对象本身需 `'static`：放进 `DeviceSlot<SharedSpiBus<Spi>>` 并 `lease() -> Option<&'static SharedSpiBus<Spi>>`（进入 `LEASED` 后不可再 `take`），然后 `bus.device(cs, delay)`。当前应用层实例是 `baro_logger`：`static I2C_SLOT: DeviceSlot<(HalI2cBus, u8)>` + `static I2C_BUS: SharedSlot<SharedI2c<HalI2cBus>>`（`SharedSlot` 只发布一次 `&'static` 共享总线，供驱动任务的 `I2cDevice` 借用）。其余 SPI 路径仍未在实机应用层演示（HAL + 自测验证见 [m1-2-ownership-design.md](m1-2-ownership-design.md) §5/§12/§14）。
 
 **资源使用错误速查**：`HalError::Config` 通常表示引脚/外设已被占用或参数/地址不匹配；`HalError::Busy`/`Timeout`/`NoAck`/`Bus` 语义见 `src/hal/mod.rs`。重复 `init` 只有在第一个句柄**仍然存活**时才会被拒绝（占用随 `Drop` 释放）。

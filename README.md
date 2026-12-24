@@ -162,7 +162,7 @@ pub fn start() -> bool {                             // 在 applications/mod.rs 
 | 端口日志 | `docs/stm32f407-port-log.md` | `docs/stm32h743-port-log.md` |
 
 平台层只保存**硬件事实与抽象**（时钟常量、`resolve` 引脚映射、GPIO 驱动、控制台后端类型 `ConsoleBackend`）；
-RTT 协议、控制台分发各自独立；LED/按键等板级引脚声明在 `boards/kestrel_f405/pins.rs`（Board 层），任务逻辑在 `applications/examples/my_led.rs`（Application 层）。
+RTT 协议、控制台分发各自独立；LED/按键等板级引脚声明在 `boards/kestrel_f405/pins.rs`（Board 层），示例应用在 `applications/examples/`（Application 层；当前唯一示例是仅 F405 的 `baro_logger.rs`，LED 示例 `my_led.rs` 已于 2026-12-24 删除）。
 
 ### 实时性实测（F407 release）
 
@@ -216,7 +216,7 @@ src/
 ├── tasks.rs             FreeRTOS 风格任务 API
 ├── selftest.rs          自测断言（计数见 STATUS.md）  negative.rs  负向测试固件       demo.rs  常驻演示
 └── text/                中英文文本
-applications/            应用层：mod.rs（入口，main(board)）+ examples/my_led.rs（默认示例，原 user/my_led.rs）
+applications/            应用层：mod.rs（入口，main(board)）+ examples/baro_logger.rs（唯一示例，仅 F405；原 my_led.rs 已删除）
 boards/                  Board 层：kestrel_f405（真实 F405 板引脚/外设/能力声明，Board::take/led_output）+ qemu_mock（仅仿真）
 drivers/                 Driver 层：official/jedec_id.rs（只依赖 hal trait 的示例驱动；mock 验证，实机数据 NOT VERIFIED）
 src/hal/                 HAL：embedded-hal 1.0 门面 + 自研 serial/dma/irq + CsSpiDevice 组合层 + stm32f4 Adapter + mock

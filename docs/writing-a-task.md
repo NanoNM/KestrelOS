@@ -1,6 +1,6 @@
 # 在 KestrelOS 上写一个任务（用户实战文档）
 
-> **架构重构 M1（2026-12-22）路径变更提示**：应用源码已从 `user/` 迁到 `applications/`（入口 `applications/mod.rs`、默认示例 `applications/examples/my_led.rs`，改为从 `boards/` 的 Board 取引脚并经 HAL 操作）。本文所有示例仍按迁移前的 `user/` 路径书写（历史文本，未逐段重写）；命令不变（`./run.sh --app`、`./scripts/hw.sh --chip f405 --app`）。新写法以 `docs/architecture/application-development.md` 与 `docs/app-writing-guide.md` 顶部 M1 说明为准。
+> **架构重构 M1（2026-12-22）路径变更提示**：应用源码已从 `user/` 迁到 `applications/`（入口 `applications/mod.rs`；原默认示例 `applications/examples/my_led.rs` 已于 2026-12-24 删除，当前示例为 `applications/examples/baro_logger.rs`，从 `boards/` 的 Board 取资源并经 HAL 操作）。本文所有示例仍按迁移前的 `user/` 路径书写（历史文本，未逐段重写）；命令不变（`./run.sh --app`、`./scripts/hw.sh --chip f405 --app`）。新写法以 `docs/architecture/application-development.md` 与 `docs/app-writing-guide.md` 顶部 M1 说明为准。
 
 > 适用对象：拿到这块 **STM32H743 核心板**（或想先在 QEMU 上试）的开发者。
 > 读完这份文档，你会知道**只改 `user/` 目录**如何：

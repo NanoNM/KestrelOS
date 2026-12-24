@@ -1,9 +1,9 @@
 # 应用代码编写指南（FreeRTOS 风格）
 
 > **架构重构 M1（2026-12-22）迁移说明（先读）**
-> - 应用源码目录已从 `applications/` 迁到 **`applications/`**：入口是 `applications/mod.rs`，默认示例是 `applications/examples/my_led.rs`（原 `applications/examples/my_led.rs`，已改为从 **Board** 取资源），可选示例 `applications/examples/example.rs`。
+> - 应用源码目录是 **`applications/`**：入口是 `applications/mod.rs`。原默认示例 `applications/examples/my_led.rs`（LED/按键，从 **Board** 取资源）**已于 2026-12-24 删除**；当前唯一仓内示例是 `applications/examples/baro_logger.rs`（仅 F405，DPS310 采样）；另有未挂载的 `applications/examples/example.rs`。
 > - 入口签名现在是 `pub fn main(board: Board) -> !`（`Board` 由 `runtime::boot()` 在平台初始化后传入；示例里各任务用 `Board::take()` 取同一份板级资源）。
-> - **新应用推荐写法**：引脚来自 Board（`boards/kestrel_f405/pins.rs`），GPIO 操作用 HAL trait（`board.led_output(board.leds.led1)` 得到 `GpioPin`，再 `OutputPin::set_high/toggle` 等），不要直接写 `Pin::new(...)` 或调 `platform::gpio::*`。本文下方仍保留旧 `platform::gpio` 写法（旧 API 未被删除、继续兼容，供既有代码与 H743/QEMU 无 HAL 构建参考），新代码请对照 [`architecture/application-development.md`](architecture/application-development.md) 与 `applications/examples/my_led.rs`。
+> - **新应用推荐写法**：引脚来自 Board（`boards/kestrel_f405/pins.rs`），GPIO 操作用 HAL trait（`board.led_output(board.leds.led1)` 得到 `GpioPin`，再 `OutputPin::set_high/toggle` 等），不要直接写 `Pin::new(...)` 或调 `platform::gpio::*`。本文下方仍保留旧 `platform::gpio` 写法（旧 API 未被删除、继续兼容，供既有代码与 H743/QEMU 无 HAL 构建参考），新代码请对照 [`architecture/application-development.md`](architecture/application-development.md) 与 `applications/examples/baro_logger.rs`（原 `my_led.rs` 已删除）。
 > - 分层规范与各层职责见 [`architecture/architecture-spec.md`](architecture/architecture-spec.md) / [`architecture/board-design.md`](architecture/board-design.md)。
 
 > 目标：让"写任务"像 FreeRTOS 一样简单 —— 只写任务函数 + 一次创建调用。
