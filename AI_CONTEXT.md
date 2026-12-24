@@ -10,6 +10,7 @@ Reply language: Chinese. Full detail lives in repo docs (see §8); this file is 
 - Branch: refactor/architecture-m1 only. Do NOT touch main, do NOT force push, do NOT merge/PR, do NOT rewrite Kernel/Arch, no SMP, no Cargo Workspace split, no dynamic allocation, never claim unverified capability. backup/ untouched.
 - Evidence integrity (user demanded): never hide failures. Keep raw failed logs; `results.jsonl` keeps `FAIL(transient infrastructure failure; superseded)` paired with passing retry (field `supersedes_transient_log`). No constant placeholder pass fields (e.g. old `ds_ok=true` removed). Status words: 已实现(实机断言通过) / 已实现仅管理或配置级 / NOT VERIFIED / 未实现. Counts only in STATUS.md; other docs avoid hardcoded N/N.
 - Scope discipline: user approves explicit route; do not expand scope unasked. When blocked by hardware uncertainty, say so directly instead of 钻牛角尖.
+- Regression rule (user, 2026-12-24): NO QEMU RISC-V regression (`./run.sh --arch riscv --selftest`) unless the change touches the kernel: `src/kernel/`, `src/arch/`, `src/tasks.rs`, `src/runtime.rs`, or RISC-V port code. QEMU ARM + real hardware per change scope as usual.
 - Any code change → rerun matching tests, update evidence/STATUS, commit, ordinary fast-forward push. Every bash: `export PATH="/usr/local/bin:$HOME/.cargo/bin:$PATH"`.
 - Reports: Chinese, direct, tables; cite files as markdown links (absolute paths for present tool).
 - DSH skills loaded earlier: dsh-doc (only for questions about DSH itself). No other skills needed for KestrelOS.

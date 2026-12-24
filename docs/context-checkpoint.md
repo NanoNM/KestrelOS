@@ -11,6 +11,7 @@
 > 2. **所有自测项目测试一次即可**：不为"再确认"重复连跑/压测；改完相关代码后跑一次对应回归即可（实机同样一次），除非用户明确要求压测。
 > 3. **尽量节省 token**：输出与文档简明，避免重复日志与大段复述。
 > 4. **AI 开发任务工作流（用户 2026-12-22 约定，每个任务照此执行）**：① 先读 `STATUS.md` → ② 确认当前 HEAD（`git rev-parse HEAD`/`git status`/`git ls-remote origin main`）→ ③ 阅读相关实现与测试 → ④ **只修改一个明确的功能范围** → ⑤ 跑对应平台的构建与测试（每项一次；QEMU 仅共享代码改动时复跑）→ ⑥ 有实机条件时提供实机证据（日志入 `docs/evidence/`；探针不在写 `NOT VERIFIED`）→ ⑦ 更新 `STATUS.md`、路线图与交接文档 → ⑧ 检查工作区与远端提交（`./scripts/status.sh --check`、`git status` 干净、`git ls-remote` 与本地一致）。
+> 5. **回归口径（用户 2026-12-24 新规定）**：**不修改内核的改动不做 QEMU RISC-V 回归**；只有 diff 触达 `src/kernel/`、`src/arch/`、`src/tasks.rs`、`src/runtime.rs` 或 RISC-V 端口代码时才跑 `./run.sh --arch riscv --selftest`。
 
 > **跨机器交接**：`AI_CONTEXT.md`（仓库根）是给 AI 的压缩上下文（约 29 KB / 148 行），含用户约束、git 状态、M2 实现映射、实测证据与 NOT VERIFIED 清单、硬件/工具事实、文档地图、开放项与本会话时间线。在新机器上克隆仓库后，先读它再读 `STATUS.md`。
 

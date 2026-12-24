@@ -15,6 +15,7 @@
    **虚拟机（QEMU）偶发错误可归档**、非修复第一要务；**每个自测项目跑一次即可**；尽量节省 token。
 7. 本文件顶部的 `STATUS:AUTOGEN` 区块由 `scripts/status.sh --write` 生成（第二步自动化）；其余字段人工维护，改动时改 §12 时间。
 8. **AI 开发任务工作流（用户 2026-12-22 约定，每个任务照此执行）**：① 先读 `STATUS.md` → ② 确认当前 HEAD（`git rev-parse HEAD` / `git status` / `git ls-remote origin main`）→ ③ 阅读相关实现与测试 → ④ **只修改一个明确的功能范围**（不顺手扩项）→ ⑤ 跑对应平台的构建与测试（每项一次；QEMU 仅在共享代码改动时复跑）→ ⑥ 有实机条件时提供实机证据（日志入 `docs/evidence/`，probe 不在时写 `NOT VERIFIED`）→ ⑦ 更新 `STATUS.md`、路线图与交接文档（`docs/development-roadmap.md`、`docs/context-checkpoint.md`、`KestrelOS_handover.md`、`CHANGELOG.md`，必要时 `docs/hardware-validation.md`）→ ⑧ 检查工作区与远端提交（`./scripts/status.sh --check`、`git status` 干净、已 push、`git ls-remote` 与本地一致）。
+9. **回归口径（用户 2026-12-24 新规定）**：**不修改内核的改动不再做 QEMU RISC-V 回归测试**。判定：diff 触达 `src/kernel/`、`src/arch/`、`src/tasks.rs`、`src/runtime.rs` 或 RISC-V 端口代码 → 仍跑 `./run.sh --arch riscv --selftest`；只改 HAL/Board/Driver/Application/文档/脚本 → **不跑** RISC-V 回归（QEMU ARM 与实机按改动范围照常）。历史 RISC-V 证据保留在 §4。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
 - 状态生成时间：2026-12-24 15:50 (Asia/Shanghai)
@@ -84,6 +85,8 @@
 | QEMU release 偶发（KI-035） | 🗄 归档：压测 40 次中 2 次失败（38/40、39/40），不影响硬件；**不修** | 3ceb818 | 2026-12-20 | `docs/evidence/qemu-arm-release-flake-2026-12-20.log` |
 
 ## 4. RISC-V QEMU 测试状态（virt，RV32IMAC，第二 ISA 回归；不新增功能）
+
+> **口径（用户 2026-12-24 新规定）**：**不修改内核的改动不做 QEMU RISC-V 回归**；本表只在内核 / `src/arch/` / `src/tasks.rs` / `src/runtime.rs` / RISC-V 端口变更时更新。下表全是历史记录（保留不删）。
 
 | 构建 | 结果 | commit | 日期 | 命令 |
 | --- | --- | --- | --- | --- |

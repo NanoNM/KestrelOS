@@ -2020,3 +2020,12 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 - **验证（@ `0a5b827`）**：QEMU ARM `./run.sh --check --selftest` → 五项纯度检查 OK + `66/66`（`docs/evidence/qemu-arm-selftest-my-led-removed-2026-12-24.log`）；QEMU RISC-V `./run.sh --arch riscv --selftest` → `35/35`（`docs/evidence/qemu-riscv-selftest-my-led-removed-2026-12-24.log`）；QEMU ARM/RISC-V `--app` 构建通过、启动到横幅后 idle（`docs/evidence/qemu-arm-app-my-led-removed-2026-12-24.log`、`docs/evidence/qemu-riscv-app-my-led-removed-2026-12-24.log`）；F405 应用固件 `cargo check --no-default-features --features platform-stm32f405,hal,board-kestrel-f405,app` 通过。
 - **未验证（如实）**：**F405 实机本轮未复测**（`probe-rs list` → `No debug probes were found`）→ NOT VERIFIED；F405 实机最新证据仍为 `eaef34a` 的 `89/89` ×3 + `--app` 39 笔样本。`./run.sh --app --timeout N` 对无任务可打印的 app 在本机会在横幅后挂住（Windows 上 `kill -INT` 未终止 QEMU）→ 用 `timeout 25 ./run.sh ...` 收尾；既有工具问题，仅记录未修。
 - **证据整理（如实）**：`docs/evidence/results.jsonl` 删除 1 条此前试跑产生、未保存日志的 `f405 app ran @ 2c5680a` 记录（无日志不予保留）与 1 条 `log="-"` 的自动记录，新增 4 条绑定 `0a5b827` 的记录（日志均已入库）。数字权威入口：`STATUS.md`。
+
+---
+
+## 回归测试口径（2026-12-24 新发布规定，用户）
+
+- **不修改内核的改动不再做 QEMU RISC-V 回归测试**（`./run.sh --arch riscv --selftest` 不再作为默认收尾项）。
+- 仍需跑的条件：diff 触达 `src/kernel/`、`src/arch/`、`src/tasks.rs`、`src/runtime.rs` 或 RISC-V 端口代码（`src/platform/` 的 RISC-V 平台、RISC-V 相关构建/端口代码）。
+- 其它改动（HAL / Board / Driver / Application / 文档 / 脚本）按改动范围跑 QEMU ARM 自测与/或实机自测；这些规则不变（`docs/testing.md` §2、`STATUS.md` 特别规定第 9 条）。
+- 历史 RISC-V 记录（`STATUS.md` §4、`docs/evidence/qemu-riscv-*`）保留为历史，不删除、不改写。

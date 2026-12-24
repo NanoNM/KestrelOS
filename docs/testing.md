@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | 内核纯度检查 | `src/kernel/` 不含架构/平台专名 | `./run.sh --check` | 输出 `OK: kernel 无架构/平台依赖` |
 | QEMU ARM 自测 | 全部断言（调度/IPC/同步/定时器/FPU/tickless/统计/护栏/故障/终止/非特权；计数见 `STATUS.md`） | `./run.sh --check --selftest`（debug；`--release`、`--lang en` 可选） | 退出码 0 + `自测结果 N/N 通过` + `自测结论：全部通过` |
-| QEMU RISC-V 自测 | 共享内核回归（32 条，T38–T40 为 ARM 专属） | `./run.sh --arch riscv --selftest`（可 `--release`） | 同上 |
+| QEMU RISC-V 自测 | 共享内核回归（计数见 `STATUS.md` §4；T38–T40 为 ARM 专属；**仅在改内核/arch/RISC-V 端口时跑，见 §2.3**） | `./run.sh --arch riscv --selftest`（可 `--release`） | 同上 |
 | 负向测试 | 违约必须 `FAIL-FAST` 停机而非静默放过 | `./run.sh --check --neg <case>`；实机 `./scripts/hw.sh --neg <case>` | 日志有 `FAIL-FAST` 且无 `NEG_NOT_DETECTED`；QEMU 退出码 1 也是预期（停机） |
 | 实时性探针 | DWT 周期数（仅真实芯片有计数器） | `./scripts/hw.sh --realtime` | 打印 `[RT]` 统计行；QEMU 不伪造数据 |
 | 实机自测 | 与 QEMU 同一份 `src/selftest.rs` 断言 + 芯片差异（MPU/FPU/时钟） | `./scripts/hw.sh --selftest` / `--debug --selftest` | RTT 日志含 `自测结论：全部通过` 且无 `[失败]` |
@@ -21,7 +21,7 @@
 1. **每个自测项目跑一次即可**：改完相关代码跑一次对应回归（实机同样一次），不做重复连跑/压测以"再确认"；除非用户明确要求压测。
 2. **系统为硬件设计**：只有可能影响硬件设备的错误才是「有效错误」并优先修复；QEMU 偶发错误归档（KI-035 不修）。
 3. **按改动范围选最小回归集**：
-   - 只改 `src/kernel/`：`./run.sh --check --selftest` + `./run.sh --arch riscv --selftest`（必要时 release 一次）；
+   - 改 `src/kernel/`、`src/arch/`、`src/tasks.rs`、`src/runtime.rs` 或 RISC-V 端口：`./run.sh --check --selftest` + `./run.sh --arch riscv --selftest`（必要时 release 一次）；**不修改内核的改动不做 QEMU RISC-V 回归（用户 2026-12-24 新规定）**；
    - 改锁/MPU/故障/队列：加跑相关 `--neg <case>` 一次；
    - 改 `src/arch/armv7m/` 或 `src/platform/stm32*`：QEMU 自测一次 + `./scripts/hw.sh --selftest`（F407）一次；
    - 只改文档：不跑测试（可用 `bash -n` 校验脚本改动）。

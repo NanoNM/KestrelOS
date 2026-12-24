@@ -124,7 +124,7 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 
 1. 先读 `STATUS.md`（唯一当前状态）、`docs/hardware-validation.md`、`docs/testing.md`；缺陷看 `docs/known-issues.md` §1。
 2. 先看 `STATUS.md` §3 的优先级（P0→P5），从 §4 里挑**第一个未勾选的阶段**按验收标准执行；改动只在对应层（时钟在 arch+platform，驱动在 platform，示例在 `user/`）。内核保护域/死锁/天花板等遗留项**降为按需**，不要优先做。
-3. 收尾三件事：跑**一次**对应回归（见 §3 说明，不重复连跑）、把数字写进文档（绑定日期/commit/构建/平台/命令/日志）、在本文件 §8 追加一行并在 `docs/known-issues.md` §3 追加变更记录。
+3. 收尾三件事：跑**一次**对应回归（见 §3 说明，不重复连跑；**用户 2026-12-24 新规定：不修改内核的改动不做 QEMU RISC-V 回归**，详见 `docs/testing.md` §2）、把数字写进文档（绑定日期/commit/构建/平台/命令/日志）、在本文件 §8 追加一行并在 `docs/known-issues.md` §3 追加变更记录。
 4. 实机操作：优先用 `./scripts/hw.sh --app|--selftest|--realtime`（见 `./scripts/hw.sh --help`）。踩过的坑：F407 芯片名 `STM32F407VE`；运行中 `probe-rs read` 结果不可靠（halt 后读才准）；download 偶报 `Target device did not respond` → 先 `reset` 重试；板子上的 LED 属用户声明（`user/` 由用户编辑，不要改）；debug 构建不代表实时性能。
 
 ## 7. 关键文件索引
