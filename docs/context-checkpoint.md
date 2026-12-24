@@ -14,7 +14,15 @@
 
 > **跨机器交接**：`AI_CONTEXT.md`（仓库根）是给 AI 的压缩上下文（约 29 KB / 148 行），含用户约束、git 状态、M2 实现映射、实测证据与 NOT VERIFIED 清单、硬件/工具事实、文档地图、开放项与本会话时间线。在新机器上克隆仓库后，先读它再读 `STATUS.md`。
 
-### 第五十三轮（最新，2026-12-23）—— M3-4-D：DPS310 首个真实传感器驱动 + 工程教学文档（分支 `refactor/architecture-m1`，被测源码 `eaef34a`；第五十二轮 M3-4-C 见 `STATUS.md` §12）
+### 第五十四轮（最新，2026-12-24）—— 删除 `my_led` 示例（用户指示；分支 `refactor/architecture-m1`，被测源码 `0a5b827`）
+
+- 用户指示"删除 my_led"（范围确认：彻底删除文件 + 挂载 + 调用）。删除 `applications/examples/my_led.rs`；`applications/mod.rs` 移除 `mod my_led` 与被注释掉的 `my_led::start(...)`，`board.split()` 后 F405 只消费 `i2c1`（交给 `baro_logger`），非 F405 拆分后不使用任何资源；QEMU/RISC-V 的 `--app` 固体现无默认任务（启动到横幅后 idle）。
+- 非归档引用同步：README、`docs/architecture/application-development.md`、`docs/architecture/architecture-spec.md`、`docs/architecture.md`、`docs/app-writing-guide.md`、`docs/writing-a-task.md`、`docs/tutorials/dps310-driver-development.md` 两处调用链图、`boards/kestrel_f405/{mod,pins}.rs`、`boards/qemu_mock/mod.rs`、`src/hal/reclaim.rs` 注释；历史记录（STATUS/CHANGELOG/handover/known-issues/evidence、M1/M1.2 审计与设计快照）不改。
+- 验证（@ `0a5b827`）：QEMU ARM `./run.sh --check --selftest` → 五项纯度检查 OK + **66/66**（`docs/evidence/qemu-arm-selftest-my-led-removed-2026-12-24.log`）；QEMU RISC-V `./run.sh --arch riscv --selftest` → **35/35**（`docs/evidence/qemu-riscv-selftest-my-led-removed-2026-12-24.log`）；QEMU ARM/RISC-V `--app` 构建通过、启动打印横幅后 idle（`docs/evidence/qemu-arm-app-my-led-removed-2026-12-24.log`、`docs/evidence/qemu-riscv-app-my-led-removed-2026-12-24.log`）；F405 应用固件 `cargo check` 通过。
+- **未验证/风险（如实）**：**F405 实机未复测**（`probe-rs list` → `No debug probes were found` → NOT VERIFIED；实机基线仍为 `eaef34a` 的 `89/89` ×3）；删除后 F405 应用只剩 `baro_logger`，LED/按键示例不再随固件构建；`./run.sh --app --timeout N` 对无任务可打印的 app 会在横幅后挂住（Windows 上 `kill -INT` 未终止 QEMU），本轮用 `timeout 25 ./run.sh ...` 收尾（既有工具问题，仅记录未修）。
+- 证据：`docs/evidence/results.jsonl` 删除 1 条试跑产生、未保存日志的 `f405 app ran @ 2c5680a` 记录（无日志不予保留，如实说明）与 1 条 `log="-"` 的自动记录，新增 4 条绑定 `0a5b827` 的记录。
+
+### 第五十三轮（2026-12-23）—— M3-4-D：DPS310 首个真实传感器驱动 + 工程教学文档（分支 `refactor/architecture-m1`，被测源码 `eaef34a`；第五十二轮 M3-4-C 见 `STATUS.md` §12）
 
 - 任务：KestrelOS M3-4-D（项目负责人任务书；全程不启用子代理）。流程按阶段拆分并各自提交：A 审计 → B 驱动核心 + mock 验证 → C 集成（Board 器件表 + Application 示例，显式 `init()`）→ D 全量测试 + 实机取证 → E 工程教学文档 → F 文档/证据收口。约束：`no_std`、静态内存、无新依赖、不改内核/Platform/STM32 寄存器、不自建 I2C 总线、无 trait object、不写通用传感器框架、不写未公开寄存器、不推送远端。
 - **硬件事实（用户确认，禁止重新猜测或扫描地址）**：MCU STM32F405RGT6；DPS310XTSA1；I2C 实例 I2C1；**SCL=PB8 / SDA=PB7**；SDO 10 kΩ 下拉到 GND → **7 位地址 0x76**；无 IRQ。
