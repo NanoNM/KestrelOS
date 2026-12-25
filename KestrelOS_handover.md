@@ -2029,3 +2029,15 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 - 仍需跑的条件：diff 触达 `src/kernel/`、`src/arch/`、`src/tasks.rs`、`src/runtime.rs` 或 RISC-V 端口代码（`src/platform/` 的 RISC-V 平台、RISC-V 相关构建/端口代码）。
 - 其它改动（HAL / Board / Driver / Application / 文档 / 脚本）按改动范围跑 QEMU ARM 自测与/或实机自测；这些规则不变（`docs/testing.md` §2、`STATUS.md` 特别规定第 9 条）。
 - 历史 RISC-V 记录（`STATUS.md` §4、`docs/evidence/qemu-riscv-*`）保留为历史，不删除、不改写。
+
+---
+
+## ARCH-PORT-001 Phase 1：MCU 移植复杂度审查（2026-12-25，审查基线 `23e688e`；仅文档，未改代码）
+
+- **条件**：无开发板（`probe-rs list` → `No debug probes were found`）；本阶段全部是离线源码审查 + 编译/静态检查；无任何实机结论。
+- **交付物（10 份）**：`docs/architecture/port-001-audit-report.md`（主报告）、`port-001-platform-diff-f4-h743.md`、`port-001-boundary-audit.md`、`port-001-mcu-porting-template.md`、`port-001-board-config-design.md`、`port-001-hal-config-api-design.md`、`port-001-driver-reuse-audit.md`、`port-001-issue-priority.md`、`port-001-offline-verification.md`、`port-001-hw-verification-checklist.md`；日志 `docs/evidence/port-001-offline-verification-2026-12-25.log`、脚本 `docs/evidence/port001_offline.sh`。
+- **核心发现**：P-01（`BoardConfig.hse_hz/tick_hz/console_rtt/has_i2c_devices` 无消费者，时钟由 `platform::stm32f4::clock::HSE_HZ` 等常量决定 → 换晶振要改 Platform）；P-02（platform feature 判定散落 13 文件：f405 71、f407 57、h743 24 处）；P-03/P-04（H743 仅 157 行桩平台、无 HAL 适配器 → 异族 MCU ≈6.5k 行：platform 3.5k + HAL 适配器 2.4k + Board 0.6k）；P-07/P-08（`SpiConfig`/`DmaConfig` 是 F4 类型别名且仅 f405/f407 存在；SPI 配置用 `div_log2`）；P-10（Board 直接引用 `platform::stm32f4::*::Instance` 与 `hal::stm32f4::*`）；P-15（应用入口按 board feature 分支）；P-17（`selftest.rs` 7 585 行，平台断言与通用断言混写）；P-21（`hw.sh` 无 `--log` 仍写 `results.jsonl`）。
+- **正面结论**：DPS310 驱动只依赖 `hal::{DelayNs, I2cOperation, I2cTarget}` + `drivers::device`（纯度检查 + 跨 ISA 编译通过）→ 新 MCU 提供 `embedded_hal::i2c::I2c<Error=HalError>` 句柄即可零改动复用；`kernel`/`arch`/HAL 公共层/mock/selftest 通用部分全部可复用。
+- **离线验证**：9 个合法 feature 组合 `cargo +stable check` 全通过；4 个非法组合被 `compile_error!` 拒绝；`./run.sh --check --selftest`（QEMU ARM，非实机）纯度 4 项 OK + 66/66；RISC-V 仅编译（按新规定不跑回归）。
+- **证据完整性注意**：工作区有 9 条**本地未提交、无日志**的 `results.jsonl` 记录（`hw.sh` 于 2026-12-25 生成：h743 ×8 66/66 + f407 ×1 FAIL），使 `status.sh --check` 第 4 项报错；本任务未改动它们，已在报告 §1.4 与 P-21 登记，需负责人补日志或删除。
+- **状态**：**Phase 1 暂停，等待负责人评审**；S1–S5（S1 时钟声明贯通/死字段/控制台统一/记录缺口；S2 cfg 收敛；S3 HAL 配置统一；S4 Board 去绑定+入口通用化；S5 H743 落地）只是建议，**未实施**。无板，未执行任何 `hw.sh`。

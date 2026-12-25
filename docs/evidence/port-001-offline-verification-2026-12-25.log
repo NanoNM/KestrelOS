@@ -1,0 +1,115 @@
+== [0] 版本与工作区 ==
+refactor/architecture-m1
+23e688e50d37a67a31b70fb5738cefae635292d0
+23e688e docs: 新回归规定 —— 不修改内核时不做 QEMU RISC-V 回归（用户 2026-12-24）
+0b383f3 docs: 记录删除 my_led 后的验证与文档收口（QEMU 回归 + 证据整理）
+0a5b827 refactor(app): 删除 my_led 示例（用户指示），应用只保留 F405 的 baro_logger
+ M docs/evidence/results.jsonl
+?? .vscode/
+?? "C\346\265\213\350\257\225\345\244\226\350\256\276/"
+?? docs/evidence/port-001-offline-verification-2026-12-25.log
+?? docs/evidence/port001_offline.sh
+
+== [1] 功能组合编译检查（cargo +stable check，无硬件）==
+---- F405 selftest
+cargo +stable check --no-default-features --features platform-stm32f405,hal,board-kestrel-f405,selftest
+exit=0
+    Finished `dev` profile [optimized + debuginfo] target(s) in 5.43s
+---- F407 selftest
+cargo +stable check --no-default-features --features platform-stm32f407,hal,board-kestrel-f405,selftest
+exit=0
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.73s
+---- F405 app
+cargo +stable check --no-default-features --features platform-stm32f405,hal,board-kestrel-f405,app
+exit=0
+    Finished `dev` profile [optimized + debuginfo] target(s) in 0.08s
+---- F405 iwdg-negative
+cargo +stable check --no-default-features --features platform-stm32f405,hal,board-kestrel-f405,iwdg-negative
+exit=0
+    Finished `dev` profile [optimized + debuginfo] target(s) in 4.37s
+---- H743 selftest (hal 打开)
+cargo +stable check --no-default-features --features platform-stm32h743,hal,selftest
+exit=0
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.50s
+---- H743 realtime
+cargo +stable check --no-default-features --features platform-stm32h743,hal,realtime
+exit=0
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.40s
+---- QEMU ARM selftest
+cargo +stable check --no-default-features --features arch-armv7m,platform-qemu-mps2-an386,hal,board-qemu-mock,selftest
+exit=0
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.50s
+---- QEMU RISC-V selftest（仅编译，不跑）
+cargo +stable check --no-default-features --features arch-riscv32,platform-qemu-virt-riscv32,selftest
+exit=0
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1.71s
+---- QEMU RISC-V app（仅编译）
+cargo +stable check --no-default-features --features arch-riscv32,platform-qemu-virt-riscv32,hal,board-qemu-mock,app
+exit=0
+    Finished `dev` profile [optimized + debuginfo] target(s) in 0.42s
+
+== [2] 非法 feature 组合必须被 compile_error! 拒绝 ==
+---- 期望失败: platform-stm32f405 + board-qemu-mock
+cargo +stable check --no-default-features --features platform-stm32f405,hal,board-qemu-mock,selftest
+exit=101
+error: `board-qemu-mock` 是仅仿真的 Mock Board，不能用于硬件平台构建（STM32F405/F407/H743）；实机请选对应的真实 Board（如 `board-kestrel-f405`），并确保用 `--no-default-features` 去掉默认的 mock 板
+error: could not compile `KestrelOS` (lib) due to 1 previous error; 14 warnings emitted
+---- 期望失败: platform-stm32f405 + platform-stm32h743
+cargo +stable check --no-default-features --features platform-stm32f405,platform-stm32h743,hal,selftest
+exit=101
+error[E0252]: the name `current` is defined multiple times
+error: platform feature 互斥：每次构建只能选择一个平台
+error: could not compile `KestrelOS` (lib) due to 2 previous errors; 15 warnings emitted
+---- 期望失败: app 无 Board
+cargo +stable check --no-default-features --features platform-stm32f405,hal,app
+exit=101
+error: 应用固件（`app` feature）必须显式选择一个 Board：实机 F405/F407 用 `board-kestrel-f405`（`scripts/hw.sh --chip f405/f407 --app` 自动加）；QEMU（ARM/RISC-V）用 `board-qemu-mock`（`run.sh --app` 自动加）；当前没有其它已验证的 Board（H743 尚无 Board，不支持 `--app`）
+error[E0433]: cannot find `board` in the crate root
+error: could not compile `KestrelOS` (lib) due to 2 previous errors; 14 warnings emitted
+---- 期望失败: 两个 Board 同时
+cargo +stable check --no-default-features --features arch-armv7m,platform-qemu-mps2-an386,hal,board-kestrel-f405,board-qemu-mock,app
+exit=101
+error: Board feature 互斥：一个构建目标只能选择一个 Board —— `board-kestrel-f405` 与 `board-qemu-mock` 不能同时启用
+error: board-kestrel-f405 需要 hal + arch-armv7m + platform-stm32f405/platform-stm32f407
+error[E0432]: unresolved import `crate::platform::stm32f4`
+error[E0432]: unresolved import `crate::platform::config::SpiConfig`
+error[E0432]: unresolved import `crate::platform::stm32f4`
+
+== [3] 分层纯度检查 + QEMU ARM 自测（./run.sh --check --selftest；KESTREL_NO_RECORD=1）==
+== kernel 架构解耦检查（应无输出）==
+OK: kernel 无架构/平台依赖
+== HAL 分层纯度检查（应无输出）==
+OK: arch/kernel 不依赖 HAL；HAL 门面与 mock 无寄存器/架构依赖；platform 不依赖 HAL/Board
+== Board/Driver 分层纯度检查（应无输出）==
+OK: drivers 只依赖 HAL；boards 无寄存器访问；applications 不碰平台寄存器/裸引脚且不自行获取 Board
+== Driver 独立性：跨 ISA 编译检查（M3-4-C）==
+OK: drivers 在 RISC-V + hal 目标上编译通过（不依赖 STM32/ARM 专属 API）
+== 构建（arch=arm, profile=debug, mode=selftest, lang=默认, features=selftest）==
+== 启动 QEMU: qemu-system-arm（arch=arm）==
+  自测结果     : 66/66 通过
+自测结论：全部通过
+== 自测结束：QEMU 退出码 0 ==
+OK: 自测通过
+selftest_rc=0
+
+== [4] 文档/证据一致性门禁 ==
+OK: AUTOGEN 快照（0a5b827）之后的提交只涉及文档/脚本，被测源码未变（HEAD 23e688e）
+OK: 当前文档未写死测试数量
+OK: 链接与证据路径均存在
+!! 以下已记录的测试结果没有出现在 STATUS.md（需人工补行或用 --write 同步）：
+   h743 release selftest → 66/66（commit 23e688e）
+   f407 release selftest → FAIL（commit 23e688e）
+   h743 release selftest → 66/66（commit 23e688e）
+   h743 release selftest → 66/66（commit 23e688e）
+   h743 release selftest → 66/66（commit 23e688e）
+   h743 release selftest → 66/66（commit 23e688e）
+   h743 release selftest → 66/66（commit 23e688e）
+   h743 release selftest → 66/66（commit 23e688e）
+
+== [5] 文档更新后复查（追加；2026-12-25）==
+./scripts/status.sh --check
+OK: AUTOGEN 快照（0a5b827）之后的提交只涉及文档/脚本，被测源码未变（HEAD 23e688e）
+OK: 当前文档未写死测试数量
+OK: 链接与证据路径均存在
+OK: results.jsonl 中每条结果都能在 STATUS.md 找到（commit+结果）
+exit=0

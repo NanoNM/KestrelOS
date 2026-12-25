@@ -15,7 +15,17 @@
 
 > **跨机器交接**：`AI_CONTEXT.md`（仓库根）是给 AI 的压缩上下文（约 29 KB / 148 行），含用户约束、git 状态、M2 实现映射、实测证据与 NOT VERIFIED 清单、硬件/工具事实、文档地图、开放项与本会话时间线。在新机器上克隆仓库后，先读它再读 `STATUS.md`。
 
-### 第五十四轮（最新，2026-12-24）—— 删除 `my_led` 示例（用户指示；分支 `refactor/architecture-m1`，被测源码 `0a5b827`）
+### 第五十五轮（最新，2026-12-25）—— ARCH-PORT-001 Phase 1：离线 MCU 移植复杂度审查与架构优化设计（审查基线 `23e688e`，仅文档，未改代码）
+
+- 任务书：KestrelOS MCU 移植复杂度审查（ARCH-PORT-001，Phase 1 — Offline Architecture Audit）。**当前无开发板（`probe-rs list` 空）**；全程离线源码审查 + 编译/静态检查；不宣称任何实机通过；不虚构 H743 板载 DPS310；QEMU RISC-V 非重点（按 2026-12-24 新规定不跑回归）；**本阶段只提交方案，等负责人评审，不实施重构**。
+- 交付物 10 份 `docs/architecture/port-001-*.md`：`audit-report`（主报告：各层审查六问、MCU 移植清单、Board 移植清单、工作量估算、验收对照）、`platform-diff-f4-h743`、`boundary-audit`、`mcu-porting-template`、`board-config-design`、`hal-config-api-design`、`driver-reuse-audit`、`issue-priority`（P-01..P-21 + S1–S5 排期 + 5 个待裁决问题）、`offline-verification`、`hw-verification-checklist`；原始日志 `docs/evidence/port-001-offline-verification-2026-12-25.log` + 脚本 `docs/evidence/port001_offline.sh`。
+- 量化：kernel 6 030 行/16 文件、arch 4 695/15、platform 5 035/19（F4 family 3 530 = `stm32f4.rs` 119 + 10 模块 3 411）、hal 5 217/16（`stm32f4.rs` 2 396 = 46%）、boards 811/8（`kestrel_f405` 606）、drivers 1 838/10（DPS310 6 文件 1 641）、applications 465/3、`selftest.rs` 7 585 行（61 个 `check_*`）；**H743 仅 157 行桩平台**（无外设模块/无 HAL 适配器/无 Board）。
+- 关键问题：P-01 Board 时钟/节拍/`has_i2c_devices` 字段无消费者（时钟由 `platform::stm32f4::clock` 常量决定）；P-02 platform feature 判定散落 13 文件（f405 71 处、f407 57 处、h743 24 处）；P-03/P-04 H743 缺 8 类外设 + 无 HAL 适配器（异族 MCU ≈6.5k 行）；P-07/P-08 `SpiConfig`/`DmaConfig` 仍是 F4 类型别名（仅 f405/f407 存在）、SPI 用 `div_log2`；P-10 Board 直接引用 `platform::stm32f4::*::Instance` 与 `hal::stm32f4::*`；P-15 应用入口按 board feature 分支；P-17 `selftest.rs` 平台断言与通用断言混写；P-21 `hw.sh` 无日志仍写 `results.jsonl`。
+- 正面结论：DPS310 驱动只依赖 `hal::{DelayNs, I2cOperation, I2cTarget}` + `drivers::device`（纯度检查 + 跨 ISA 编译通过）→ 新 MCU 只需 `I2c<Error=HalError>` 句柄即可零改动复用。
+- 离线验证（非实机）：9 个合法 feature 组合 `cargo +stable check` 全通过；4 个非法组合按 `compile_error!` 被拒绝；`./run.sh --check --selftest`（QEMU ARM）纯度 4 项 OK + 66/66；`status.sh --check` 3 项 OK + 第 4 项因 **9 条本地未提交、无日志** 的 `results.jsonl` 记录（hw.sh 2026-12-25 生成：h743 ×8 66/66 + f407 ×1 FAIL）报错——非本轮产生、未改动，已在报告 §1.4 与 P-21 登记。
+- 未完成/边界：无实机验证（等下载器恢复，清单 `port-001-hw-verification-checklist.md`）；未改代码（S1–S5 仅建议）；未做 RISC-V QEMU 回归；H743 时钟/PLL/Cache 与 DMA 一致性无实现无验证。
+
+### 第五十四轮（2026-12-24）—— 删除 `my_led` 示例（用户指示；分支 `refactor/architecture-m1`，被测源码 `0a5b827`）
 
 - 用户指示"删除 my_led"（范围确认：彻底删除文件 + 挂载 + 调用）。删除 `applications/examples/my_led.rs`；`applications/mod.rs` 移除 `mod my_led` 与被注释掉的 `my_led::start(...)`，`board.split()` 后 F405 只消费 `i2c1`（交给 `baro_logger`），非 F405 拆分后不使用任何资源；QEMU/RISC-V 的 `--app` 固体现无默认任务（启动到横幅后 idle）。
 - 非归档引用同步：README、`docs/architecture/application-development.md`、`docs/architecture/architecture-spec.md`、`docs/architecture.md`、`docs/app-writing-guide.md`、`docs/writing-a-task.md`、`docs/tutorials/dps310-driver-development.md` 两处调用链图、`boards/kestrel_f405/{mod,pins}.rs`、`boards/qemu_mock/mod.rs`、`src/hal/reclaim.rs` 注释；历史记录（STATUS/CHANGELOG/handover/known-issues/evidence、M1/M1.2 审计与设计快照）不改。
