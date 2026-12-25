@@ -1,0 +1,15 @@
+{
+    "audioCues.enabled": false,
+    "cmake.sourceDirectory": "C:/Users/wfpri/Documents/projects/DSH-kestrelOS/C测试外设/气压计测试",
+    "rust-analyzer.cargo.noDefaultFeatures": true,
+    "rust-analyzer.cargo.features": [
+        "platform-stm32h743",
+        "hal",
+        "board-xh-h743",
+        "app"
+    ],
+    "accessibility.signals.terminalBell": {
+        "sound": "off"
+    },
+    "terminal.integrated.enableVisualBell": false
+}

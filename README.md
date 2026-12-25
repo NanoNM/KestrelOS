@@ -1,3 +1,5 @@
+# KestrelOS
+
 <p align="center">
   <img src="KestrelOS.png" alt="KestrelOS logo" width="420">
 </p>
@@ -6,7 +8,7 @@
 
 <p align="center">
   从零编写的 Rust <code>no_std</code> 实时操作系统内核<br>
-  单核 · 静态内存 · 固定优先级抢占 · 有界异步 IPC · 同一份内核跑 Cortex-M 与 RISC-V
+  单核 · 静态内存 · 固定优先级抢占 · 有界异步 IPC · Cortex-M / RISC-V
 </p>
 
 <p align="center">
@@ -21,277 +23,428 @@
 
 ## 简介
 
-KestrelOS 是一个从零写起的 Rust `no_std` 实时内核：**固定优先级抢占调度、有界异步 IPC、
-带优先级继承的互斥锁（可选递归 + 限时等待）、计数信号量、任务通知、静态任务栈、MPU/PMP 硬件护栏**。它从第一天起就按
-"**同一份通用内核 + 多个独立架构/平台端口**"设计，并且只信任**可复现的实测输出**：
-每个里程碑都有 QEMU 自测日志，真实芯片上用 J-Link + probe-rs 烧录、RTT 抓日志、DWT 周期计数器量时间。
+KestrelOS 是一个从零编写的 Rust `no_std` 实时操作系统内核，面向资源受限的嵌入式设备，尤其是无人机飞控等实时控制场景。
 
-> **当前状态（测试基线、完成度、阶段、阻塞、下一阶段）只在 [`STATUS.md`](STATUS.md) 维护** —— 本 README 不再重复测试数量；
-> 每条结果绑定日期/commit/构建/平台/命令/日志，未验证项标 `NOT VERIFIED`。
-> 测试方法与记录规则见 [`docs/testing.md`](docs/testing.md)，实机证据索引见 [`docs/hardware-validation.md`](docs/hardware-validation.md)，
-> 未来计划见 [`docs/development-roadmap.md`](docs/development-roadmap.md)，缺陷见 [`docs/known-issues.md`](docs/known-issues.md)，版本变更见 [`CHANGELOG.md`](CHANGELOG.md)。
-> 硬实时是目标而非已证明结论：已测部分见 [实时性实测](#实时性实测f407-release)，未测部分见 `docs/realtime.md` §3。
+内核提供：
 
-> **作者与贡献**：本项目绝大部分代码、测试与文档由 AI 编程代理 **dsh4.1f** 编写；人类作者负责提出需求、决定方向、审阅并验收每一次改动。
+- 固定优先级抢占调度、同优先级时间片轮转。
+- 有界异步 IPC、任务通知、计数信号量。
+- 带优先级继承的互斥锁、递归互斥锁和限时等待。
+- 静态任务、栈、TCB 和队列内存管理。
+- 软件定时器、tickless idle、运行时任务统计。
+- ARM MPU / RISC-V PMP 硬件保护机制。
+- ARM Cortex-M FPU 上下文保存与恢复。
 
-## 平台支持（结果见 STATUS.md）
+项目采用统一内核、多架构端口和分层硬件抽象设计。目标是让同一份内核代码能够运行在 Cortex-M 和 RISC-V 平台上，同时让应用开发者尽量不接触芯片寄存器细节。
 
-| 平台 | Cargo feature | 自测 | 演示 / 应用固件 | 实时性 |
-| --- | --- | --- | --- | --- |
-| QEMU `mps2-an386`（Cortex-M4，默认） | `platform-qemu-mps2-an386` | ✅ 有证据（仅功能证据：无周期计数器） | ✅ `./run.sh --app` | 仅功能证据 |
-| QEMU `virt`（RISC-V RV32IMAC） | `platform-qemu-virt-riscv32` | ✅ 有证据（第二 ISA 回归） | ✅ 同一份用户代码 | — |
-| **STM32F407**（Cortex-M4F，512K Flash / 128K SRAM / 64K CCM） | `platform-stm32f407` | ✅ release + debug 有实机证据 | ✅ RTT 日志 | ✅ 第一批实测（见下表） |
-| **STM32H743**（Cortex-M7，1024K Flash / 512K AXI SRAM） | `platform-stm32h743` | 🟨 release 有实机证据；debug / 负向 `NOT VERIFIED` | ✅ RTT 日志 | — |
+**项目状态、测试数量、当前阶段和阻塞项统一维护在 [`STATUS.md`](STATUS.md)。**
 
-具体数字、commit、证据路径：见 [`STATUS.md`](STATUS.md) §3–§6。负向用例清单：`recursive`、`unlock-not-owner`、`mpu-guard`（ARM MPU / RISC-V PMP）、`unpriv`（仅 ARM）、`stack-overflow`（K3，双 ISA）、`usage-fault`（仅 ARM）。
+每条验证结果应绑定日期、commit、构建配置、硬件平台、执行命令和原始日志。未验证能力明确标记为 `NOT VERIFIED`。
+
+- 测试方法：[docs/testing.md](docs/testing.md)
+- 实机证据：[docs/hardware-validation.md](docs/hardware-validation.md)
+- 已知问题：[docs/known-issues.md](docs/known-issues.md)
+- 开发路线：[docs/development-roadmap.md](docs/development-roadmap.md)
+- 版本记录：[CHANGELOG.md](CHANGELOG.md)
+
+> 硬实时是项目目标，不代表所有实时指标已经得到证明。已测数据及其边界见本文实时性章节和 `docs/realtime.md`。
+
+> **作者与贡献：** 项目绝大部分代码、测试和文档由 AI 编程代理 dsh4.1f 编写；人类作者负责提出需求、决定技术方向、审阅和验收改动。
+
+## 平台支持
+
+| 平台 | 架构 | Cargo feature | 当前验证范围 |
+| --- | --- | --- | --- |
+| QEMU mps2-an386 | Cortex-M4 | `platform-qemu-mps2-an386` | 内核功能、自测、应用运行 |
+| QEMU virt | RISC-V RV32IMAC | `platform-qemu-virt-riscv32` | 第二 ISA 内核回归、应用运行 |
+| STM32F407 | Cortex-M4F | `platform-stm32f407` | release/debug 实机自测、RTT、DWT 实时性探针 |
+| STM32H743 | Cortex-M7 | `platform-stm32h743` | release 实机验证、RTT、I2C1、BMP388 连续采样 |
+
+真实芯片验证使用 SEGGER J-Link、probe-rs 和 RTT。
+
+当前已完成的硬件验证包括：
+
+- **STM32F407：** 内核、调度和实时性实机验证。
+- **STM32F405：** HAL 相关自测及板级资源验证。
+- **STM32H743IIT6：** 启动、系统节拍、I2C1 和 BMP388 传感器连续采样验证。
+
+F407 的 DPS310 测试需要对应传感器实际连接；未连接传感器时的无应答不能作为驱动功能通过的证据。各平台的具体测试结论以 `STATUS.md` 和实机证据日志为准。
 
 ## 快速开始
 
-**依赖**：macOS / Linux、Rust **stable**（本项目统一用 `cargo +stable`，实测 1.99.1）、目标
-`thumbv7em-none-eabihf`（ARM，硬件浮点；K9 起）与 `riscv32imac-unknown-none-elf`、QEMU（`qemu-system-arm` / `qemu-system-riscv32`，实测 11.1.0）。
-实机另需 SEGGER J-Link 与 `probe-rs`（实测 0.32.0）。
+### 环境依赖
 
-### QEMU（无需硬件）
+- macOS / Linux
+- Rust stable（统一使用 `cargo +stable`）
+- ARM 目标：`thumbv7em-none-eabihf`
+- RISC-V 目标：`riscv32imac-unknown-none-elf`
+- QEMU：`qemu-system-arm`、`qemu-system-riscv32`
+- 实机调试：SEGGER J-Link、probe-rs
+
+### QEMU 仿真
 
 ```bash
-# 写自己的任务：改 applications/ 目录（applications/mod.rs 是入口；引脚从 boards/ 的 Board 资源取），然后运行
-./run.sh --app --timeout 3        # 应用固件：Board(mock) + HAL + task_create；ARM / RISC-V 同一份应用代码
+# Cortex-M4：内核检查和自测
+./run.sh --check --selftest
 
-# Cortex-M4 / QEMU mps2-an386
-./run.sh --check --selftest       # 内核纯度检查 + 构建自测固件 + 运行；退出码 0 = 自测全过（计数见 STATUS.md）
-./run.sh --timeout 4              # 常驻演示：优先级调度 + 节拍事件通道 + 异步日志服务
-./run.sh --release --selftest     # release 自测
-./run.sh --lang en --selftest     # 英文文本（默认中文）
+# 常驻演示
+./run.sh --timeout 4
 
-# 交叉验证：RISC-V RV32IMAC / QEMU virt（同一份内核、同一套自测源码）
-./run.sh --arch riscv --selftest  # RISC-V 自测全过
+# 应用固件
+./run.sh --app --timeout 3
+
+# Release 自测
+./run.sh --release --selftest
+
+# RISC-V RV32IMAC
+./run.sh --arch riscv --selftest
+
+# RISC-V 应用
 ./run.sh --arch riscv --app --timeout 3
 
 # 负向测试
-./run.sh --neg recursive          # 递归加锁必须 FAIL-FAST 停机
-./run.sh --neg unlock-not-owner   # 非持有者解锁必须停机
-./run.sh --neg mpu-guard          # 硬件护栏越权访问（ARM MPU / RISC-V PMP）
-./run.sh --neg unpriv             # ARM 非特权线程模式硬件实证（CONTROL.nPRIV=1）
-./run.sh --neg stack-overflow      # K3：任务踩坏栈底哨兵 → 切换时检测到并 FAIL-FAST
+./run.sh --neg recursive
+./run.sh --neg unlock-not-owner
+./run.sh --neg mpu-guard
+./run.sh --neg unpriv
+./run.sh --neg stack-overflow
 
-./run.sh --realtime               # 实时性探针：QEMU 无周期计数器 → 打印说明后退出（不伪造数据）
+# 实时性探针
+./run.sh --realtime
+
+# 帮助
 ./run.sh --help
 ```
 
-### 真实芯片（J-Link + probe-rs）
+QEMU 主要用于内核功能和跨 ISA 回归。QEMU 不具备真实芯片的全部外设及周期计数条件，不能替代实机实时性验证。
+
+### 真实芯片
 
 ```bash
-./scripts/hw.sh --app                     # 默认 STM32F407（release）：编译 applications/（board-kestrel-f405）→ 烧录 → 复位 → 抓约 3 s RTT 日志
-./scripts/hw.sh --selftest                # release 自测：等结论行并判定通过/失败（脚本不写死数字；当前结果只看 STATUS.md）；--debug 加 `--debug` 也能跑完（K13）
-./scripts/hw.sh --realtime                # 实时性探针（DWT CYCCNT），打印 [RT] 统计行
-./scripts/hw.sh --timeout 4               # 演示固件
-./scripts/hw.sh --chip h743 --app         # 换 STM32H743（芯片名 STM32H743ZI；F407 是 STM32F407VE）
-./scripts/hw.sh --help                    # 全部选项：--debug / --verify / --log FILE / --no-build / --build-only / --speed kHz
+# STM32F407 应用固件
+./scripts/hw.sh --chip f407 --app
+
+# STM32F407 自测
+./scripts/hw.sh --chip f407 --selftest
+
+# STM32F407 实时性探针
+./scripts/hw.sh --chip f407 --realtime
+
+# STM32H743 应用固件
+./scripts/hw.sh --chip h743 --app
+
+# STM32H743 自测
+./scripts/hw.sh --chip h743 --selftest
+
+# 延长 RTT 日志采集时间
+./scripts/hw.sh --chip h743 --app --timeout 10
+
+# 查看帮助
+./scripts/hw.sh --help
 ```
 
-`scripts/hw.sh` 流程（根 `hw.sh` 为兼容垫片）：`cargo +stable build --no-default-features --features platform-stm32<chip>[,app|selftest|realtime]`
-→ `probe-rs reset` → `download`（失败自动复位重试一次）→ 可选 `verify` → `reset` → `attach` 抓 RTT → 日志打印与判定。
+实机脚本负责构建、烧录、复位、RTT 日志采集和结果判定。`--timeout` 控制主机侧日志采集时间，不改变固件内部任务的运行周期。
 
-## 已实现能力
+## 系统架构
 
-### 内核（`src/kernel/`，不含任何架构/平台标识符）
+KestrelOS 采用分层设计：
 
-- **调度**：固定优先级抢占（`u32` 就绪位图，`MAX_TASKS = 19`）、同优先级时间片轮转（默认 2 tick）、
-  阻塞/唤醒、延时/超时、`delay_until`；切换只在异常/陷阱边界发生。
-- **IPC**：有界异步 `Queue<CAP, WORDS>`：`try_send / try_receive`、阻塞发送/接收、`Timeout::{Immediate, Ticks(n), Forever}`、
-  `close`、ISR 安全、优先级唤醒，以及内核自带的节拍事件通道；满时返回 `Full` 不覆盖，丢弃有计数。
-- **同步**：计数信号量 `Semaphore`；**带优先级继承**的非递归互斥锁 `Mutex`（有效优先级传播 / 定向移交 / 解除后恢复基础优先级 /
-  链式继承 A→B→C）。
-- **失败即停**：调用方违约（递归加锁、非持有者解锁等）走始终生效的 `fail_fast`，打印 `FAIL-FAST:` 并停机。
-- **运行时栈溢出检测**（K3）：每次任务被换出时检查栈底哨兵，被踩坏即 `fail_fast`（`--neg stack-overflow` 双 ISA 验证）。
-- **运行时统计**（K11）：`tasks::task_stats(index)` / `tasks::task_find(name)` 返回状态、基础/有效优先级、栈高水位、栈容量、栈基址、哨兵完好、被换出次数、**累计 CPU 时间**（`cpu_ticks`，按节拍记给当时正在运行的任务）；`tasks::cpu_ticks(index)` O(1) 入口。
-- **每任务栈底护栏**（K12 部分，ARM）：`tasks::task_enable_stack_guard(index)` 打开后，该任务运行期间 MPU 区域 0 被 PendSV 编程为 `[栈底向下对齐 32 B − 32, 对齐点)` 的无访问区，栈向下越界即触发 MemManage；切出后撤掉。未启用护栏的任务不触碰区域 0（负向 `mpu-guard` 手工区域 0 不受影响）。
-- **tickless idle**（K10，ARM SysTick）：空闲（无就绪任务）时把 SysTick 重编程为"下一个截止时刻才响"（阻塞任务超时 / 软件定时器取最近者，单次上限 32 拍），中断入口按批量补记 `ticks()` 并照常发布节拍事件；被提前唤醒时由端口读 `CVR` 补记已过拍数。RISC-V 端口未注册钩子 → 自动退化为逐拍节拍。
-- **硬件 FPU 上下文**（K9，ARM）：目标切到 `thumbv7em-none-eabihf`，启动时置 `CPACR` 打开 CP10/CP11、`FPCCR` 只清 `LSPEN`（急切换、保留 `ASPEN` 自动置 FPCA）；`PendSV` 按 `EXC_RETURN` bit4 区分基本帧/扩展帧（帧类型随 context 的 bit0 存进 TCB），扩展帧额外 `vstmdb/vldmia {d8-d15}` 保存 S16–S31，恢复时按帧类型重建 `EXC_RETURN`。两个同优先级浮点任务逐位正确（自测 `api.fpu_context_saved_on_switch`，ARM 专属）。RISC-V RV32IMAC 无 FPU，不涉及。
-- **软件定时器**（K6）：静态 `kernel::timer::Timer`（`new(period_ticks, reload)` / `start` / `stop` / `reset` / `set_callback`），节拍中断里 O(8) 原子扫描到期 → 任务通知唤醒守护任务 `tasks::timer_service_start(prio, stack)` → 回调在守护任务上下文执行（可调用阻塞 API）。
-- **递归互斥锁与限时加锁**（K8）：`sync::RecursiveMutex`（同一任务可重复加锁，按层数解锁，上限 8 层）与 `Mutex::lock_timeout(Timeout)` / `RecursiveMutex::lock_timeout(Timeout)`（超时返回 `Err(Timeout)`、被定向移交优先于超时判定、不残留继承提升）。
-- **任务通知**（K7）：`tasks::notify_give / notify_take`（计数型）与 `tasks::notify_bits / notify_wait_bits`（位掩码型）——直接把通知投递到目标任务，无需先建同步对象；先投递后等待也能收到。
-- **任务删除与槽位/栈池复用**（K5）：`tasks::task_delete_self()`（`vTaskDelete(NULL)` 对应物）——内核代已退出任务释放仍持有的互斥锁（等待者获得定向移交），退役其 TCB；下一次 `task_create` 复用同一槽位与同一块栈，不泄漏（自测 `api.task_delete_reuse` 双 ISA 验证）。
-- **静态内存**：任务、栈、TCB、队列全部编译期确定，无堆、无分配失败路径。
+```text
+Application
+    │
+    ├── Board
+    ├── Driver
+    │
+    ▼
+   HAL
+    │
+    ▼
+ Platform
+    │
+    ▼
+ Hardware
 
-### 保护域（M7）
-
-- **ARM MPU**（QEMU M4 / F407 8 区域，H743 16 区域；`PRIVDEFENA`）+ MemManage：栈底无访问护栏、非特权任务只读 Flash 区域、
-  **非特权任务 + SVC 系统调用门**（`SYS_YIELD / EXIT / REPORT / WRITE / LOCK / UNLOCK / SEM_TAKE / SEM_GIVE / Q_SEND / Q_RECV`）；
-  违规的非特权任务被**终止并释放其持有的锁**，调度器继续；特权故障仍停机。
-- **RISC-V PMP**（16 条 NAPOT 锁定条目）无访问护栏 + access fault 分类（`mcause`/`mtval`）。
-- **每任务栈底护栏**（K12 部分）：`tasks::task_enable_stack_guard(index)` 打开后，该任务运行期间 MPU 区域 0 被编程为它自己的栈底 32 B 无访问区（切出即撤）。
-- 余项（通用非特权应用创建 API、每任务数据/只读区域、RISC-V U 模式等）见 `docs/known-issues.md` KI-001。
-
-### 任务编写（FreeRTOS 风格，改 `applications/`；硬件资源从 `boards/` 的 Board 取）
-
-```rust
-use crate::tasks::*;
-
-extern "C" fn my_task(param: *mut u8) -> ! {        // 必须永不返回
-    loop {
-        crate::kprintln!("tick={}", ticks());
-        delay_ms(500);                               // 对应 vTaskDelay(pdMS_TO_TICKS(500))
-    }
-}
-
-pub fn start() -> bool {                             // 在 applications/mod.rs 的 main(board) 里调用
-    task_create(my_task, "my_task", 512, core::ptr::null_mut(), 3)
-}
+Architecture
+    │
+    ▼
+  Kernel
 ```
 
-- API：`task_create(entry, name, stack_words, param, priority)`、`delay_ms / delay_ticks / ms_to_ticks / task_yield /
-  ticks / tick_hz / task_count / current_state_tag / start_scheduler`（自动补 idle）、
-  `delay_until / delay_periodic`（周期任务不漂移）、`set_self_priority`（运行时改优先级，立即生效抢占）、
-  `task_delete_self`（自删除，槽位/栈块复用）、`task_terminate`（终止任意其它任务，KI-032）、`task_create_unprivileged`（非特权应用任务 + 每任务栈/数据 MPU 区域，KI-001）、`notify_give/notify_take/notify_bits/notify_wait_bits`（任务通知）、
-  `timer_service_start + kernel::timer::Timer`（软件定时器）、`task_stats/task_find/cpu_ticks`（运行时统计）、
-  `task_enable_stack_guard`（每任务栈底护栏，ARM）。
-- 引脚：用户代码只写抽象标号 `Pin::new(Port::X, n)`，由平台 `resolve()` 翻译成寄存器地址，
-  `platform::gpio`（`init_output / init_input / write / toggle / read / read_output`）完成寄存器操作。
-- 一步步的实战文档（含可复制示例、实测输出、验收标准、排错表）：**`docs/writing-a-task.md`**。
+各层职责：
 
-### 真实芯片端口
+| 层 | 职责 |
+| --- | --- |
+| Kernel | 调度、任务、IPC、同步、定时器等通用内核机制 |
+| Architecture | CPU 启动、异常/陷阱、上下文切换、硬件保护机制 |
+| Platform | 芯片寄存器、时钟、GPIO、外设控制及平台实现 |
+| HAL | 稳定的外设抽象接口和统一使用语义 |
+| Driver | 传感器及其他外设驱动，尽量依赖通用 HAL 接口 |
+| Board | 具体开发板的引脚、外设实例、设备和能力映射 |
+| Application | 业务任务、设备组合和应用逻辑 |
 
-| | STM32F407 | STM32H743 |
+### 设计目标
+
+- 应用层不直接操作芯片寄存器。
+- Board 负责板级硬件资源映射，不承担通用外设驱动实现。
+- Platform 负责芯片寄存器和底层硬件行为。
+- HAL 对上提供稳定、统一的外设接口。
+- Driver 尽量与具体芯片和操作系统解耦。
+- Kernel 不依赖具体架构或芯片平台。
+
+普通应用开发流程：
+
+1. 选择目标 Board。
+2. 获取 Board 提供的硬件资源。
+3. 选择或接入对应 Driver。
+4. 编写应用任务并启动。
+
+应用开发者原则上不需要修改 Kernel、HAL 或 Platform。
+
+## 内核能力
+
+### 调度与任务
+
+- 固定优先级抢占调度。
+- 同优先级时间片轮转。
+- 阻塞、唤醒、延时和超时。
+- `delay_until`、周期任务接口。
+- 任务动态创建和自删除。
+- 静态栈池和任务槽位复用。
+- 任务运行状态、栈高水位和 CPU 时间统计。
+
+### IPC 与同步
+
+- 有界异步 `Queue<CAP, WORDS>`。
+- 阻塞和非阻塞发送、接收。
+- ISR 安全接口。
+- 队列满时返回 `Full`，不覆盖旧数据。
+- 计数信号量。
+- 带优先级继承的互斥锁。
+- 递归互斥锁和限时加锁。
+- 计数型和位掩码型任务通知。
+
+### 定时器与低功耗
+
+- 静态软件定时器。
+- 定时器守护任务。
+- ARM SysTick tickless idle。
+- 无任务等待时按最近截止时间安排下一次节拍。
+- RISC-V 未实现对应钩子时退化为逐拍节拍。
+
+### 内存与保护
+
+- 任务、栈、TCB、队列采用静态内存。
+- 不依赖堆分配。
+- 任务栈底哨兵检查。
+- ARM MPU 硬件访问保护。
+- RISC-V PMP 硬件访问保护。
+- ARM 非特权任务和 SVC 系统调用门。
+
+保护域仍有未完成部分，例如通用非特权应用创建接口、每任务数据区域和 RISC-V U 模式支持。具体边界见 `docs/known-issues.md`。
+
+### ARM FPU 上下文
+
+ARM Cortex-M4F / Cortex-M7 使用硬件 FPU 时，内核负责在任务切换过程中保存和恢复浮点上下文。
+
+- 根据 `EXC_RETURN` 判断基本帧和扩展帧。
+- 保存和恢复 S16–S31。
+- 保留硬件自动维护的浮点扩展帧。
+- RISC-V RV32IMAC 当前不涉及 FPU 上下文。
+
+## HAL、Board 与驱动
+
+HAL 是应用和驱动使用硬件资源的统一入口。
+
+当前架构包含：
+
+- 基于 `embedded-hal 1.0` 的通用接口。
+- GPIO、I2C、SPI、UART 等外设抽象。
+- 串口、DMA、中断等扩展接口。
+- STM32F4 平台适配。
+- Mock 实现，用于不依赖真实硬件的接口验证。
+
+Board 层描述实际开发板资源，例如：
+
+- GPIO 引脚和有效电平。
+- UART / I2C / SPI 外设实例。
+- 板载传感器和外设地址。
+- 板级能力与资源所有权。
+
+Driver 层负责具体芯片的初始化、配置、数据读取和状态管理。驱动应优先依赖 HAL trait，而不是直接依赖某一颗 MCU 的寄存器实现。
+
+当前已有的传感器接入验证包括：
+
+- F405 板载 DPS310。
+- H743 外接 BMP388，I2C1，地址 `0x76`。
+
+H743 BMP388 已完成真实芯片识别和连续温度、气压采样验证。驱动支持范围及其他传感器的验证状态以对应驱动文档和 `STATUS.md` 为准。
+
+## 真实芯片端口
+
+| 项目 | STM32F407 | STM32H743 |
 | --- | --- | --- |
-| 内核 / 时钟 | Cortex-M4F，HSI 16 MHz（未切 PLL） | Cortex-M7，HSI 64 MHz（未切 PLL） |
-| 存储 | Flash 512K @0x08000000；SRAM 128K @0x20000000；CCM 64K 放启动栈与 RTT 缓冲 | Flash 1024K；AXI SRAM 512K |
-| 控制台 | SEGGER RTT（独立模块 `src/rtt.rs`，8 KiB 上行环形缓冲） | 同左 |
-| GPIO | GPIOA…GPIOI（AHB1） | GPIOA…GPIOK（AHB4） |
-| 节拍 | 1 kHz（`reload = 15999`） | 1 kHz（`reload = 63999`） |
-| 端口日志 | `docs/stm32f407-port-log.md` | `docs/stm32h743-port-log.md` |
+| CPU | Cortex-M4F | Cortex-M7 |
+| 芯片验证型号 | STM32F407VE | STM32H743IIT6 |
+| 系统时钟 | HSI 16 MHz | HSI 64 MHz |
+| 节拍 | 1 kHz | 1 kHz |
+| 控制台 | SEGGER RTT | SEGGER RTT |
+| GPIO | GPIOA–GPIOI | GPIOA–GPIOK |
+| 平台目录 | `src/platform/stm32f4/` | `src/platform/stm32h743/` |
 
-平台层只保存**硬件事实与抽象**（时钟常量、`resolve` 引脚映射、GPIO 驱动、控制台后端类型 `ConsoleBackend`）；
-RTT 协议、控制台分发各自独立；LED/按键等板级引脚声明在 `boards/kestrel_f405/pins.rs`（Board 层），示例应用在 `applications/examples/`（Application 层；当前唯一示例是仅 F405 的 `baro_logger.rs`，LED 示例 `my_led.rs` 已于 2026-12-24 删除）。
+平台时钟和外设能力应以实际初始化代码、芯片参考手册和实机证据为准，不应将尚未启用的 PLL、Cache 或外设能力描述为已完成。
 
-### 实时性实测（F407 release）
+端口实现记录：
 
-工具：`src/realtime.rs` 探针（./scripts/hw.sh --realtime`）+ DWT `CYCCNT`，空载单周期任务负载，1 kHz 节拍，release 构建。
+- [STM32F407 端口记录](docs/stm32f407-port-log.md)
+- [STM32H743 端口记录](docs/stm32h743-port-log.md)
+- [移植指南](docs/porting-guide.md)
+
+## 实时性实测
+
+STM32F407 release 构建已使用 DWT `CYCCNT` 进行第一批实时性测量。
 
 | 指标 | 实测 |
 | --- | --- |
-| 节拍唤醒间隔抖动（n=200） | avg 15980 周期（998.75 µs），**spread 12 周期 = 750 ns** |
-| 节拍漂移（3×1000 拍） | **+1 ~ +2 ppm**（相对 CPU 时钟；无软件丢拍） |
-| IPC 唤醒 + 抢占（`try_send` → 高优先级阻塞接收者恢复） | avg **110.6 µs**（1770 周期），max 139.7 µs |
-| 同优先级 `task_yield` 往返（两次切换） | avg **90.1 µs**（1441 周期）；单次切换估计 ≈45 µs，最坏 ≈59.6 µs |
-| debug 构建对照 | 节拍循环 1.137 ms（> 标称 1 ms）、IPC 唤醒 1.66 ms——debug 数字不能代表实时性 |
+| 节拍唤醒间隔抖动（n=200） | spread 12 周期，约 750 ns |
+| 节拍漂移（3×1000 拍） | +1 至 +2 ppm（相对 CPU 时钟） |
+| IPC 唤醒与抢占 | 平均约 110.6 µs |
+| 同优先级 `task_yield` 往返 | 平均约 90.1 µs |
 
-完整原始日志、方法与边界：**`docs/realtime-measurements-f407.md`**、`docs/realtime.md`。
-**未测**：外部中断延迟、最长关中断/临界区、WCET、拥挤负载最坏值、H743 实时性、HSI 绝对时钟误差。
+这些数据来自特定硬件、构建和负载条件，不代表系统在所有负载下的最坏执行时间。
+
+尚未完整测量的项目包括：
+
+- 外部中断响应延迟。
+- 最长关中断时间和临界区时间。
+- 完整 WCET。
+- 高负载下的最坏调度延迟。
+- H743 实时性数据。
+- HSI 绝对时钟误差。
+
+详细方法和原始日志见：
+
+- [F407 实时性测量](docs/realtime-measurements-f407.md)
+- [实时性分析与边界](docs/realtime.md)
 
 ## 硬边界与已知问题
 
-- **静态内存，栈按尺寸取块**（K4）：应用任务的栈来自静态栈池 `APP_TASK_POOL = 7` 块，三个尺寸类——小 256 字（1 KiB）×2、中 512 字（2 KiB）×2、大 1024 字（4 KiB）×3；`task_create(stack_words)` 按"够用的最小类"分配（向上取整），该类占满时向上借用更大的类，三类全满才返回 `false`；
-  `MAX_TASKS = 19`（含自动 idle）；任务删除只支持删除**自己**（`task_delete_self`，槽位/栈块可复用；删除其它任务未提供）；无堆、无动态加载。
-- **FPU**（K9）：ARM 目标为 `thumbv7em-none-eabihf`，任务可用单精度硬件浮点，FPU 上下文随切换保存/恢复（S0–S15/FPSCR 由硬件扩展帧、S16–S31 由 PendSV 软件保存）；RISC-V RV32IMAC 无 FPU。`thumbv7em-none-eabi` 软浮点目标不再使用。
-- **互斥锁**：`sync::Mutex` 非递归（重复加锁 `fail_fast`）但可 `lock_timeout(Timeout)`；`sync::RecursiveMutex` 可递归（上限 8 层）。**仍无**死锁检测/优先级天花板（KI-002 剩余部分）。
-- **保护域**（KI-001）：每任务**栈底护栏**已可按任务开启（K12 部分）；仍无通用非特权应用创建 API、每任务数据/只读区域、RISC-V U 模式/PMP 按任务区域。
-- 信号量 `give` 饱和静默、无关闭语义（KI-012）等其余边界见登记册。
-- **实机 debug 自测停滞**（KI-031：根因=debug 构建每拍内核开销超 1 ms 周期，K13 已缓解；当前各平台结果见 `STATUS.md`）。
-- 完整登记册（带 goto 锚点与状态标记）：**`docs/known-issues.md`**。
+KestrelOS 当前仍是持续开发中的 RTOS，不应将未实现或未验证的功能视为已具备。
 
-## 路线图
+主要边界：
 
-- **已完成**：M1 裸机启动/控制台 → M2 节拍 → M3/M4 任务与上下文切换 → M5 抢占调度 → M6 有界 IPC →
-  M7 同步原语与硬件保护域 → STM32H743 / STM32F407 实机端口 → 实时性第一批实测 → **M8 FPU 上下文（= 内核 K9，ARM QEMU 与 F407 实机均已验证）**；
-  内核机制 K1–K11（见 `docs/kernel-completion-plan.md`）。
-- **待实现（无人机飞控方向，M9–M14）**：**`docs/development-roadmap.md`**（原 `flight-controller-roadmap.md`，旧路径留指针）
-  （M9 HSE+PLL 168 MHz → M10 SPI+DMA IMU 驱动 → M11 PWM/DShot + RC 输入 → M12 实时性证据补全 →
-  M13 看门狗/failsafe/参数存储 → M14 飞控应用）。每阶段带验收标准与进度日志，逐项推进。
+- 单核内核，不提供 SMP。
+- 静态内存，不提供通用堆分配。
+- 任务栈由静态栈池按尺寸分配。
+- 当前任务删除接口主要支持任务自删除。
+- 互斥锁尚无完整死锁检测和优先级天花板协议。
+- 通用非特权应用创建和 RISC-V U 模式仍有待完善。
+- 部分外设、驱动和平台组合尚未完成实机验证。
+
+完整缺陷、风险、缓解措施和修复计划见 [`docs/known-issues.md`](docs/known-issues.md)。
+
+## 开发路线
+
+当前工作围绕 RTOS 内核完善、硬件平台扩展和无人机飞控应用展开。
+
+### 已完成的主要工作
+
+- 裸机启动、控制台和系统节拍。
+- Cortex-M 任务上下文切换与抢占调度。
+- RISC-V RV32IMAC 内核端口。
+- 有界 IPC、同步原语和任务通知。
+- ARM MPU / RISC-V PMP 第一阶段保护机制。
+- ARM FPU 上下文切换。
+- STM32F407、STM32H743 实机端口。
+- HAL / Board / Platform / Driver / Application 分层架构迁移。
+- H743 I2C1 与 BMP388 实机接入验证。
+
+### 后续方向
+
+面向无人机飞控的后续阶段：
+
+- 时钟与系统性能优化。
+- SPI、DMA 和 IMU 驱动。
+- PWM / DShot 与遥控输入。
+- 实时性证据补全。
+- 看门狗、failsafe 和参数存储。
+- 飞控应用层。
+
+具体阶段、验收条件和进度以 [`docs/development-roadmap.md`](docs/development-roadmap.md) 为准。
 
 ## 项目结构
 
 ```text
 src/
-├── hal/                 HAL 门面（embedded-hal 1.0 + 自研 serial/dma/irq + CsSpiDevice）+ stm32f4 Adapter + mock
-├── arch/armv7m/         Cortex-M 端口：异常向量、PendSV 切换、任务栈、MPU、SVCall 系统调用门、DWT 周期计数器
-├── arch/riscv32/        RISC-V 端口：启动、陷阱帧、PMP、UART 控制台
-├── kernel/              与架构/平台无关的内核：sched、time、task、ipc、sync、timer、tickless、port、syscall
-├── platform/            平台层：stm32f407 / stm32h743 / qemu_mps2_an386 / qemu_virt_riscv32
-│                        + mod.rs（Port/Pin/PinMap/resolve、ConsoleBackend、cycles）+ gpio.rs（GPIO 驱动）
-├── rtt.rs               SEGGER RTT 协议（独立模块）
-├── console.rs           控制台格式化与后端分发（半主机 / RTT / UART）
-├── realtime.rs          实时性实测探针（realtime feature）
-├── runtime.rs           启动、自检、调度器启动
-├── tasks.rs             FreeRTOS 风格任务 API
-├── selftest.rs          自测断言（计数见 STATUS.md）  negative.rs  负向测试固件       demo.rs  常驻演示
-└── text/                中英文文本
-applications/            应用层：mod.rs（入口，main(board)）+ examples/baro_logger.rs（唯一示例，仅 F405；原 my_led.rs 已删除）
-boards/                  Board 层：kestrel_f405（真实 F405 板引脚/外设/能力声明，Board::take/led_output）+ qemu_mock（仅仿真）
-drivers/                 Driver 层：official/jedec_id.rs（只依赖 hal trait 的示例驱动；mock 验证，实机数据 NOT VERIFIED）
-src/hal/                 HAL：embedded-hal 1.0 门面 + 自研 serial/dma/irq + CsSpiDevice 组合层 + stm32f4 Adapter + mock
-docs/architecture/       架构规范、模块边界、Board/Platform/Driver/应用设计、当前架构调查、备份记录
-docs/                    架构、端口日志、实测记录、缺陷登记册、路线图
-link/                    链接脚本（stm32f407 / stm32h743 / qemu_mps2_an386）
-run.sh                   QEMU 入口（构建 + 运行 + 判定）
-hw.sh                    实机入口（构建 + 烧录 + 复位 + RTT 日志 + 判定）
+├── arch/                  CPU 架构端口
+│   ├── armv7m/
+│   └── riscv32/
+├── kernel/                通用内核
+│   ├── sched/
+│   ├── task/
+│   ├── ipc/
+│   ├── sync/
+│   └── timer/
+├── hal/                   HAL 接口与平台适配
+├── platform/              芯片与仿真平台实现
+│   ├── stm32f4/
+│   ├── stm32h743/
+│   ├── qemu_mps2_an386/
+│   └── qemu_virt_riscv32/
+├── rtt.rs                 RTT 协议
+├── console.rs             控制台分发
+├── runtime.rs             启动与运行时
+├── tasks.rs               任务 API
+└── selftest.rs             内核自测
+
+boards/                    Board 层
+drivers/                   Driver 层
+applications/              应用层与官方示例
+docs/                      架构、测试、端口、路线图和证据
+link/                      链接脚本
+scripts/                   实机测试脚本
+run.sh                     QEMU 入口
+hw.sh                      实机入口
 ```
 
 ## 文档地图
 
 | 文档 | 内容 |
 | --- | --- |
-| **`docs/architecture/architecture-spec.md`** | **架构规范（M1）**：目标分层（Application→Board/Driver→HAL→Platform→Hardware）、各层职责、M1 落地矩阵、机械检查 |
-| `docs/architecture/{current-architecture,module-boundaries,board-design,platform-design,driver-design,application-development,resource-ownership,m1-2-resource-audit,m1-2-ownership-design,multicore-constraints,backup-record}.md` | 当前架构调查与迁移对照、模块边界、Board/Platform/Driver/应用开发指南、资源所有权审查（M1.1 快照）、M1.2 资源所有权审计/设计、多核约束（仅约束）、原始项目备份记录 |
-| **`docs/writing-a-task.md`** | 实战写任务（示例仍以旧 `user/` 路径书写；路径已迁到 `applications/`，见 `docs/architecture/application-development.md`） |
-| `docs/app-writing-guide.md` | FreeRTOS 风格 API 对照表、GPIO 写法、硬边界、示例 |
-| **`docs/known-issues.md`** | **缺陷与设计风险登记册（🟥 OPEN / 🟨 MITIGATED / 🟩 FIXED，goto 锚点 + 修复方案）——改代码前先读** |
-| `docs/architecture.md` | 架构、图层、调度不变量、同步原语、端口契约、状态矩阵 |
-| `docs/stm32f407-port-log.md` | STM32F407 实机端口：硬件身份、链接布局（CCM 放启动栈与 RTT 缓冲）、KI-031 取证、SWD 恢复（§8）、全量复测（§9）、工具现象 |
-| **`docs/ki-031-reproduction.md`** | **KI-031 复现与取证**：F407 debug 自测停滞的可重复步骤、SWD 原始读数、与 release 的对照、修复方向 |
-| `docs/evidence/` | 原始日志（实机 RTT：F407 全量复测 release/debug、负向、应用固件；H743 各时点 release 自测与修 KI-033 前的 HardFault 停滞日志；QEMU 偶发摘录；`results.jsonl` 机器记录） |
-| **`docs/kernel-completion-plan.md`** | **内核补全计划（K1–K12）**：把内核机制补齐到 1.0 的清单、验收标准与进度日志（K1–K11 已完成；K12 部分：每任务栈底护栏已落地，通用非特权任务创建 API / RISC-V PMP 按任务区域未做） |
-| `docs/stm32h743-port-log.md` | STM32H743 实机端口：硬件/工具链事实、RTT、链接布局、LED 与 GPIO 分工、已验证与未验证清单 |
-| `docs/realtime-measurements-f407.md` | F407 实机实时性实测：方法、原始 RTT 日志、release/debug 对照、边界 |
-| `docs/realtime.md` | 实时性结构保证、已观测证据、待测指标 |
-| **`docs/development-roadmap.md`**（原 `flight-controller-roadmap.md`，旧路径留指针） | **长期路线图：无人机飞控方向（M8–M14；M8 FPU 已完成，M9–M14 待做），带验收标准与进度日志** |
-| `docs/ipc.md` | 有界异步 IPC 的精确语义、阻塞协议、ISR 规则 |
-| `docs/porting-guide.md` | 新增 ISA 端口 / 芯片平台的契约、检查清单、故障速查 |
-| `docs/riscv-port-log.md` | RISC-V 端口实现、陷阱帧、实测输出、限制 |
-| `docs/logs/m5-m6-log.md` | M5 调度器与 M6 IPC 实施记录与 QEMU 实测输出 |
-| `docs/logs/m7-sync-log.md` | M7 同步原语（信号量 + 优先级继承互斥锁）实施、缺陷修复与双 ISA 实测 |
-| `docs/logs/m7-protection-log.md` | M7 保护域第一切片：MPU/PMP 探测原始证据、栈护栏、负向测试矩阵 |
-| `docs/how-rtos-works.md` | 面向新人的原理通读 |
-| `KestrelOS_handover.md` | 需求、历史、约束、各轮进展与最新路线（§18） |
-| `docs/context-checkpoint.md` | 后续接手用的上下文检查点 |
+| `STATUS.md` | 当前状态、测试基线和完成度 |
+| `docs/architecture/architecture-spec.md` | 系统分层架构规范 |
+| `docs/architecture/current-architecture.md` | 当前架构调查 |
+| `docs/architecture/module-boundaries.md` | 模块职责与边界 |
+| `docs/architecture/board-design.md` | Board 设计 |
+| `docs/architecture/platform-design.md` | Platform 设计 |
+| `docs/architecture/driver-design.md` | Driver 设计 |
+| `docs/architecture/application-development.md` | 应用开发指南 |
+| `docs/architecture/resource-ownership.md` | 硬件资源所有权 |
+| `docs/testing.md` | 测试方法和记录规则 |
+| `docs/hardware-validation.md` | 实机验证证据索引 |
+| `docs/known-issues.md` | 缺陷与设计风险 |
+| `docs/development-roadmap.md` | 长期开发路线 |
+| `docs/porting-guide.md` | 新架构和芯片平台移植 |
+| `docs/realtime.md` | 实时性保证与测量边界 |
+| `docs/ipc.md` | IPC 语义和使用规则 |
+| `docs/how-rtos-works.md` | RTOS 原理说明 |
+| `KestrelOS_handover.md` | 项目交接与历史上下文 |
 
 ## 设计原则
 
-1. **依赖单向**：`bin → runtime → platform → arch → kernel → text`；`kernel/` 不出现任何架构/平台标识符
-   （`./run.sh --check` 机械验证）。内核通过 `kernel::port` 的函数指针请求切换与关中断。
-2. **静态内存、无堆**：任务、栈、TCB、队列全部编译期确定；无分配失败路径。
-3. **切换只在异常/陷阱边界发生**；临界区内请求切换会被延迟到最外层恢复中断之后。
-4. **数据不静默丢失**：队列满返回 `Full` 不覆盖；节拍事件满时丢弃并计数；日志满丢弃计数。
-5. **每次只增加一类能力，结论必须有可复现输出**；未验证的不写成已支持。
+1. **依赖单向：** 通用内核不依赖具体芯片和架构。
+2. **静态内存：** 核心运行机制不依赖堆分配。
+3. **边界清晰：** 应用、Board、Driver、HAL、Platform 各司其职。
+4. **资源明确：** 外设资源有明确的所有权和生命周期。
+5. **数据不静默丢失：** 有界队列满时返回错误，不覆盖旧数据。
+6. **实测优先：** 未验证的能力不写成已支持。
+7. **逐步演进：** 每次增加一类能力，并提供可复现的验收证据。
 
 ## 许可
 
-本项目采用 **GNU Affero General Public License v3.0（SPDX：`AGPL-3.0-only`）** —— 这是常见开源协议中**约束最强**的一类（强 copyleft + 网络条款）：
+本项目采用 **GNU Affero General Public License v3.0 only**。
 
-- 你可以自由使用、修改、再分发，但**分发衍生作品必须以相同协议开源**，并保留版权与许可声明；
-- **网络服务条款**：即使你只是把修改后的版本部署成网络服务供他人使用，也必须向使用者提供完整对应源码；
-- 不允许附加额外限制；软件按"原样"提供，**不附带任何担保**。
+SPDX 标识：`AGPL-3.0-only`
 
-许可证全文见 [`LICENSE`](LICENSE)（仓库根目录；`Cargo.toml` 中 `license = "AGPL-3.0-only"`）。
-如需用于闭源/商业产品，请联系作者另行获取授权。
+许可全文见根目录 [`LICENSE`](LICENSE)。
 
-### 为什么在极早期就选用最严格的协议
-
-项目目前处在**极早期**阶段（内核语义还在补齐，真实芯片只验证了两块板，飞控方向还在路线图 M8–M14），
-选择 AGPL-3.0-only 是刻意的决定，而不是随手选一个：
-
-1. **早期留出最大的主动权**：协议只会越换越难（任何一次放宽都需要所有贡献者同意）。起步就用最严格的
-   协议，将来若想放宽（如改成 MIT/Apache-2.0、或对特定用途单独授权）是单方面可以做的事；反过来，
-   先用宽松协议再收紧，需要重新追齐每一位贡献者的授权，实际上做不到。
-2. **避免早期成果被闭源分叉"抽干"**：现在改动频繁、API 还会变，此时如果有人把代码拿去做闭源产品并
-   持续改进不回流，项目会失去最有价值的反馈。强 copyleft + 网络条款让改进必须回到开源侧。
-3. **安全与飞控方向需要可追溯性**：路线图指向真实无人机飞控（看门狗、failsafe、参数存储、实时性证据），
-   这类用途要求"实际运行的代码可被审计"。AGPL 的网络条款保证对外提供的服务/固件对应的源码可获取，
-   也让"这版固件到底是什么代码"具备可核对的义务。
-4. **早期没有商业顾虑，晚改成本高**：现在没有依赖方、没有下游承诺，是唯一定协议成本的时机；等有用户和
-   下游产品后再谈协议，会牵涉兼容性与信任成本。
-5. **与 AI 大量参与开发的现实匹配**：本项目绝大部分代码由 AI 代理编写、由人类验收，权属与责任需要
-   简单明确的边界；AGPL 的"无担保 + 必须保留声明 + 衍生同协议"是这种开发方式下最清晰的默认约定。
-
-> 一句话：**协议从严开始，是保留未来选择权的最便宜做法。** 若后续项目成熟、需要更宽松的生态策略，
-> 再单独评估是否放宽（届时需要写清迁移方案与贡献者授权情况）。
+如需在闭源或其他特殊授权条件下使用，请联系作者讨论单独授权。
