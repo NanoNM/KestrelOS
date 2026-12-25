@@ -18,9 +18,9 @@
 9. **回归口径（用户 2026-12-24 新规定）**：**不修改内核的改动不再做 QEMU RISC-V 回归测试**。判定：diff 触达 `src/kernel/`、`src/arch/`、`src/tasks.rs`、`src/runtime.rs` 或 RISC-V 端口代码 → 仍跑 `./run.sh --arch riscv --selftest`；只改 HAL/Board/Driver/Application/文档/脚本 → **不跑** RISC-V 回归（QEMU ARM 与实机按改动范围照常）。历史 RISC-V 证据保留在 §4。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-26 05:39 (Asia/Shanghai)
+- 状态生成时间：2026-12-26 05:50 (Asia/Shanghai)
 - 分支：`refactor/architecture-m1`
-- Commit（区块生成时的 HEAD 快照）：`de1155f`（`de1155f793a0533b36e4c86ddcdd4c87b35201af`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`73492a3`（`73492a360d5865f38f590422858159532945ff3c`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
