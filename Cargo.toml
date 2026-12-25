@@ -36,16 +36,17 @@ arch-riscv32 = []
 # ---- 平台（单选，隐含对应架构）----
 platform-qemu-mps2-an386 = ["arch-armv7m"]
 platform-qemu-virt-riscv32 = ["arch-riscv32"]
+platform-stm32f4 = ["arch-armv7m"]
 # 真实芯片：STM32H743IIT6（Cortex-M7）。必须配合 --no-default-features 构建：
 #   cargo +stable build --release --no-default-features --features platform-stm32h743
 platform-stm32h743 = ["arch-armv7m"]
 # 真实芯片：STM32F407（Cortex-M4F，512 KiB Flash / HSI 16 MHz）。同样必须 --no-default-features：
 #   cargo +stable build --release --no-default-features --features platform-stm32f407
-platform-stm32f407 = ["arch-armv7m"]
+platform-stm32f407 = ["platform-stm32f4"]
 # 真实芯片：STM32F405（Cortex-M4F，1024 KiB Flash / 128 KiB SRAM + 64 KiB CCM / HSI 16 MHz）。
 # 与 F407 共享 src/platform/stm32f4.rs 实现，仅 memory.x（Flash 1024K）与 FLASH_MPU_BYTES 不同：
 #   cargo +stable build --release --no-default-features --features platform-stm32f405
-platform-stm32f405 = ["arch-armv7m"]
+platform-stm32f405 = ["platform-stm32f4"]
 
 # H7 自测开关：外部把 SPI1 的 PA7(MOSI) 与 PA6(MISO) 短接后才打开 —— 断言 `m7.spi_loopback`
 # 会判"收到的字节 == 发出的字节"。不短接时该断言不编译（否则 MISO 悬空读 0，属环境而非硬件错）。

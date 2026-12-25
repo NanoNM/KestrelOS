@@ -4,6 +4,15 @@ fn main() {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR")
         .expect("CARGO_MANIFEST_DIR not set");
 
+    let family_only = env::var("CARGO_FEATURE_PLATFORM_STM32F4").is_ok()
+        && env::var("CARGO_FEATURE_PLATFORM_STM32F405").is_err()
+        && env::var("CARGO_FEATURE_PLATFORM_STM32F407").is_err();
+    if family_only {
+        panic!(
+            "`platform-stm32f4` 是 STM32F4 家族 feature，不能单独构建固件；请选 `platform-stm32f405` 或 `platform-stm32f407`"
+        );
+    }
+
     // 链接脚本（cortex-m-rt 的 link.x 会 `INCLUDE memory.x`）。
     //
     // 每个平台一份 memory.x，放在 `link/<platform>/memory.x`：

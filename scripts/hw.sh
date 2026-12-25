@@ -41,6 +41,7 @@
 
 set -u
 cd "$(dirname "$0")/.."
+source scripts/chip-map.sh
 
 CHIP=${KESTREL_CHIP:-f407}
 MODE=demo
@@ -56,17 +57,20 @@ UNDER_RESET=0
 SPI_LOOPBACK=0
 UART_LOOPBACK=0
 
-usage() { awk 'NR>=2 { if ($0 !~ /^#/) exit; print }' "$0"; }
+usage() {
+    awk 'NR>=2 { if ($0 !~ /^#/) exit; print }' "$0"
+    echo
+    echo "芯片映射："
+    chip_map_table | while IFS='|' read -r name alias probe feature board _ _; do
+        [[ -n "$name" && "$name" != "qemu-"* && "$name" != "f4" ]] && printf '  %s|%s|%s|%s|%s\n' "$name" "$alias" "$probe" "$feature" "${board:--}"
+    done
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --chip)
-            case "${2:-}" in
-                f405|stm32f405) CHIP=f405 ;;
-                f407|stm32f407) CHIP=f407 ;;
-                h743|stm32h743) CHIP=h743 ;;
-                *) echo "--chip 只支持 f405、f407 或 h743" >&2; exit 2 ;;
-            esac
+            chip_map "${2:-}" || exit 2
+            CHIP="$CHIP_LOG_NAME"
             shift ;;
         --app)      MODE=app ;;
         --selftest) MODE=selftest ;;
@@ -98,25 +102,19 @@ done
 MODE_BUILD_ONLY="${MODE_BUILD_ONLY:-0}"
 
 # ---- 芯片 → probe-rs 芯片名 / Cargo feature ----
-# M1.1：H743 目前没有经过验证的 Board（boards/kestrel_h743 未创建）→ 明确拒绝 --app，而不是让 cargo 报缺模块。
+chip_map "$CHIP" || exit 2
 if [[ "$CHIP" == "h743" && "$MODE" == "app" ]]; then
     echo "!! STM32H743 暂无已验证的 Board（board-kestrel-h743 未创建）；不支持 --app。--selftest / --neg / --realtime 仍可用。" >&2
     exit 2
 fi
-if [[ "$CHIP" == "f405" ]]; then
-    PROBE_CHIP="STM32F405RG"
-    PLATFORM_FEATURE="platform-stm32f405"
-elif [[ "$CHIP" == "f407" ]]; then
-    PROBE_CHIP="STM32F407VE"
-    PLATFORM_FEATURE="platform-stm32f407"
-else
-    PROBE_CHIP="STM32H743ZI"
-    PLATFORM_FEATURE="platform-stm32h743"
+if [[ "$CHIP" == "f407" && "$MODE" == "iwdg-neg" ]]; then
+    echo "!! --iwdg-neg 目前仅支持 F405（chip f405），F407 不提供 IWDG 正负向测试。" >&2
+    exit 2
 fi
 
 FEATURES="$PLATFORM_FEATURE,hal"
 # 板级层（架构重构 M1）：F4 家族用真实板 kestrel-f405；H743 暂无经过验证的 Board（不虚构）。
-if [[ "$CHIP" == "f405" || "$CHIP" == "f407" ]]; then FEATURES="$FEATURES,board-kestrel-f405"; fi
+if [[ -n "$BOARD_FEATURE" ]]; then FEATURES="$FEATURES,$BOARD_FEATURE"; fi
 if [[ "$SPI_LOOPBACK" -eq 1 ]]; then FEATURES="$FEATURES,spi-loopback-wired"; fi
 if [[ "$UART_LOOPBACK" -eq 1 ]]; then FEATURES="$FEATURES,uart-loopback-wired"; fi
 case "$MODE" in
@@ -128,7 +126,7 @@ case "$MODE" in
     demo)     : ;;
 esac
 
-TARGET=thumbv7em-none-eabihf
+TARGET="$TARGET"
 ELF="target/$TARGET/$PROFILE/KestrelOS"
 PROBE_ARGS=(--chip "$PROBE_CHIP" --protocol swd)
 if [[ -n "$SPEED" ]]; then PROBE_ARGS+=(--speed "$SPEED"); fi

@@ -30,16 +30,20 @@
 #[cfg(any(
     all(feature = "platform-qemu-mps2-an386", feature = "platform-qemu-virt-riscv32"),
     all(feature = "platform-qemu-mps2-an386", feature = "platform-stm32h743"),
-    all(feature = "platform-qemu-mps2-an386", feature = "platform-stm32f407"),
     all(feature = "platform-qemu-virt-riscv32", feature = "platform-stm32h743"),
-    all(feature = "platform-qemu-virt-riscv32", feature = "platform-stm32f407"),
     all(feature = "platform-stm32h743", feature = "platform-stm32f407"),
-    all(feature = "platform-qemu-mps2-an386", feature = "platform-stm32f405"),
-    all(feature = "platform-qemu-virt-riscv32", feature = "platform-stm32f405"),
-    all(feature = "platform-stm32h743", feature = "platform-stm32f405"),
     all(feature = "platform-stm32f407", feature = "platform-stm32f405"),
+    all(feature = "platform-qemu-mps2-an386", feature = "platform-stm32f4"),
+    all(feature = "platform-qemu-virt-riscv32", feature = "platform-stm32f4"),
+    all(feature = "platform-stm32h743", feature = "platform-stm32f4"),
 ))]
 compile_error!("platform feature 互斥：每次构建只能选择一个平台");
+
+#[cfg(all(
+    feature = "platform-stm32f4",
+    not(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))
+))]
+compile_error!("`platform-stm32f4` 是 STM32F4 家族 feature，不能单独构建固件；请选 `platform-stm32f405` 或 `platform-stm32f407`");
 
 #[cfg(feature = "platform-qemu-mps2-an386")]
 pub mod qemu_mps2_an386;
@@ -51,7 +55,7 @@ pub mod stm32h743;
 #[cfg(feature = "platform-stm32h743")]
 pub use stm32h743 as current;
 
-#[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
+#[cfg(feature = "platform-stm32f4")]
 pub mod stm32f4;
 
 #[cfg(feature = "platform-stm32f407")]

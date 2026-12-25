@@ -48,7 +48,7 @@ unsafe impl Sync for UpBuf {}
 // （`link/stm32f407/memory.x` 里的 `.ccmram` 段，NOLOAD、仅 CPU 与调试器可访问），
 // 否则自测固件的 .bss 装不进 SRAM。其它平台保持默认（普通 .bss）。
 #[cfg_attr(
-    any(feature = "platform-stm32f407", feature = "platform-stm32f405"),
+    feature = "platform-stm32f4",
     unsafe(link_section = ".ccmram")
 )]
 static UP_BUFFER: UpBuf = UpBuf(UnsafeCell::new([0u8; UP_BUFFER_SIZE]));

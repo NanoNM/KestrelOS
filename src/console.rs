@@ -46,14 +46,14 @@ use core::fmt::{self, Write};
 
 #[cfg(all(
     feature = "arch-armv7m",
-    not(any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405"))
+    not(any(feature = "platform-stm32h743", feature = "platform-stm32f4"))
 ))]
 const _: () = assert!(matches!(
     crate::platform::CONSOLE,
     crate::platform::ConsoleBackend::Semihosting
 ));
 
-#[cfg(any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405"))]
+#[cfg(any(feature = "platform-stm32h743", feature = "platform-stm32f4"))]
 const _: () = assert!(matches!(
     crate::platform::CONSOLE,
     crate::platform::ConsoleBackend::Rtt
@@ -73,12 +73,12 @@ fn backend_write(s: &str) {
     // ---- ARM 半主机（QEMU mps2-an386）----
     #[cfg(all(
         feature = "arch-armv7m",
-        not(any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405"))
+        not(any(feature = "platform-stm32h743", feature = "platform-stm32f4"))
     ))]
     semihosting_write(s);
 
     // ---- SEGGER RTT（STM32H743 / STM32F407）：协议实现在独立的 `crate::rtt` ----
-    #[cfg(any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405"))]
+    #[cfg(any(feature = "platform-stm32h743", feature = "platform-stm32f4"))]
     crate::rtt::write(s.as_bytes());
 
     // ---- 16550 UART（QEMU virt / RISC-V）：实现在架构端口 ----
@@ -91,7 +91,7 @@ fn backend_write(s: &str) {
 /// ARM 半主机后端：把文本切成 NUL 结尾的块后调用 `SYS_WRITE0`（0x04）。
 #[cfg(all(
     feature = "arch-armv7m",
-    not(any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405"))
+    not(any(feature = "platform-stm32h743", feature = "platform-stm32f4"))
 ))]
 fn semihosting_write(s: &str) {
     // ARM 半主机 `SYS_WRITE0`（0x04）要求**以 NUL 结尾**的字符串，且长度不限。
@@ -221,14 +221,14 @@ pub fn halt() -> ! {
 pub fn exit(code: u32) -> ! {
     // 真实芯片（STM32H743 / STM32F407）：没有半主机/没有 QEMU 退出设备。固件不"退出"，
     // 直接停机；退出码对硬件无意义（保留参数以维持端口契约）。
-    #[cfg(any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405"))]
+    #[cfg(any(feature = "platform-stm32h743", feature = "platform-stm32f4"))]
     {
         let _ = code;
         halt()
     }
     #[cfg(all(
         feature = "arch-armv7m",
-        not(any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405"))
+        not(any(feature = "platform-stm32h743", feature = "platform-stm32f4"))
     ))]
     {
         // 半主机 SYS_EXIT 的 32 位 ABI：r0 = 调用号，r1 = 原因码。

@@ -204,6 +204,18 @@ print('OK: results.jsonl 中每条结果都能在 STATUS.md 找到（commit+结�
 PY
 }
 
+check_chip_map() {
+    if [[ -x "scripts/chip-map.sh" ]]; then
+        if bash scripts/chip-map.sh --verify; then
+            return 0
+        fi
+    else
+        echo "!! 找不到或不可执行 scripts/chip-map.sh"
+        return 1
+    fi
+    return 1
+}
+
 record() {
     # --record platform=f407 build=release mode=selftest result=40/40 log=docs/evidence/x.log [note=...]
     local platform="" build="" mode="" result="" log="" note="" commit="" date="" kv
@@ -238,6 +250,7 @@ case "$MODE_ARG" in
         check_numeric || rc=1
         check_links || rc=1
         check_results_represented || rc=1
+        check_chip_map || rc=1
         exit "$rc"
         ;;
     --strict)
@@ -246,6 +259,7 @@ case "$MODE_ARG" in
         check_numeric || rc=1
         check_links || rc=1
         check_results_represented || rc=1
+        check_chip_map || rc=1
         exit "$rc"
         ;;
     --write)

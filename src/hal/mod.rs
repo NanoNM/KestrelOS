@@ -84,7 +84,7 @@ pub use block::{wait_until, wait_until_timed, WaitMode, SPIN_LIMIT_DEFAULT};
 pub use crate::platform::config;
 #[cfg(all(
     feature = "arch-armv7m",
-    any(feature = "platform-stm32f405", feature = "platform-stm32f407")
+    feature = "platform-stm32f4"
 ))]
 pub mod stm32f4;
 

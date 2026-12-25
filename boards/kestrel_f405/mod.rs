@@ -41,9 +41,9 @@
 #[cfg(not(all(
     feature = "hal",
     feature = "arch-armv7m",
-    any(feature = "platform-stm32f405", feature = "platform-stm32f407")
+    feature = "platform-stm32f4"
 )))]
-compile_error!("board-kestrel-f405 需要 hal + arch-armv7m + platform-stm32f405/platform-stm32f407");
+compile_error!("board-kestrel-f405 需要 hal + arch-armv7m + platform-stm32f4 家族（platform-stm32f405 或 platform-stm32f407）");
 
 mod config;
 mod devices;

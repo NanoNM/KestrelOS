@@ -153,11 +153,11 @@ impl TimerConfig {
 }
 
 /// SPI 配置别名：唯一结构定义在 [`crate::platform::stm32f4::spi::Config`]。
-#[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
+#[cfg(feature = "platform-stm32f4")]
 pub type SpiConfig = crate::platform::stm32f4::spi::Config;
 
 /// DMA 配置别名：唯一结构定义在 [`crate::platform::stm32f4::dma::Config`]。
-#[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
+#[cfg(feature = "platform-stm32f4")]
 pub type DmaConfig = crate::platform::stm32f4::dma::Config;
 
 // ---------------------------------------------------------------------------
