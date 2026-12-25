@@ -18,17 +18,17 @@
 9. **回归口径（用户 2026-12-24 新规定）**：**不修改内核的改动不再做 QEMU RISC-V 回归测试**。判定：diff 触达 `src/kernel/`、`src/arch/`、`src/tasks.rs`、`src/runtime.rs` 或 RISC-V 端口代码 → 仍跑 `./run.sh --arch riscv --selftest`；只改 HAL/Board/Driver/Application/文档/脚本 → **不跑** RISC-V 回归（QEMU ARM 与实机按改动范围照常）。历史 RISC-V 证据保留在 §4。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-24 15:50 (Asia/Shanghai)
+- 状态生成时间：2026-12-25 17:19 (Asia/Shanghai)
 - 分支：`refactor/architecture-m1`
-- Commit（区块生成时的 HEAD 快照）：`0a5b827`（`0a5b8270dbc5760c0f19fbd5c4bffc21495c3961`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`416e79f`（`416e79f104a3f4fb4842e6351bea46b44e43d253`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
-    - f407 / release / selftest：55/55（commit d6e98bb，2026-12-22，日志 `docs/evidence/f407-release-selftest-m2-h743fix-2026-12-22.log`）
+    - f407 / release / selftest：FAIL（commit 23e688e，2026-12-25，日志 `(临时日志，未保存)`）
     - f407 / debug / selftest：40/40（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-debug-selftest-40-2026-12-20.log`）
     - f407 / release / neg:usage-fault：FAIL-FAST ok (usage-fault)（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-neg-usage-fault-2026-12-20.log`）
     - f407 / release / app：ran（commit d6e98bb，2026-12-22，日志 `docs/evidence/f407-app-m2-h743fix-2026-12-22.log`）
-    - h743 / release / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-release-selftest-40-2026-12-20.log`）
+    - h743 / release / selftest：66/66（commit 23e688e，2026-12-25，日志 `(临时日志，未保存)`）
     - qemu-arm / debug / selftest：66/66（commit 0a5b827，2026-12-24，日志 `docs/evidence/qemu-arm-selftest-my-led-removed-2026-12-24.log`）
     - h743 / debug / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-debug-selftest-40-2026-12-20.log`）
     - h743 / release / neg：FAIL-FAST ok (usage-fault)（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-neg-usage-fault-2026-12-20.log`）
@@ -49,7 +49,7 @@
 | 项目版本（Cargo.toml `version`） | `0.1.0`（未发布正式版本；无 git tag，`CHANGELOG.md` 的 `[Unreleased]` 累积） |
 | 分支 | `refactor/architecture-m1`（由 `main@938445f` 切出；**未合并 main**；M1.1 收尾后普通 fast-forward 推送到 `origin/refactor/architecture-m1`） |
 | 当前 Commit | 以本文件顶部 AUTOGEN 区块的「Commit（区块生成时的 HEAD 快照）」为准；被测源码见下一行 |
-| 被测源码（最新一轮测试对应的 commit） | **`0a5b827`**（删除 `my_led` 示例后的应用清理；证据见下）：**QEMU ARM `66/66`**（`docs/evidence/qemu-arm-selftest-my-led-removed-2026-12-24.log`，五项纯度检查 OK）+ QEMU ARM `--app` 横幅后 idle（`docs/evidence/qemu-arm-app-my-led-removed-2026-12-24.log`）；**QEMU RISC-V `35/35`**（`docs/evidence/qemu-riscv-selftest-my-led-removed-2026-12-24.log`）+ `--app` 横幅后 idle（`docs/evidence/qemu-riscv-app-my-led-removed-2026-12-24.log`）。**F405 实机在本轮未复测**（`probe-rs list` → 无探针 → NOT VERIFIED）；F405 实机的最新证据仍为 **`eaef34a`**：release 自测 `89/89` ×3 连续（`docs/evidence/f405-selftest-d3-round1.log`、`docs/evidence/f405-selftest-d3-round2.log`、`docs/evidence/f405-selftest-d3-round3.log`）+ IWDG 独立负向 `PASS`（`docs/evidence/f405-iwdg-neg-d-2026-12-23.log`）+ `--app` 气压计 RTT（`docs/evidence/f405-app-dps310-2026-12-23.log`）。历史各轮证据（M2 / M3-1 / M3-2 / M3-3 / M3-4-C / M3-4-D）保留原样（§12）。 |
+| 被测源码（最新一轮测试对应的 commit） | **`416e79f`**（ARCH-PORT-001 S1「Board 配置事实源贯通」，见 §12 第五十六轮；**无探针，实机 NOT VERIFIED**）：**QEMU ARM `67/67`**（`docs/evidence/qemu-arm-selftest-port001-s1-2026-12-25.log`，含新断言 `m1.clock_spec_validation`，纯度检查 OK）+ **QEMU RISC-V `36/36`**（`docs/evidence/qemu-riscv-selftest-port001-s1-2026-12-25.log`；本次触达 `src/runtime.rs`，按规则 9 需回归）+ 10 个特性组合 `cargo check` 全 rc=0 + 编译期断言实测拦截非法时钟（`tick_hz=0` / `hse_hz=25 MHz` 均 E0080）。**F405/F407/H743 实机本轮未跑（NOT VERIFIED）**。历史：**`0a5b827`**（删除 `my_led` 示例后的应用清理；证据见下）：**QEMU ARM `66/66`**（`docs/evidence/qemu-arm-selftest-my-led-removed-2026-12-24.log`，五项纯度检查 OK）+ QEMU ARM `--app` 横幅后 idle（`docs/evidence/qemu-arm-app-my-led-removed-2026-12-24.log`）；**QEMU RISC-V `35/35`**（`docs/evidence/qemu-riscv-selftest-my-led-removed-2026-12-24.log`）+ `--app` 横幅后 idle（`docs/evidence/qemu-riscv-app-my-led-removed-2026-12-24.log`）。**F405 实机在本轮未复测**（`probe-rs list` → 无探针 → NOT VERIFIED）；F405 实机的最新证据仍为 **`eaef34a`**：release 自测 `89/89` ×3 连续（`docs/evidence/f405-selftest-d3-round1.log`、`docs/evidence/f405-selftest-d3-round2.log`、`docs/evidence/f405-selftest-d3-round3.log`）+ IWDG 独立负向 `PASS`（`docs/evidence/f405-iwdg-neg-d-2026-12-23.log`）+ `--app` 气压计 RTT（`docs/evidence/f405-app-dps310-2026-12-23.log`）。历史各轮证据（M2 / M3-1 / M3-2 / M3-3 / M3-4-C / M3-4-D）保留原样（§12）。 |
 | 应用示例状态 | `applications/examples/my_led.rs` **已于 2026-12-24 删除**（用户指示，`0a5b827`）；当前唯一仓内示例是 `applications/examples/baro_logger.rs`（仅 `board-kestrel-f405`）；QEMU/RISC-V 的 `--app` 固件启动到横幅后 idle（无默认任务） |
 | 远端 | `https://github.com/NanoNM/KestrelOS.git`；工作分支 `refactor/architecture-m1`（M1.1 收尾后已推送，见 `KestrelOS_handover.md`）；`main` 未推送、未合并（远端 `main` 仍为 `adeda0a69aef…`） |
 
@@ -65,6 +65,7 @@
 - 路线图与阶段清单：[development-roadmap.md](docs/development-roadmap.md)。
 
 - **M3-4 Driver 生态（2026-12-23）**：**A 审计 + 真实硬件盘点** `docs/architecture/m3-4-driver-audit.md`（`9637867`；实测 `FLASH_SIZE=0x0400`=1024 KiB、整片 Flash 仅 KestrelOS 固件、**板载器件 0 个已确认** → 当时暂停 D）；**B 设计** `docs/architecture/m3-4-driver-design.md`（`ed94da5`；Device/Bus/Driver 边界、复用清单、锁超时/CS 归位/总线恢复/SharedSlot/DeviceHealth/Board 器件表/跨 ISA 独立性检查；Q1–Q9 首席裁决全部批准）；**C 实施** `0c570a6`（C1–C8，见 §8）。
+- **ARCH-PORT-001 S1「Board 配置事实源贯通」（2026-12-25，`416e79f`；范围 P-01/P-12/P-13/P-18/P-21）**：新增 `platform::config::ClockSpec { hse_hz, sysclk_hz, tick_hz }` + `const fn validate()` + `ClockSpecError`；F4 平台按 spec 选 PLL（`clock::plan_for/spec_supported`，非法 → `UnsupportedSpec` 直接回退 HSI），H743 与两个 QEMU 平台各自校验并只消费 `tick_hz`；**Board 的 `CLOCK` 是唯一时钟事实源**（`runtime::boot` 在 `Board::claim` 之前取常量传给 `platform::current::init_with`，初始化顺序不变；无 Board 构建用平台 `DEFAULT_CLOCK`，取值 = 改造前常量 → F405/F407 兼容）；Board 侧两条 `const` 断言（`validate` / `spec_supported`）使**非法时钟直接编译失败**；`BoardConfig` 删除 4 个无消费者字段；`console.rs` 分发 cfg 与 `platform::CONSOLE` 加编译期一致性断言；新增 `docs/architecture/hal-wait-semantics.md`；`hw.sh` 无 `--log` 时自动落盘证据日志、`status.sh` 拒绝无日志记录。报告：[port-001-s1-report.md](docs/architecture/port-001-s1-report.md)。**实机未验证**（无探针）。
 - **应用示例清理（2026-12-24，`0a5b827`）**：按用户指示删除 `applications/examples/my_led.rs`（LED/按键示例）；`applications/mod.rs` 移除 `mod my_led` 与被注释的 `my_led::start(...)`，F405 只把 `i2c1` 交给 `baro_logger`，非 F405 拆分后不消费任何资源；QEMU/RISC-V 的 `--app` 固体现出无默认任务（横幅后 idle）。同步更新 README、`docs/architecture/application-development.md`、`docs/architecture/architecture-spec.md`、`docs/architecture.md`、`docs/app-writing-guide.md`、`docs/writing-a-task.md`、`docs/tutorials/dps310-driver-development.md` 两处调用链图与 Board/reclaim 注释（历史记录不改）。本轮 QEMU ARM `66/66`、QEMU RISC-V `35/35`；**F405 实机未复测（无探针，NOT VERIFIED）**。
 - **M3-4-D DPS310 首个真实驱动（2026-12-23，`eaef34a`）**：用户确认硬件事实（I2C1、SCL=PB8、SDA=PB7、SDO 10 kΩ 下拉 → 0x76）；A 审计 `docs/architecture/m3-4-d-dps310-audit.md`（`45407b4`）→ B 驱动核心（`f05b899`）→ C 板级修正 + 器件注册 + 应用示例（`9b3c5a4`）→ D 实机验证与两处实测修复（`ccf92d2`/`8fe0500`/`eaef34a`）→ E 教学文档 `docs/tutorials/dps310-driver-development.md`。**实测产品 ID 0x0D=0x10（产品字段 0x00、修订 1）、真实校准 c0=199 c1=-255 c00=78232 c10=-49510、温度约 7.7–10.3 °C、气压约 102 300 Pa**；期间发现并修复"`MEAS_CFG` 模式写入偶发不生效"（记录 `docs/evidence/f405-selftest-d-round2-anomaly-2026-12-23.md`）。
 
@@ -72,6 +73,7 @@
 
 | 构建 | 结果 | commit | 日期 | 命令 / 证据 |
 | --- | --- | --- | --- | --- |
+| debug（默认，含 `hal`/`board-qemu-mock`） | ✅ **67/67**（**@ `416e79f`**：ARCH-PORT-001 S1，+1 = `m1.clock_spec_validation`（3 合法 + 4 非法 `ClockSpec`）；纯度检查 4× OK；`--check` 的 purity 段全绿。`KESTREL_NO_RECORD=1` 运行，未写 `results.jsonl`） | 416e79f | 2026-12-25 16:5x | `KESTREL_NO_RECORD=1 ./run.sh --check --selftest`（`docs/evidence/qemu-arm-selftest-port001-s1-2026-12-25.log`） |
 | debug（默认，含 `hal`/`board-qemu-mock`） | ✅ **66/66**（**@ `0a5b827`**：删除 `my_led` 示例后的回归；五项纯度检查 OK，计数不变） | 0a5b827 | 2026-12-24 15:25 | `./run.sh --check --selftest`（`docs/evidence/qemu-arm-selftest-my-led-removed-2026-12-24.log`） |
 | debug（`app`，mock board） | ✅ **ran**（横幅后 idle：应用已无默认任务；`timeout 25` 收尾，无 panic） | 0a5b827 | 2026-12-24 15:39 | `./run.sh --app --no-build`（`docs/evidence/qemu-arm-app-my-led-removed-2026-12-24.log`） |
 | debug（默认，含 `hal`/`board-qemu-mock`） | ✅ **66/66**（**M3-4-D @ `eaef34a`**：新增 13 条 `m34d.*` mock/算法断言 + `m34d.reset` + `m34d.mode_rejected`；五项检查 OK，含 Driver 独立性跨 ISA 编译） | eaef34a | 2026-12-23 20:12 | `./run.sh --check --selftest`（`docs/evidence/qemu-arm-selftest-m3-4-d-2026-12-23.log`） |
@@ -90,6 +92,7 @@
 
 | 构建 | 结果 | commit | 日期 | 命令 |
 | --- | --- | --- | --- | --- |
+| debug | ✅ **36/36**（**@ `416e79f`**：ARCH-PORT-001 S1，+1 = `m1.clock_spec_validation`；本次 diff 触达 `src/runtime.rs`，按规则 9 属需回归范围） | 416e79f | 2026-12-25 16:5x | `KESTREL_NO_RECORD=1 ./run.sh --arch riscv --selftest`（`docs/evidence/qemu-riscv-selftest-port001-s1-2026-12-25.log`） |
 | debug | ✅ **35/35**（**@ `0a5b827`**：RISC-V 自测不启用 `hal`，计数不变；回归确认） | 0a5b827 | 2026-12-24 15:43 | `./run.sh --arch riscv --selftest`（`docs/evidence/qemu-riscv-selftest-my-led-removed-2026-12-24.log`） |
 | debug（`app`，mock board） | ✅ **ran**（横幅后 idle；`timeout 25` 收尾，无 panic） | 0a5b827 | 2026-12-24 15:39 | `./run.sh --arch riscv --app --no-build`（`docs/evidence/qemu-riscv-app-my-led-removed-2026-12-24.log`） |
 | debug | ✅ **35/35**（**M3-4-D @ `eaef34a`**：RISC-V 自测不启用 `hal`，计数不变；回归确认） | eaef34a | 2026-12-23 20:13 | `./run.sh --arch riscv --selftest`（`docs/evidence/qemu-riscv-selftest-m3-4-d-2026-12-23.log`） |
@@ -106,6 +109,7 @@
 
 | 项 | 结果 | commit | 日期 | 证据 |
 | --- | --- | --- | --- | --- |
+| **ARCH-PORT-001 S1 后 F407 实机复测**（时钟事实源改为 Board `CLOCK`） | ⚠️ **NOT VERIFIED（本轮未跑，预期 56/56）**：`platform-stm32f407,hal,board-kestrel-f405,selftest` 与 `platform-stm32f407,selftest` 均 `rc=0`；`probe-rs list` → 无探针 | `416e79f` | 2026-12-25 | 无日志 |
 | **M2 实机复测 · release 自测**（板子 2026-12-22 晚由 F405 换回 F407 后；含 H1–H11 + HAL 门面 + M1.2 所有权 + **M2 八项实机断言**） | ✅ **55/55** 通过（`自测结果 : 55/55 通过`、`自测结论：全部通过`）。M2 观测：`m2.irq_registry_and_exti`、`m2.timer_oneshot_periodic`、`m2.uart_irq_ring`、`m2.spi_config_and_frames`、`m2.i2c_repeated_start_recover`、`m2.dma_stream_management`、`m2.resource_lifecycle`、`m2.shared_bus_concurrency` 全部 `[通过]`；`[diag] m2_spi … cr2_16=0x0000 ds_effective=false …`（**不再有 `ds_ok` 占位**）、`[diag] m2_spi_dma_fact res=Err(Bus) flags=[8,0,…] (data-plane NOT VERIFIED)`、`[diag] m2_dma_dataplane (peripheral TX/RX data-plane NOT VERIFIED, diagnostic only, not asserted) exchange=Err(Timeout) … observed_data_ok=false`。与 F405 同现象 → 属 F4 family 实测事实。 | `d6e98bb` | 2026-12-22 18:46 | `docs/evidence/f407-release-selftest-m2-h743fix-2026-12-22.log` |
 | **M2 `--app` 应用固件** | ✅ 烧录并运行（`ran`；日志为启动横幅，应用层无打印） | `d6e98bb` | 2026-12-22 18:49 | `docs/evidence/f407-app-m2-h743fix-2026-12-22.log` |
 | release 自测（M6 时期基线，历史） | ✅ **40/40** | 3ceb818（含 fault.rs 文案小修） | 2026-12-20 04:11 | `docs/evidence/f407-release-selftest-40-2026-12-20.log` |
@@ -123,6 +127,7 @@
 
 | 项 | 结果 | commit | 日期 | 证据 |
 | --- | --- | --- | --- | --- |
+| **ARCH-PORT-001 S1 后 F405 实机复测**（时钟事实源改为 Board `CLOCK`） | ⚠️ **NOT VERIFIED（本轮未跑，预期 90/90）**：比历史 `89/89` 多 1 条 `m1.clock_spec_validation`；`probe-rs list` → `No debug probes were found`。仅编译与本机断言验证：`platform-stm32f405,hal,board-kestrel-f405,{selftest,app,iwdg-negative}` 均 `rc=0`，QEMU ARM 67/67 | `416e79f` | 2026-12-25 | 无日志（待探针恢复后按 `docs/architecture/port-001-hw-verification-checklist.md` 补齐） |
 | **应用示例清理后 F405 实机复测**（`0a5b827`：删除 `my_led`，应用只剩 `baro_logger`） | ⚠️ **NOT VERIFIED（本轮未跑）**：`probe-rs list` → `No debug probes were found`（探针不在）；仅编译检查通过（`cargo check --no-default-features --features platform-stm32f405,hal,board-kestrel-f405,app`）。实机证据不变（仍为 `eaef34a` 的 `89/89` ×3） | `0a5b827` | 2026-12-24 | 无日志 |
 | **M3-4-D DPS310 驱动 · F405 release 实机自测（三轮连续）**（`eaef34a`；新增 13 条 mock/算法断言 + `m34d.reset` + `m34d.mode_rejected` + 实机 `m34d.dps310_hw`；73 → 89） | ✅ **89/89 ×3 连续通过**（三轮独立日志；`m34d.dps310_hw` 三轮 `stalls=0`）：真实器件 `prod_id=0x00 rev_id=0x01 c0=199 c1=-255 c00=78232 c10=-49510`，温度 `tmp_mc=[8798,8886]`/`[8242,8364]`/`[7727,7870]`，气压 `prs_pa=[102317,102317]`/`[102321,102323]`/`[102322,102323]`，`fuse32=0x02`（已带温度修正），`samples=8 spread_ok=true recover_ok=true`；`m34.board_devices devices=1 one_ok=true`（器件表 = DPS310@0x76）；`m34.i2c_recover_hw` 改用 PB8/PB7 通过 | `eaef34a` | 2026-12-23 20:08 / 20:09 / 20:10 | `docs/evidence/f405-selftest-d3-round1.log`、`docs/evidence/f405-selftest-d3-round2.log`、`docs/evidence/f405-selftest-d3-round3.log` |
 | **M3-4-D 回归 · IWDG 独立负向测试**（`eaef34a`） | ✅ `IWDG_NEG_RESULT: PASS` | `eaef34a` | 2026-12-23 20:11 | `docs/evidence/f405-iwdg-neg-d-2026-12-23.log` |
@@ -169,6 +174,7 @@
 
 | 项 | 结果 | commit | 日期 | 证据 |
 | --- | --- | --- | --- | --- |
+| **ARCH-PORT-001 S1（时钟入参化）** | 🟨 **仅编译验证**：`platform-stm32h743,hal,selftest` 与 `platform-stm32h743,hal,realtime` 均 `rc=0`；H743 平台 `init_with(&ClockSpec)` 只接受 `hse=0` 且 `sysclk ∈ {0, 64 MHz}`，非法 tick 停机打印原因。**无实机证据**（未接板） | `416e79f` | 2026-12-25 | `docs/architecture/port-001-s1-report.md` |
 | **M2 收尾（代码级）** | 🟨 **仅编译验证**：`cargo check --no-default-features --features platform-stm32h743,hal` 与 `platform-stm32h743,selftest` 通过。`platform/stm32h743.rs::init()` 补装 `kernel::port::install_in_isr(armv7m::irq::in_isr)`（此前遗漏 → H743 上 `in_isr()` 恒 false，`BusLock` ISR 拒绝与 reclaim 守卫失效）。**H743 上 M2 新功能（IRQ 注册表/EXTI/Timer/中断 UART/DMA/reclaim）本轮无实机证据**；HW 未接，未运行 | `d6e98bb` | 2026-12-22 | `src/platform/stm32h743.rs`；`docs/architecture/m2-07-platform-organization.md` §3 |
 | release 自测 | ✅ **40/40**（`自测结果 40/40 通过`、`自测结论：全部通过`） | cc26aef | 2026-12-20 17:08 | `docs/evidence/h743-release-selftest-40-2026-12-20.log` |
 | debug 自测（`opt-level=1`） | ✅ **40/40**；`tick_load measured=true samples=101 last=5875 max=10714 budget=64000 overruns=0 ok=true` | cc26aef | 2026-12-20 17:08 | `docs/evidence/h743-debug-selftest-40-2026-12-20.log` |
@@ -285,6 +291,14 @@
 5. 内核遗留（KI-001 🟥、KI-002/KI-004/KI-013、KI-016 默认未开启护栏）按需。
 
 ## 12. 最近一次状态更新时间
+
+- **2026-12-25 17:2x (Asia/Shanghai)**（第五十六轮：**ARCH-PORT-001 S1 实施 —— Board 配置事实源贯通**。分支 `refactor/architecture-m1`，被测源码 `416e79f`；**无探针，实机 NOT VERIFIED**）。
+① **范围**：P-01 时钟贯通、P-12 死字段清理、P-18 控制台单一来源、P-13 等待语义文档、P-21 证据落盘约束；**未改 Kernel、未改 HAL 语义、未做 S2–S5、未动 `main`**。
+② **改动（16 文件，+447/−77）**：`platform::config::{ClockSpec, ClockSpecError, validate}`；`stm32f4/clock.rs` 的 `ClockPlan/plan_for/spec_supported`、`init(spec)`/`init_with_timeout(spec,…)`、`ClockError::UnsupportedSpec(=4)` → 直接回退 HSI；`stm32f4.rs`/`stm32h743.rs`/`qemu_mps2_an386.rs`/`qemu_virt_riscv32.rs` 各加 `DEFAULT_CLOCK` + `init_with`（`init()` 保留为薄封装）；`runtime::boot` 用 `boot_clock()`（有 Board= `board::CLOCK`，无 Board= 平台 `DEFAULT_CLOCK`）；Board `config.rs` 新增 `CLOCK` + 两条 `const` 断言，`BoardConfig` 删 `hse_hz`/`tick_hz`/`console_rtt`/`has_i2c_devices`；`console.rs` 三分支加 `assert!(matches!(platform::CONSOLE, …))`；`selftest.rs` 新增 `m1.clock_spec_validation`；`scripts/hw.sh` 自动保存证据日志、`scripts/status.sh` 拒绝 `(临时日志，未保存)` 记录。
+③ **验证（离线）**：10 个既有合法特性组合 `cargo check` 全 `rc=0`（F405 selftest/app/iwdg-neg、F407 selftest、H743 selftest/realtime、QEMU ARM selftest、RISC-V selftest/app，另加 4 个无 Board 组合）；**编译期断言实测拦截**：`tick_hz: 0` → E0080 `CLOCK.validate().is_ok()`，`hse_hz: 25_000_000` → E0080 `spec_supported(&CLOCK)`（改动已还原）；**QEMU ARM 67/67**、**QEMU RISC-V 36/36**（各 +1），纯度检查 4× OK。
+④ **风险/未验证（如实）**：**F405 预期 90/90、F407 预期 56/56、H743 编译通过但无实机**——全部 `NOT VERIFIED`（`probe-rs list` 无探针）；`status.sh --check` 现按新规则报出 `docs/evidence/results.jsonl` 中 **9 条用户本地无日志记录**（未提交、保留原样），属 P-21 预期的门禁行为；`./run.sh --app` 在 Windows 上 `--timeout` 无法终止 QEMU（既有工具问题，改用 `timeout N ./run.sh`）。
+⑤ **报告与回滚**：[port-001-s1-report.md](docs/architecture/port-001-s1-report.md)（含改动清单、风险表、回滚步骤、待实机清单）；回滚 = 还原该提交的 16 个文件，无外部迁移依赖。
+⑥ **未完成**：S2–S5 未做；`drivers/official/bmp388/` 为工作区中非本轮产出的未跟踪目录（未触碰）。
 
 - **2026-12-25 15:45 (Asia/Shanghai)**（第五十五轮：**ARCH-PORT-001 Phase 1 — 离线 MCU 移植复杂度审查与架构优化设计**。分支 `refactor/architecture-m1`，审查基线 `23e688e`；**文档 only，未改任何代码**；无硬件）。
 ① **任务书约束**：当前无开发板（`probe-rs list` → `No debug probes were found`），全程只做**离线源码审查 + 静态分析 + 编译检查**；不宣称任何实机通过、不用 mock/QEMU 结果冒充硬件验证、不虚构 H743 板载 DPS310、不要求 H743 DPS310 实机通信；QEMU RISC-V 不是重点（按 2026-12-24 新规定，不改内核不做 RISC-V 回归）；本阶段只提交方案，**等待负责人评审**，不实施大规模重构。

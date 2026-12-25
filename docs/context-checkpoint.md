@@ -15,7 +15,17 @@
 
 > **跨机器交接**：`AI_CONTEXT.md`（仓库根）是给 AI 的压缩上下文（约 29 KB / 148 行），含用户约束、git 状态、M2 实现映射、实测证据与 NOT VERIFIED 清单、硬件/工具事实、文档地图、开放项与本会话时间线。在新机器上克隆仓库后，先读它再读 `STATUS.md`。
 
-### 第五十五轮（最新，2026-12-25）—— ARCH-PORT-001 Phase 1：离线 MCU 移植复杂度审查与架构优化设计（审查基线 `23e688e`，仅文档，未改代码）
+### 第五十六轮（最新，2026-12-25）—— ARCH-PORT-001 S1：Board 配置事实源贯通（分支 `refactor/architecture-m1`，被测源码 `416e79f`；无探针，实机 NOT VERIFIED）
+
+- 范围：P-01 时钟贯通 / P-12 死字段 / P-18 控制台单一来源 / P-13 等待语义文档 / P-21 证据落盘。**未改 Kernel、未改 HAL 语义、未做 S2–S5。**
+- 核心：`platform::config::ClockSpec{hse_hz,sysclk_hz,tick_hz}` + `const fn validate()`；F4 `clock::plan_for/spec_supported` 按 spec 选 PLL（8 MHz→168 MHz 或纯 HSI），非法 → `UnsupportedSpec` 直接回退 HSI；**Board `CLOCK` = 唯一时钟事实源**，`runtime::boot` 在 `Board::claim` 前取其常量传给 `platform::current::init_with`（顺序不变）；`init()` 全部保留为薄封装（零调用点迁移）。
+- 兼容：无 Board 构建用平台 `DEFAULT_CLOCK`，取值与改造前 `HSE_HZ`/`SYSCLK_PLL_HZ`/`TARGET_TICK_HZ` 逐字段相等 → F405/F407 行为不变（但**本轮无实机**）。
+- 门禁增强：Board 两条 `const` 断言（`validate`/`spec_supported`）→ 非法时钟编译失败（实测 E0080 两种）；`console.rs` 分发 cfg 与 `platform::CONSOLE` 加编译期一致性断言；`status.sh` 拒绝无日志测试记录；`hw.sh` 无 `--log` 时自动落盘证据。
+- 验证：10 个特性组合 `cargo check` 全 rc=0；QEMU ARM **67/67**、QEMU RISC-V **36/36**（各 +`m1.clock_spec_validation`；RISC-V 因触达 `src/runtime.rs` 按规则 9 回归）；纯度 4× OK。
+- 未验证：F405（预期 90/90）、F407（预期 56/56）、H743（仅编译）——`probe-rs list` 无探针。`results.jsonl` 中 9 条用户本地无日志记录**保持未提交**，`status.sh --check` 会如实报出。
+- 报告与回滚：`docs/architecture/port-001-s1-report.md`（改动清单/风险/回滚/待实机清单）。
+
+### 第五十五轮（2026-12-25）—— ARCH-PORT-001 Phase 1：离线 MCU 移植复杂度审查与架构优化设计（审查基线 `23e688e`，仅文档，未改代码）
 
 - 任务书：KestrelOS MCU 移植复杂度审查（ARCH-PORT-001，Phase 1 — Offline Architecture Audit）。**当前无开发板（`probe-rs list` 空）**；全程离线源码审查 + 编译/静态检查；不宣称任何实机通过；不虚构 H743 板载 DPS310；QEMU RISC-V 非重点（按 2026-12-24 新规定不跑回归）；**本阶段只提交方案，等负责人评审，不实施重构**。
 - 交付物 10 份 `docs/architecture/port-001-*.md`：`audit-report`（主报告：各层审查六问、MCU 移植清单、Board 移植清单、工作量估算、验收对照）、`platform-diff-f4-h743`、`boundary-audit`、`mcu-porting-template`、`board-config-design`、`hal-config-api-design`、`driver-reuse-audit`、`issue-priority`（P-01..P-21 + S1–S5 排期 + 5 个待裁决问题）、`offline-verification`、`hw-verification-checklist`；原始日志 `docs/evidence/port-001-offline-verification-2026-12-25.log` + 脚本 `docs/evidence/port001_offline.sh`。

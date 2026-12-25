@@ -135,6 +135,20 @@ M2 实机结论分级（细则见 `docs/architecture/m2-08-verification-system.m
 - **应用示例清理（2026-12-24，`0a5b827`）**：删除 `my_led` 示例后 **F405 实机未复测**（`probe-rs list` → 无探针 → NOT VERIFIED）；本轮只有 QEMU ARM `66/66`、QEMU RISC-V `35/35` 与 QEMU `--app` 横幅后 idle 的证据（`docs/evidence/qemu-arm-selftest-my-led-removed-2026-12-24.log` 等）。
 - **仍然 `NOT VERIFIED`**：实机侧的 I2C 故障注入（无真实 NACK/超时器件可安全制造 → 由 mock 断言 `m34d.bus_error`/`m34d.not_ready`/`m34d.timeout` 覆盖）；DRDY/中断、FIFO、SPI 模式、其他 DPS3xx 器件；`apply_temperature_correction()` 未在本机触发（无需）。
 
+## 3.11 ARCH-PORT-001 S1 待实机项（2026-12-25，`416e79f`；**本轮无实机证据**）
+
+> 本轮 `probe-rs list` → `No debug probes were found`：**下面全部是待验证项，不是结果**。本轮实际做到的只有编译级与 QEMU 仿真级验证（见 `STATUS.md` §3/§4 与 `docs/architecture/port-001-s1-report.md`）。
+
+| 平台 | 待验证项 | 期望 | 命令 | 依据 |
+| --- | --- | --- | --- | --- |
+| F405 | release 自测（时钟事实源改为 Board `CLOCK` 后） | **90/90**（= `89/89` + `m1.clock_spec_validation`） | `./scripts/hw.sh --chip f405 --selftest` | 历史 `89/89` @ `eaef34a`（`docs/evidence/f405-selftest-d3-round3.log`） |
+| F407 | release 自测 | **56/56**（= `55/55` + 1） | `./scripts/hw.sh --chip f407 --selftest` | 历史 `55/55` @ `d6e98bb`（`docs/evidence/f407-release-selftest-m2-h743fix-2026-12-22.log`） |
+| F405 | 时钟树实测（PLL 锁定、`sysclk=168 MHz`、节拍 1 kHz 与 DWT 校准一致） | 与改造前一致 | selftest 的 `m7.clock_tree_hse_pll` / H3 项 | `docs/evidence/f405-realtime-168mhz-2026-12-20.log` |
+| F405 | IWDG 独立负向 | `IWDG_NEG_RESULT: PASS` | `./scripts/hw.sh --chip f405 --iwdg-neg` | `docs/evidence/f405-iwdg-neg-d-2026-12-23.log` |
+| H743 | 编译通过即止（平台仍为桩实现，无 HAL 适配器/Board） | — | `cargo check --no-default-features --features platform-stm32h743,hal,selftest` | `STATUS.md` §6 |
+
+取证约定：`hw.sh` 未指定 `--log` 时本轮起会自动把日志落到 `docs/evidence/<chip>-<profile>-<mode>-<ts>.log` 并记录真实路径；`scripts/status.sh` 会拒绝 `log="(临时日志，未保存)"` 的 `results.jsonl` 记录（P-21）。
+
 ## 4. 实机边界（不得越过）
 
 - **F407 的 T40（非特权应用）**只证明**数据区**（SRAM，MPU 区域 5）受控；该任务栈在 CCM，CCM 不受 MPU 检查 → 栈隔离由 QEMU/H743 证明。

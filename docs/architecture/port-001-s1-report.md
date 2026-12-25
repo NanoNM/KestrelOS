@@ -129,6 +129,6 @@ git revert --no-edit <S1 提交>          # 或在提交前：git checkout -- <�
 
 ## 8. Git 状态与下一步
 
-- 当前 HEAD：`9c21b6f`（S1 计划，**尚未推送**；推送曾因 GitHub 连接被重置失败）。
-- 工作区：16 个修改文件 + 2 个新文档 + 2 份新日志，**尚未提交**（任务书要求不擅自提交/推送）。
-- 下一步（需负责人批准）：① 提交本轮改动（代码 1 个提交 + 状态文档 1 个提交）→ ② 推送 `refactor/architecture-m1` → ③ 批准后进入 S2（P-02/P-10 家族 feature 收敛与 Board 依赖清理）。
+- 代码与文档提交：**`416e79f`**（`feat(platform): ARCH-PORT-001 S1 — Board 时钟事实源贯通与配置收敛`），其后一个 docs 提交更新 `STATUS.md`/`CHANGELOG.md`/路线图/检查点/交接/`hardware-validation.md` 与本报告。
+- 未提交：`docs/evidence/results.jsonl`（用户本地 9 条无日志记录，按要求保留原样不提交）、`.vscode/`、`C测试外设/`、`drivers/official/bmp388/`（均非本轮产出，未触碰）。
+- 下一步（需负责人批准）：① 推送 `refactor/architecture-m1`（`git ls-remote` 校验）；② 进入 S2（P-02/P-10 家族 feature 收敛与 Board 依赖清理）；③ 探针恢复后按 `port-001-hw-verification-checklist.md` + §7 补齐 F405/F407 实机。

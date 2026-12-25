@@ -2041,3 +2041,16 @@ M13 安全（看门狗/failsafe/参数/隔离）──────────�
 - **离线验证**：9 个合法 feature 组合 `cargo +stable check` 全通过；4 个非法组合被 `compile_error!` 拒绝；`./run.sh --check --selftest`（QEMU ARM，非实机）纯度 4 项 OK + 66/66；RISC-V 仅编译（按新规定不跑回归）。
 - **证据完整性注意**：工作区有 9 条**本地未提交、无日志**的 `results.jsonl` 记录（`hw.sh` 于 2026-12-25 生成：h743 ×8 66/66 + f407 ×1 FAIL），使 `status.sh --check` 第 4 项报错；本任务未改动它们，已在报告 §1.4 与 P-21 登记，需负责人补日志或删除。
 - **状态**：**Phase 1 暂停，等待负责人评审**；S1–S5（S1 时钟声明贯通/死字段/控制台统一/记录缺口；S2 cfg 收敛；S3 HAL 配置统一；S4 Board 去绑定+入口通用化；S5 H743 落地）只是建议，**未实施**。无板，未执行任何 `hw.sh`。
+
+---
+
+## ARCH-PORT-001 S1：Board 配置事实源贯通（2026-12-25，被测源码 `416e79f`；无探针，实机 NOT VERIFIED）
+
+- **范围**：P-01（时钟贯通）、P-12（死字段）、P-18（控制台单一来源）、P-13（等待语义文档）、P-21（证据落盘）。未改 Kernel、未改 HAL 语义、未做 S2–S5、未动 `main`。
+- **核心**：`platform::config::ClockSpec { hse_hz, sysclk_hz, tick_hz }` + `const fn validate()` + `ClockSpecError`；F4 `clock::{ClockPlan, plan_for, spec_supported}`、`init(spec)`/`init_with_timeout(spec, timeout)`、新错误 `UnsupportedSpec`(code 4) → 直接回退 HSI（不在寄存器上试错）；H743 与两个 QEMU 平台各加 `DEFAULT_CLOCK`+`init_with`（QEMU 只消费 `tick_hz`，`sysclk_hz=0` = 平台固定频率）。
+- **单一事实源**：有 Board 的构建**只用 `board::CLOCK`**；`runtime::boot` 在 `Board::claim()` **之前**取该常量传给 `platform::current::init_with`（初始化顺序不变）；无 Board 构建用平台 `DEFAULT_CLOCK`（= 改造前 `HSE_HZ`/`SYSCLK_PLL_HZ`/`TARGET_TICK_HZ` → F405/F407 兼容）；`platform::*::init()` 全部保留为薄封装（零调用点迁移）。
+- **门禁**：Board `config.rs` 两条 `const` 断言（`validate`/`spec_supported`）→ 非法时钟**编译失败**（实测 `tick_hz=0`、`hse_hz=25 MHz` 均 E0080，改动已还原）；`src/console.rs` 三分支加 `assert!(matches!(platform::CONSOLE, …))`；`scripts/status.sh` 拒绝 `log="(临时日志，未保存)"` 记录；`scripts/hw.sh` 无 `--log` 时自动落盘 `docs/evidence/<chip>-<profile>-<mode>-<ts>.log` 并记录真实路径。
+- **验证**（无探针）：10 个特性组合 `cargo check` 全 `rc=0`（F405 selftest/app/iwdg-neg、F407 selftest、H743 selftest/realtime、QEMU ARM selftest、RISC-V selftest/app + 4 个无 Board 组合）；QEMU ARM **67/67**、QEMU RISC-V **36/36**（各 +`m1.clock_spec_validation`；RISC-V 因触达 `src/runtime.rs` 按规则 9 回归）；纯度 4× OK。日志：`docs/evidence/qemu-arm-selftest-port001-s1-2026-12-25.log`、`docs/evidence/qemu-riscv-selftest-port001-s1-2026-12-25.log`。
+- **未验证（如实）**：F405 预期 **90/90**、F407 预期 **56/56**、H743 仅编译——均 **NOT VERIFIED**（`probe-rs list` 无探针）；`docs/evidence/results.jsonl` 中 9 条**本地未提交、无日志**记录保留原样（未提交），`status.sh --check` 会按 P-21 新规则如实报出。
+- **文档**：报告 `docs/architecture/port-001-s1-report.md`（改动清单/风险/回滚/待实机清单）；等待语义 `docs/architecture/hal-wait-semantics.md`；`STATUS.md` §12 第五十六轮。
+- **下一步（需负责人批准）**：S2（P-02 platform feature 收敛 / P-10 Board 去 F4 绑定）→ S3→ S4→ S5；探针恢复后先补 F405/F407 实机自测。
