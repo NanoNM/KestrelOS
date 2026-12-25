@@ -65,6 +65,8 @@ hal = ["dep:embedded-hal"]
 #   board-kestrel-f405：真实 F405 板（需 platform-stm32f405 或 platform-stm32f407；默认 feature 不含它）
 #   board-qemu-mock   ：仅仿真的 Mock 板（只在 QEMU 平台合法；默认 feature 含它，因默认目标就是 QEMU ARM）
 board-kestrel-f405 = ["hal", "arch-armv7m"]
+#   board-xh-h743     ：真实 H743 板（XH-H743 核心板；需 platform-stm32h743；最小路径只描述 I2C1）
+board-xh-h743 = ["hal", "arch-armv7m"]
 board-qemu-mock = ["hal"]
 
 # ---- 面向人的文本语言（见 src/text/mod.rs）。二选一；不选即中文。----

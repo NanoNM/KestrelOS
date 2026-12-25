@@ -208,3 +208,82 @@ impl<const N: usize> Default for RingBuffer<N> {
         Self::new()
     }
 }
+
+
+// ---------------------------------------------------------------------------
+// 中断模式串口的**通用状态机**（F4/H743 共用；芯片只实现 `SerialPort`）
+// ---------------------------------------------------------------------------
+
+/// 中断模式串口的芯片侧原语（适配器实现它，[`IoState`] 用它）。
+pub trait SerialPort {
+    /// ISR 里取一次 RX 事件：`(读到的字节, 错误位或)`。
+    fn irq_rx(&self) -> (Option<u8>, u32);
+    /// TXE 是否就绪（可以写下一个字节）。
+    fn irq_tx_ready(&self) -> bool;
+    /// ISR 里写一个字节到发送寄存器。
+    fn irq_write_tx(&self, byte: u8);
+    /// 开关接收 / 发送空中断源。
+    fn irq_set_enables(&self, rx: bool, tx: bool);
+}
+
+/// "RX 环可能非空"的事件位（配合 [`IoState::rx_events`]）。
+pub const RX_EVENT_BIT: u32 = 1 << 0;
+
+/// 中断模式串口的每实例状态：RX/TX 环 + 错误位 + 标志 + 事件。
+///
+/// 芯片适配器只需把它声明成一个 `static`（`N` = 实例个数），ISR 里调
+/// [`IoState::service_irq`]，其余逻辑（入环/出环/通知事件）全是共用的。
+pub struct IoState<const N: usize, const RX: usize, const TX: usize> {
+    /// 每实例接收环（ISR 写、任务读）。
+    pub rx_rings: [RingBuffer<RX>; N],
+    /// 每实例异步发送环（任务写、ISR 读）。
+    pub tx_rings: [RingBuffer<TX>; N],
+    /// 每实例累计的接收错误位（PE/FE/NE/ORE）。
+    pub rx_errors: [core::sync::atomic::AtomicU32; N],
+    /// 每实例"发送中"标志（环非空且 TXE 中断已开）。
+    pub tx_active: [core::sync::atomic::AtomicBool; N],
+    /// 每实例"RX 中断已开"标志。
+    pub rx_irq_on: [core::sync::atomic::AtomicBool; N],
+    /// 每实例"环里可能有数据"事件（任务用 `Block` 等待时用）。
+    pub rx_events: [crate::kernel::event::Event; N],
+}
+
+impl<const N: usize, const RX: usize, const TX: usize> IoState<N, RX, TX> {
+    /// 常量初始化（可放 `static`）。
+    pub const fn new() -> Self {
+        Self {
+            rx_rings: [const { RingBuffer::new() }; N],
+            tx_rings: [const { RingBuffer::new() }; N],
+            rx_errors: [const { core::sync::atomic::AtomicU32::new(0) }; N],
+            tx_active: [const { core::sync::atomic::AtomicBool::new(false) }; N],
+            rx_irq_on: [const { core::sync::atomic::AtomicBool::new(false) }; N],
+            rx_events: [const { crate::kernel::event::Event::new() }; N],
+        }
+    }
+
+    /// ISR 服务体（ISR 上下文：只做有界寄存器读写 + 原子计数，不加锁、不打印、不阻塞）。
+    ///
+    /// 1. 取 RX 字节 → 推进环 → 置 `RX_EVENT_BIT`（唤醒等待者）；
+    /// 2. 累计错误位；
+    /// 3. 若在发送且 TXE 就绪 → 发环里下一个字节；环空则关 TXE 中断源并清"发送中"。
+    pub fn service_irq<P: SerialPort>(&self, idx: usize, port: &P) {
+        use core::sync::atomic::Ordering;
+        let (byte, errors) = port.irq_rx();
+        if let Some(b) = byte {
+            if self.rx_rings[idx].push(b) {
+                self.rx_events[idx].set_from_isr(RX_EVENT_BIT);
+            }
+        }
+        if errors != 0 {
+            self.rx_errors[idx].fetch_or(errors, Ordering::Relaxed);
+        }
+        if self.tx_active[idx].load(Ordering::Acquire) && port.irq_tx_ready() {
+            if let Some(b) = self.tx_rings[idx].pop() {
+                port.irq_write_tx(b);
+            } else {
+                self.tx_active[idx].store(false, Ordering::Release);
+                port.irq_set_enables(self.rx_irq_on[idx].load(Ordering::Acquire), false);
+            }
+        }
+    }
+}

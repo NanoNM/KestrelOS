@@ -5,9 +5,11 @@
 //! - 芯片：STM32H743IIT6（`DBGMCU_IDCODE @0x5C001000 = 0x20036450` → DEV_ID `0x450`）；
 //! - Cortex-M7（ARMv7E-M，带双精度 FPU 与 16 区域 MPU —— 本端口编译目标是不带 FPU 的
 //!   `thumbv7em-none-eabi`，代码里不使用浮点）；
-//! - 复位后时钟：内部 **HSI = 64 MHz** 作为 SYSCLK（本端口**不切 PLL、不配 Cache**，
-//!   先把最小可运行路径跑通；400 MHz PLL / Cache / 外部晶振留作后续，见
-//!   `docs/stm32h743-port-log.md`）；
+//! - 时钟（2026-12-25 适配；用户确认板载晶振 = **8 MHz HSE**）：SYSCLK 从复位默认的
+//!   HSI 64 MHz 切到 **HSE 8 MHz → PLL1 → 64 MHz**（M=1/N=32/P=4，wide VCO 256 MHz）；
+//!   失败时有界回退 HSI 64 MHz（同频率 → 节拍不变）。见 [`clock`]。**仍未做**：更高频率
+//!   （400/480 MHz 需要改 PWR 电压档 VOS + Flash 等待周期 + AXI/APB 分频）、Cache、HAL
+//!   适配器、Board（`--app` 仍拒绝）；细节见 `docs/stm32h743-port-log.md`。
 //! - 板载 LED：接在 **PC13**、低电平点亮（用户声明，2026-12-19 实机验证）；
 //!   平台只提供"PC13 → GPIOC 寄存器地址"的映射（[`resolve`]），点亮动作在 `user/led.rs`；
 //! - 调试/日志：板上没有板载 USB 串口，控制台后端选用 **SEGGER RTT**（J-Link/probe-rs
@@ -31,13 +33,30 @@ use crate::arch::armv7m;
 use crate::kernel::time;
 use crate::text;
 
+/// H743 时钟树（HSE 8 MHz → PLL1 → 64 MHz，含 HSI 回退）。
+pub mod clock;
+
+/// H743 外设时钟门控（RCC `*ENR` / `*RSTR`）。
+pub mod rcc;
+
+/// H743 GPIO 引脚配置（AF / 开漏 / 上拉 / 速度）。
+pub mod gpio;
+
+/// H743 引脚复用（AF）表（目前 I2C）。
+pub mod pinmux;
+
+/// H743 I2C（I2C v2 外设）—— 阶段一：初始化 + 时序 + 回读校验。
+pub mod i2c;
+
 /// 复位后的 SYSCLK 频率：HSI = 64 MHz（STM32H743 内部 RC 振荡器，固定频率）。
+/// 切到 HSE→PLL1 后目标频率仍为 64 MHz（见 [`clock`]），因此该常量继续可用。
 pub const CORE_CLOCK_HZ: u32 = 64_000_000;
 
-/// 当前实际核心时钟（Hz）：本平台没有运行时时钟切换 → 等于 [`CORE_CLOCK_HZ`]。
+/// 当前实际核心时钟（Hz）：时钟树初始化后返回**实测/配置后的** SYSCLK（HSI 64 MHz 或
+/// HSE→PLL1 64 MHz；回退时也是 64 MHz）。
 #[inline]
 pub fn core_clock_hz() -> u32 {
-    CORE_CLOCK_HZ
+    clock::sysclk_hz()
 }
 
 /// 代码所在 Flash 的基址（自测给非特权任务开"只读可执行"MPU 区域用）。
@@ -113,17 +132,18 @@ pub fn resolve(pin: crate::platform::Pin) -> Option<crate::platform::PinMap> {
 
 /// 平台默认时钟声明（无 Board 的构建）。
 ///
-/// ARCH-PORT-001 S1：本平台**没有 PLL/外部晶振支持**，只接受 `hse_hz == 0` 且
-/// `sysclk_hz ∈ {0, 64 MHz}`；其它组合 → `UnsupportedSpec`（不改硬件、直接报错）。
+/// ARCH-PORT-001 S1 + H743 适配（2026-12-25）：板载晶振 = **8 MHz HSE**（用户确认）→
+/// 默认就用 `HSE 8 MHz → PLL1 → 64 MHz`；若晶振不起振则**有界回退** HSI 64 MHz（同频率）。
+/// 也接受 `hse_hz = 0`（纯 HSI 64 MHz）。
 pub const DEFAULT_CLOCK: crate::platform::config::ClockSpec = crate::platform::config::ClockSpec {
-    hse_hz: 0,
-    sysclk_hz: CORE_CLOCK_HZ,
+    hse_hz: clock::HSE_HZ,
+    sysclk_hz: clock::SYSCLK_PLL_HZ,
     tick_hz: TARGET_TICK_HZ,
 };
 
 /// 该时钟声明是否被本平台支持（Board 可用它做编译期断言）。
 pub const fn spec_supported(spec: &crate::platform::config::ClockSpec) -> bool {
-    spec.hse_hz == 0 && (spec.sysclk_hz == 0 || spec.sysclk_hz == CORE_CLOCK_HZ)
+    clock::spec_supported(spec)
 }
 
 /// 平台初始化（旧入口，等价于 `init_with(&DEFAULT_CLOCK)`）。
@@ -148,21 +168,26 @@ pub fn init_with(spec: &crate::platform::config::ClockSpec) {
     // reclaim 的“仅任务上下文登记”守卫都会失效。
     crate::kernel::port::install_in_isr(armv7m::irq::in_isr);
 
-    // 板级时钟声明必须被本平台支持（无 PLL：只接受 HSI 64 MHz）且 tick 能整除 64 MHz；
-    // 否则明确报错停机（不静默用错时钟）。
+    // 板级时钟声明必须被本平台支持（HSE 8 MHz→PLL1 64 MHz 或纯 HSI 64 MHz）且 tick 能整除
+    // SYSCLK；否则明确报错停机（不静默用错时钟）。
     if spec.validate().is_err()
         || !spec_supported(spec)
         || spec.tick_hz == 0
         || CORE_CLOCK_HZ % spec.tick_hz != 0
     {
         crate::kprintln!(
-            "!! 时钟配置不被 STM32H743 平台支持（hse_hz={} sysclk_hz={} tick_hz={}）：本平台仅支持 HSI 64 MHz",
+            "!! 时钟配置不被 STM32H743 平台支持（hse_hz={} sysclk_hz={} tick_hz={}）：本平台支持 HSE 8 MHz→PLL 64 MHz 或纯 HSI 64 MHz",
             spec.hse_hz,
             spec.sysclk_hz,
             spec.tick_hz
         );
         crate::console::halt()
     }
+
+    // 时钟树：HSE 8 MHz → PLL1 → 64 MHz（失败**有界回退** HSI 64 MHz，同频率 → 节拍不变）。
+    // 这时候还没开中断；时钟源切换完成后再设节拍频率与 SysTick 重装。
+    let _ = clock::init(spec);
+    let sysclk_hz = clock::sysclk_hz();
 
     time::set_ticks_per_second(spec.tick_hz);
 
@@ -177,11 +202,12 @@ pub fn init_with(spec: &crate::platform::config::ClockSpec) {
     // 启动 DWT 周期计数器（纯测量设施：不参与调度，关掉也不影响运行）。
     armv7m::cpu::enable_cycle_counter();
 
-    armv7m::init_tick_timer(&mut cp.SYST, (CORE_CLOCK_HZ / spec.tick_hz).saturating_sub(1));
+    armv7m::init_tick_timer(&mut cp.SYST, (sysclk_hz / spec.tick_hz).saturating_sub(1));
 }
 
 /// 平台/架构显示名（启动横幅用）。
-pub const ARCH_DESCRIPTION: &str = "ARM Cortex-M7 / STM32H743IIT6 core board (J-Link SWD, HSI 64 MHz)";
+pub const ARCH_DESCRIPTION: &str =
+    "ARM Cortex-M7 / STM32H743IIT6 core board (SWD, HSE 8 MHz -> PLL 64 MHz)";
 
 /// 真实硬件没有宿主参考时钟（也没有半主机 `SYS_ELAPSED`）→ M2 计时数值对比显式跳过。
 pub fn host_nanoseconds() -> Option<u64> {

@@ -103,17 +103,13 @@ MODE_BUILD_ONLY="${MODE_BUILD_ONLY:-0}"
 
 # ---- 芯片 → probe-rs 芯片名 / Cargo feature ----
 chip_map "$CHIP" || exit 2
-if [[ "$CHIP" == "h743" && "$MODE" == "app" ]]; then
-    echo "!! STM32H743 暂无已验证的 Board（board-kestrel-h743 未创建）；不支持 --app。--selftest / --neg / --realtime 仍可用。" >&2
-    exit 2
-fi
 if [[ "$CHIP" == "f407" && "$MODE" == "iwdg-neg" ]]; then
     echo "!! --iwdg-neg 目前仅支持 F405（chip f405），F407 不提供 IWDG 正负向测试。" >&2
     exit 2
 fi
 
 FEATURES="$PLATFORM_FEATURE,hal"
-# 板级层（架构重构 M1）：F4 家族用真实板 kestrel-f405；H743 暂无经过验证的 Board（不虚构）。
+# 板级层（架构重构 M1）：F4 家族用 kestrel-f405；H743 用 xh-h743（最小路径：只有 I2C1）。
 if [[ -n "$BOARD_FEATURE" ]]; then FEATURES="$FEATURES,$BOARD_FEATURE"; fi
 if [[ "$SPI_LOOPBACK" -eq 1 ]]; then FEATURES="$FEATURES,spi-loopback-wired"; fi
 if [[ "$UART_LOOPBACK" -eq 1 ]]; then FEATURES="$FEATURES,uart-loopback-wired"; fi

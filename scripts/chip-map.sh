@@ -5,7 +5,7 @@ chip_map_table() {
     cat <<'EOF'
 f405|stm32f405|STM32F405RG|platform-stm32f405|board-kestrel-f405|thumbv7em-none-eabihf|f405
 f407|stm32f407|STM32F407VE|platform-stm32f407|board-kestrel-f405|thumbv7em-none-eabihf|f407
-h743|stm32h743|STM32H743ZI|platform-stm32h743||thumbv7em-none-eabihf|h743
+h743|stm32h743|STM32H743ZI|platform-stm32h743|board-xh-h743|thumbv7em-none-eabihf|h743
 qemu-arm|qemu-mps2-an386||platform-qemu-mps2-an386|board-qemu-mock||qemu-arm
 qemu-riscv|qemu-virt-riscv32||platform-qemu-virt-riscv32|board-qemu-mock||qemu-riscv
 f4|stm32f4||platform-stm32f4|||f4

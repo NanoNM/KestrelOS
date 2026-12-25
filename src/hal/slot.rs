@@ -3,7 +3,7 @@
 //! # 为什么需要它
 //!
 //! 一条共享总线（[`super::spi::SharedSpiBus`] / [`super::i2c::SharedI2c`]）要交给多个任务使用，
-//! 必须放在 `static` 上。此前应用层只有 `applications::DeviceSlot<T>`，但那是 **Application 层**
+//! 必须放在 `static` 上。此前应用层只有 `applications::DeviceSlot<T>`（现定义在 `applications/slot.rs`），但那是 **Application 层**
 //! 的"一次性 move 交接"（`put` → 某个任务 `take` 到自己栈上）；HAL / Board / 驱动**不得**依赖
 //! `applications::`。本类型补的就是这个缺口：**发布一次 → 之后只能取 `&'static` 共享引用**。
 //!
@@ -29,7 +29,7 @@
 //!   `docs/architecture/multicore-constraints.md`）。
 //! - 槽容量只有 1 个值；发布失败（第二次 `publish`）返回 `false`，**不覆盖**已发布的值。
 //! - 不提供"清空/重启"：设备模型要求句柄/总线对象一旦发布就与进程同寿命（要换对象需要复位）。
-
+//! 依旧存在安全问题
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU8, Ordering};
 

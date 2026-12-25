@@ -18,9 +18,9 @@
 9. **回归口径（用户 2026-12-24 新规定）**：**不修改内核的改动不再做 QEMU RISC-V 回归测试**。判定：diff 触达 `src/kernel/`、`src/arch/`、`src/tasks.rs`、`src/runtime.rs` 或 RISC-V 端口代码 → 仍跑 `./run.sh --arch riscv --selftest`；只改 HAL/Board/Driver/Application/文档/脚本 → **不跑** RISC-V 回归（QEMU ARM 与实机按改动范围照常）。历史 RISC-V 证据保留在 §4。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-25 17:19 (Asia/Shanghai)
+- 状态生成时间：2026-12-26 05:39 (Asia/Shanghai)
 - 分支：`refactor/architecture-m1`
-- Commit（区块生成时的 HEAD 快照）：`416e79f`（`416e79f104a3f4fb4842e6351bea46b44e43d253`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`de1155f`（`de1155f793a0533b36e4c86ddcdd4c87b35201af`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
@@ -28,8 +28,8 @@
     - f407 / debug / selftest：40/40（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-debug-selftest-40-2026-12-20.log`）
     - f407 / release / neg:usage-fault：FAIL-FAST ok (usage-fault)（commit 3ceb818，2026-12-20，日志 `docs/evidence/f407-neg-usage-fault-2026-12-20.log`）
     - f407 / release / app：ran（commit d6e98bb，2026-12-22，日志 `docs/evidence/f407-app-m2-h743fix-2026-12-22.log`）
-    - h743 / release / selftest：66/66（commit 23e688e，2026-12-25，日志 `(临时日志，未保存)`）
-    - qemu-arm / debug / selftest：66/66（commit 0a5b827，2026-12-24，日志 `docs/evidence/qemu-arm-selftest-my-led-removed-2026-12-24.log`）
+    - h743 / release / selftest：71/71（commit de1155f，2026-12-26，日志 `docs/evidence/h743-release-selftest-20261226-051913.log`）
+    - qemu-arm / debug / selftest：67/67（commit de1155f，2026-12-26，日志 `-`）
     - h743 / debug / selftest：40/40（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-debug-selftest-40-2026-12-20.log`）
     - h743 / release / neg：FAIL-FAST ok (usage-fault)（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-neg-usage-fault-2026-12-20.log`）
     - h743 / release / realtime：completed（commit cc26aef，2026-12-20，日志 `docs/evidence/h743-realtime-2026-12-20.log`）
@@ -40,6 +40,7 @@
     - f405 / release / iwdg-neg：PASS（commit eaef34a，2026-12-23，日志 `docs/evidence/f405-iwdg-neg-d-2026-12-23.log`）
     - qemu-arm / debug / app：ran（commit 0a5b827，2026-12-24，日志 `docs/evidence/qemu-arm-app-my-led-removed-2026-12-24.log`）
     - qemu-riscv / debug / app：ran（commit 0a5b827，2026-12-24，日志 `docs/evidence/qemu-riscv-app-my-led-removed-2026-12-24.log`）
+    - h743 / release / app：ran（commit de1155f，2026-12-26，日志 `docs/evidence/h743-release-app-20261226-053946.log`）
 <!-- STATUS:AUTOGEN:END -->
 
 ## 1. 当前版本、分支、Commit
@@ -181,8 +182,14 @@
 | 负向 `--neg usage-fault` | ✅ 实机通过：`FAIL-FAST: UsageFault…`、`CFSR=0x00010000`、`HFSR=0x0`、`MMFAR/BFAR 不可用（VALID=0）` | cc26aef | 2026-12-20 17:09 | `docs/evidence/h743-neg-usage-fault-2026-12-20.log` |
 | 实时性（DWT，空载，HSI 64 MHz） | ✅ 首次实测：节拍间隔 min 63953 / avg 63975 / max 63986 周期，spread **33 周期（515 ns）**；1000 拍 drift **+7015～+7403 ppm**（相对 CPU 时钟；HSI ±1% 未校准）；`ipc_wake` avg 5811 周期（90.8 µs）/ max 7992（124.9 µs）；`yield_round_trip` avg 4347 周期（67.9 µs）；单次切换估计 avg 2173 周期（33.95 µs）/ max 3373（52.7 µs） | cc26aef | 2026-12-20 17:09 | `docs/evidence/h743-realtime-2026-12-20.log` |
 | `--app` 应用固件 | `NOT VERIFIED`（本轮未跑） | — | — | — |
-| 外设（SPI/I2C/UART/LSE/RTC/看门狗） | `NOT VERIFIED`（未实现） | — | — | 计划见路线图 M10 |
-| 时钟（HSE） | `NOT VERIFIED`（仍 HSI 64 MHz；板载晶振已确认：**25 MHz HSE + 32.768 kHz LSE**，未切 PLL） | — | — | 路线图 M9 后续项 |
+| **BMP388 校准块实机转储 + 系数解码核对（`xhh7app.rs` 最小应用）** | ✅ **已实机验证（2026-12-26）**：`applications/examples/xhh7app.rs` 从空文件写成最小任务（`bmp388_calib`）：`Board.split()` → `I2c1Resource::into_i2c_default()`（HAL 句柄）→ `embedded_hal::i2c::I2c::transaction`（repeated START）读 0x76：`chip_id=0x50`、`rev_id=0x03`、`err_reg=0x00 status=0x10（CMD_RDY） pwr_ctrl=osr=odr=config=0x00（仍复位默认 / sleep）`；读 0x31 起 21 字节校准块 → 驱动 `CalibrationData::from_bytes()` 解析 → 14 个系数与**手册公式 double 参考实现逐位一致**（14/14）。`applications/mod.rs` 为 `board-xh-h743` 起该任务。驱动 `drivers/official/bmp388/` **未改一行**（只读核对）。**未验证**：补偿运算（设备在 sleep，无采样数据）；`f32` 精度隐患（p11 项）已知。报告：[bmp388-calibration-check.md](docs/bmp388-calibration-check.md) | 工作树（xhh7app 校准转储） | 2026-12-26 05:31 | `docs/evidence/h743-release-app-20261226-053143.log` |
+| **HAL 公共机制抽取（`hal/ownership`、`hal/delay`、`hal/serial::IoState`）** | ✅ **已实机验证（2026-12-26）**：新 `src/hal/ownership.rs`（`pack/key_byte/pin_code/code_parts/pin_of/claim_pin/track`，key 布局统一低字节在前）、`src/hal/delay.rs`（`DwtDelay` 共享）、`src/hal/serial.rs` 增 `SerialPort` trait + `IoState<N,RX,TX>`（环/错误位/标志/事件 + `service_irq` ISR 服务体）；F4 `serial.rs` 的 5 个静态数组与 ISR 主体改为 `STATE: IoState<3,128,128>` + `UsartPort`；两适配器各自只留 `release_*` 表。实机 release selftest **71/71**（`h7_hal … ok=true`，日志 `docs/evidence/h743-release-selftest-20261226-051913.log`）；QEMU ARM 67/67。**未抽**：F4 的 DMA 收发路径（`write_dma/read_dma/exchange_dma`，需 `DmaPort` 且只有 F4 实机能验） | 工作树（HAL 抽取） | 2026-12-26 05:19 | `docs/evidence/h743-release-selftest-20261226-051913.log` |
+| **H743 HAL 适配器 `hal::stm32h743`（最小路径：GPIO + I2C + DwtDelay）** | ✅ **已实机验证（2026-12-26）**：新增 `src/hal/stm32h743/{mod,ownership,gpio,i2c,delay}.rs`（约 500 行，按外设分文件）；`GpioOutput/GpioInput` 实现 `digital::{OutputPin,StatefulOutputPin,InputPin}`、`I2c` 实现 `embedded_hal::i2c::I2c<SevenBitAddress>`（相邻 `Write→Read` 合并为 repeated START）+ `RecoverableBus` + `probe/recover`、`DwtDelay` 实现 `delay::DelayNs`（频率取 `platform::core_clock_hz()`，不写死）；所有权：`PinClaim`/`PeripheralClaim` + `hal::reclaim` 登记，`close()` 走 `raw_release_pin/raw_release_peripheral`。Board 的 `HalI2cBus` 改为**该 HAL 类型**（`I2c1Resource::into_i2c` = `HalI2c::init_with`）。实机：`[diag] h7_hal gpio_ok=true dup_reject=true i2c_ok=true dup_i2c_reject=true probe=ok chip_id=0x50 ok=true`，自测 **71/71**（新增断言 `m7h.hal_stm32h743`；日志 `docs/evidence/h743-release-selftest-20261226-051312.log`）。边界：无 SPI/USART/DMA/EXTI/Timer 适配器（H743 平台无对应驱动）；无 `SpiDeviceCs` | 工作树（hal::stm32h743） | 2026-12-26 05:13 | `docs/evidence/h743-release-selftest-20261226-051312.log` |
+| **H743 Board：`board-xh-h743`（最小路径，只做 I2C1）** | ✅ **已实机验证（2026-12-26）**：`boards/XHH743/` 重写为最小板级描述（只描述 I2C1 PB6/PB7 + BMP388 @0x76 + 时钟 64 MHz；LED/按键/SPI/USART 因 H743 无驱动/无 HAL 适配器而**不虚构**）；feature 由 `XH-H743` 改名 `board-xh-h743`；接线：`src/lib.rs`（Board 三互斥 + `new path` 模块）、`src/runtime.rs`（`boot_clock` 取 `board::CLOCK`）、`src/selftest.rs`（board 段：claim 唯一 + 器件表 1 条 + 经 Board 起 I2C1 探测 0x76）、`scripts/chip-map.sh`（h743 行填 Board feature）、`scripts/hw.sh`（解禁 `--chip h743 --app`）。实机：release selftest **70/70**（`board_driver board=true(xh-h743 …) ok=true`，日志 `docs/evidence/h743-release-selftest-20261226-043931.log`）+ `--app` 烧录运行到横幅（`应用目录：applications/   板级：xh-h743 (STM32H743IIT6, 8 MHz HSE -> PLL1 64 MHz, RTT console)`，日志 `docs/evidence/h743-release-app-20261226-043952.log`；应用体 `applications/examples/xhh7app.rs` 仍为空文件，由用户填）。纯度 4 项 + `chip-map.sh --verify` OK；Board 互斥实测拦截（`board-xh-h743` + `board-qemu-mock` → compile_error）。**已补**：H743 HAL 适配器（`hal::stm32h743`）——`into_i2c` 现在返回 HAL 句柄；**未做**：LED PC13 句柄、SPI/USART 资源 | 工作树（board-xh-h743） | 2026-12-26 04:39 | `docs/evidence/h743-release-selftest-20261226-043931.log` |
+| **H743 I2C 阶段二（主机传输）** | ✅ **已实机验证（2026-12-26，`m7h.i2c_transfer`，**70/70**）**：`[diag] h7_i2c_transfer probe=ok write=ok write_read=ok read=ok recover=ok burst_ok=true counts=10,10 device=true ident=0x50 data_ok=true op_ok=true clean_ok=true recover_ok=true isr_after=0x00000001,0x00000001 ok=true` + `[diag] h7_i2c_data addr=0x76 reg=0x00 rd=[0x50, 0x03]`。**0x76 上确有从设备（用户确认 = 板载气压计 BMP388）**：ACK 路径、repeated START、真实数据回读均走通；无器件时返回 `NoAck`（不挂死）also 通过。轮询式，无中断/DMA/`TIMEOUTR`/10 位地址/PEC；单段 ≤255 字节；**无 HAL 适配器**。**SCL 频率实测（示波器/逻辑分析仪）仍 `NOT VERIFIED`** —— 自测每速率有 10 次探测脉冲串可抓（详见 [stm32h743-i2c-phase1.md](docs/architecture/stm32h743-i2c-phase1.md) §6） | 工作树（H743 I2C 阶段二） | 2026-12-26 04:01 | `docs/evidence/h743-release-selftest-20261226-040137.log` |
+| **H743 I2C 阶段一（I2C1 PB6/PB7，AF4）** | ✅ **已实机验证（2026-12-26，`m7h.i2c_config`）**：`[diag] h7_i2c kernel_hz=64000000 timingr_100k=0x1095a49e timingr_400k=0x009a3859 cr1_100k=cr1_400k=0x00000001 isr_*=0x00000001 init_ok=true cfg_ok=true idle_ok=true clock_ok=true distinct_ok=true ok=true`（实机自测 **69/69**）。新增 `src/platform/stm32h743/{gpio,pinmux,i2c}.rs` + `clock::i2c_kernel_hz()`（内核时钟由 RCC 寄存器读回，不写死 PCLK1）；`TIMINGR` 推导见 [stm32h743-i2c-phase1.md](docs/architecture/stm32h743-i2c-phase1.md)。**边界**：无收发事务（阶段二）；空闲电平已双证（`IDR` 回读 + **用户实测 PB6/PB7 = 3.3 V 正常，2026-12-26**），动态波形（上升/下降、t_LOW/t_HIGH）`NOT VERIFIED` 待阶段二 | 工作树（H743 I2C 阶段一） | 2026-12-26 03:19 | `docs/evidence/h743-release-selftest-20261226-031957.log` |
+| 外设（SPI/UART/LSE/RTC/看门狗） | `NOT VERIFIED`（未实现） | — | — | — | 计划见路线图 M10 |
+| 时钟（HSE 8 MHz → PLL1 → 64 MHz） | ✅ **已实机验证（2026-12-25，`m7h.clock_hse_pll`）**：`src=HsePll sysclk=64000000 hserdy=true pllrdy=true sws_pll=true pllsrc_hse=true divm1=1 divn1=31 divp1=3 rge=3 divp1en=true`，DWT 实测 avg=63651 周期/拍（标称 64000，偏差 -5‰），回退探针 `HseTimeout` 后恢复通过；**实机自测 68/68**（`docs/evidence/h743-release-selftest-20261225-215016.log`）。板载晶振 = **8 MHz**（用户 2026-12-25 更正）；**仍未做**：更高频率、Cache、HAL 适配器、Board（`--app` 仍拒绝）。**2026-12-26 实机 68/68 复验**（日志 `docs/evidence/h743-release-selftest-20261226-005820.log`）。**400 MHz 方案尚未通过**：① 首次实机尝试（日志 `docs/evidence/h743-release-selftest-20261226-010154.log`）因把 VOS 编码写错（libopencm3 枚举 vs ST HAL：本板复位 `D3CR=0x6000` = **SCALE2**，SCALE1 应为 `0b10`）→ `VOSRDY` 不置位 → 安全回退 HSI 64 MHz；② 已按 ST HAL 改为 `SCALE1=0b10`，但随后探针 USB 异常（烧录失败/`SwdDpFault`/`JtagGetIdcodeError`）**未能上机 → NOT VERIFIED**；默认方案仍是 64 MHz | 工作树（H743 HSE 适配） | 2026-12-25 21:50 | `docs/evidence/h743-release-selftest-20261225-215016.log` |
 
 - 边界：H743 为 Cortex-M7（双精度 FPU；`eabihf` 目标下 `f64` 走软浮点库）；debug 自测通过说明 KI-031 的 `opt-level=1` 缓解在 M7 同样成立（`max=10714 < budget=64000`，预算按 64 MHz×1 ms 计）。
 - 端口日志：`docs/history/` 未迁移前为 `docs/stm32h743-port-log.md`（含 §5.2 release 记录）；本轮证据见 `docs/hardware-validation.md` §3。
@@ -287,11 +294,18 @@
 1. ~~阶段 2 HAL 实机验证~~ → ✅ 已完成（2026-12-21 02:13，F405 release `49/49` 含 `hal.mock_traits` 与 `m7.hal_stm32f4`；日志 `docs/evidence/f405-release-selftest-49-hal-2026-12-21.log`）。
 2. **HAL 补全**：~~`SpiDevice`（片选由 `OutputPin` 控制 + `transaction`）~~ ✅ 已完成（2026-12-22，`src/hal/spi.rs::CsSpiDevice` + `hal::stm32f4::spi_device`；QEMU ARM 与 F405 实机均 `spidev=true`）；余下：USART RXNE 中断 / DMA 方向收发；`src/drivers/` 芯片无关驱动（只依赖 `hal::` trait）；`user/` 外设自检示例（SPI 环回/读 ID、I2C 扫描、UART 回显）；IMU/飞控业务仍暂缓。I2C trait `transaction` 自 M2-03 起把相邻 `Write→Read` 合并为 repeated START（`write_read`）；接从设备后需验证数据相位。
 3. **可选补测（需接线/器件）**：PA9–PA10 短接 → `--uart-loopback`；PA7–PA6 短接 → `--spi-loopback`；I2C 从设备 → `write/read`；`software_reset()` 软复位（`.uninit` 标记验证 `ResetCause::Software`）。
-4. 待接回：F407（M9/HAL 实机验收）、H743（`--app`、25 MHz HSE/PLL）暂缓；F405 的 debug 自测 / `--neg` / `--app` 未跑。
+4. 待接回：F407（M9/HAL 实机验收）；H743 已接通并切 HSE 8 MHz → PLL 64 MHz（2026-12-25），`--app`/HAL 适配器/Board 仍待做；F405 的 debug 自测 / `--neg` / `--app` 未跑。
 5. 内核遗留（KI-001 🟥、KI-002/KI-004/KI-013、KI-016 默认未开启护栏）按需。
 
 ## 12. 最近一次状态更新时间
 
+- **2026-12-25 21:50 (Asia/Shanghai)**（第五十七轮：**H743 按板级配置适配：HSE 8 MHz → PLL1 → 64 MHz**。分支 `refactor/architecture-m1`，基于 `de1155f`；**实机 68/68**）。
+① 板级事实更正：H743 板载晶振 = **8 MHz HSE**（用户确认；此前文档写的 25 MHz 不适用当前板）。
+② 新 `src/platform/stm32h743/clock.rs`：HSE 8 MHz → PLL1（M=1 / N=32 / P=4，wide VCO 256 MHz）→ **64 MHz**（与改造前 HSI 64 MHz 同频 → 节拍/埋点/`CORE_CLOCK_HZ` 不变）；有界等待 + 失败回退 HSI 64 MHz（错误码 1–4）；`ClockSpec` 支持 `hse=8 MHz` 与 `hse=0` 两种。
+③ `src/platform/stm32h743.rs`：`DEFAULT_CLOCK` 改为 HSE 8 MHz/64 MHz，`init_with` 调 `clock::init(spec)` 后用**实际 sysclk** 算 SysTick 重装；`core_clock_hz()` 返回实际值；横幅改 `HSE 8 MHz -> PLL 64 MHz`。
+④ 新自测断言 `m7h.clock_hse_pll`（仅 `platform-stm32h743` 编译）：寄存器回读（HSERDY/PLL1RDY/SWS=PLL1/PLLSRC=HSE/DIVM1/DIVN1/DIVP1/RGE/DIVP1EN）+ DWT 实测 32 拍窗口 + 回退探针与恢复。H743 计数 67 → **68**。
+⑤ 验证：**H743 实机 release selftest 68/68**（`docs/evidence/h743-release-selftest-20261225-215016.log`，DWT avg=63651 vs 标称 64000，-5‰）；QEMU ARM 67/67 与 4 项纯度检查 OK；RISC-V 仅编译（规则 9：未改内核）；H743 selftest/realtime 编译通过。
+⑥ 未验证/边界：更高频率（400/480 MHz 需 VOS + Flash 等待周期 + AXI/APB 分频）未做；Cache 未做；H743 HAL 适配器与 Board 未做（`--app` 仍拒绝）；切换后 `--realtime` 未重测。
 - **2026-12-25 17:2x (Asia/Shanghai)**（第五十六轮：**ARCH-PORT-001 S1 实施 —— Board 配置事实源贯通**。分支 `refactor/architecture-m1`，被测源码 `416e79f`；**无探针，实机 NOT VERIFIED**）。
 ① **范围**：P-01 时钟贯通、P-12 死字段清理、P-18 控制台单一来源、P-13 等待语义文档、P-21 证据落盘约束；**未改 Kernel、未改 HAL 语义、未做 S2–S5、未动 `main`**。
 ② **改动（16 文件，+447/−77）**：`platform::config::{ClockSpec, ClockSpecError, validate}`；`stm32f4/clock.rs` 的 `ClockPlan/plan_for/spec_supported`、`init(spec)`/`init_with_timeout(spec,…)`、`ClockError::UnsupportedSpec(=4)` → 直接回退 HSI；`stm32f4.rs`/`stm32h743.rs`/`qemu_mps2_an386.rs`/`qemu_virt_riscv32.rs` 各加 `DEFAULT_CLOCK` + `init_with`（`init()` 保留为薄封装）；`runtime::boot` 用 `boot_clock()`（有 Board= `board::CLOCK`，无 Board= 平台 `DEFAULT_CLOCK`）；Board `config.rs` 新增 `CLOCK` + 两条 `const` 断言，`BoardConfig` 删 `hse_hz`/`tick_hz`/`console_rtt`/`has_i2c_devices`；`console.rs` 三分支加 `assert!(matches!(platform::CONSOLE, …))`；`selftest.rs` 新增 `m1.clock_spec_validation`；`scripts/hw.sh` 自动保存证据日志、`scripts/status.sh` 拒绝 `(临时日志，未保存)` 记录。

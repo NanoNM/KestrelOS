@@ -2452,7 +2452,44 @@ fn check_hal_mock(tally: &mut Tally) {
             Err(_) => (false, "board claim failed"),
         }
     };
-    #[cfg(not(any(feature = "board-kestrel-f405", feature = "board-qemu-mock")))]
+    #[cfg(feature = "board-xh-h743")]
+    let (board_ok, board_name): (bool, &str) = {
+        use crate::board::DeviceLink;
+        let first = crate::board::Board::claim();
+        let double_claim_rejected = matches!(
+            crate::board::Board::claim(),
+            Err(crate::board::BoardError::AlreadyClaimed)
+        );
+        match first {
+            Ok(board) => {
+                let name = board.name();
+                let devs = board.devices();
+                // 板载器件表必须就是"用户确认的 1 条"：BMP388 @0x76。
+                let link_ok =
+                    devs.len() == 1 && matches!(devs[0].link, DeviceLink::I2c { addr7: 0x76, .. });
+                let crate::board::BoardResources { i2c1 } = board.split();
+                let bus_ok = match i2c1.into_i2c_default() {
+                    Ok(dev) => {
+                        let r = dev.probe(0x76);
+                        let clean = dev.raw().is_idle() && dev.raw().flags_clear();
+                        let _ = dev.close();
+                        clean && matches!(r, Ok(()) | Err(crate::hal::HalError::NoAck))
+                    }
+                    Err(_) => false,
+                };
+                (
+                    !name.is_empty() && link_ok && bus_ok && double_claim_rejected,
+                    name,
+                )
+            }
+            Err(_) => (false, "board claim failed"),
+        }
+    };
+    #[cfg(not(any(
+        feature = "board-kestrel-f405",
+        feature = "board-qemu-mock",
+        feature = "board-xh-h743"
+    )))]
     let (board_ok, board_name): (bool, &str) = (true, "n/a (no board-* feature)");
     // Driver：用 mock SpiBus + MockPin 片选组成 SpiDevice，读 JEDEC ID（**mock 回环总线，不是真实器件**）。
     let mut dev_shop = crate::hal::CsSpiDevice::new(
@@ -3468,6 +3505,471 @@ fn check_clock_tree(tally: &mut Tally) {
     tally.check("m7.clock_tree_hse_pll", ok);
 }
 
+/// H743 时钟树（HSE 8 MHz → PLL1 → 64 MHz）：寄存器回读 + DWT 实测 + 回退探针。
+///
+/// 只在 `platform-stm32h743` 构建里编译（QEMU/F4 不计入断言数量）。
+#[cfg(all(feature = "arch-armv7m", feature = "platform-stm32h743"))]
+fn check_h7_clock(tally: &mut Tally) {
+    use crate::platform::stm32h743::{clock, DEFAULT_CLOCK, TARGET_TICK_HZ};
+
+    let plan = clock::plan_for(&DEFAULT_CLOCK);
+    let info = clock::info();
+    let r = clock::registers();
+    let hse_rdy = r.cr & (1 << 17) != 0;
+    let pll_rdy = r.cr & (1 << 25) != 0;
+    let sws_pll = (r.cfgr >> 3) & 0x7 == 3;
+    let pllsrc_hse = r.pllckselr & 0x3 == 2;
+    let divm1 = (r.pllckselr >> 4) & 0x3F;
+    let divn1 = r.pll1divr & 0x1FF;
+    let divp1 = (r.pll1divr >> 9) & 0x7F;
+    let rge = (r.pllcfgr >> 2) & 0x3;
+    let divp1en = r.pllcfgr & (1 << 16) != 0;
+
+    // 回退探针：退回 HSI → 0 超时跑**标准 64 MHz 声明** → 必须 HseTimeout；随后 init 恢复默认方案。
+    // （用标准声明而不是 DEFAULT_CLOCK：高频方案的前置条件失败会先报错误 5，与"晶振起不来"混在一起。）
+    let std_spec = crate::platform::config::ClockSpec {
+        hse_hz: clock::HSE_HZ,
+        sysclk_hz: clock::SYSCLK_PLL_HZ,
+        tick_hz: TARGET_TICK_HZ,
+    };
+    let fallback_ok = clock::selftest_fallback_probe(&std_spec);
+    let restored = clock::init(&DEFAULT_CLOCK).is_ok()
+        && clock::sysclk_hz() == DEFAULT_CLOCK.sysclk_hz;
+
+    // DWT 实测：32 拍窗口的周期数 / 拍 → 应等于 sysclk_hz() / tick。
+    const WINDOW: u32 = 32;
+    let calib = match crate::platform::current::cycles() {
+        Some(_) => {
+            let t0 = crate::kernel::time::ticks();
+            let c0 = crate::platform::current::cycles().unwrap_or(0);
+            let mut guard = 0u32;
+            let mut dt = 0u32;
+            loop {
+                dt = crate::kernel::time::ticks().wrapping_sub(t0);
+                if dt >= WINDOW || guard >= 400_000_000 {
+                    break;
+                }
+                guard = guard.wrapping_add(1);
+            }
+            let c1 = crate::platform::current::cycles().unwrap_or(c0);
+            if dt >= WINDOW {
+                let avg = c1.wrapping_sub(c0) / dt;
+                let nominal = clock::sysclk_hz() / TARGET_TICK_HZ;
+                let dev = if nominal == 0 {
+                    0
+                } else {
+                    (avg as i64 - nominal as i64) * 1000 / nominal as i64
+                };
+                Some((avg, nominal, dev))
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    let calib_ok = match calib {
+        Some((_, _, d)) => d.abs() <= 30, // ±3%（端点检测延迟 ≤1 拍 / 32 拍窗口）
+        None => true,
+    };
+
+    // 高频方案（400 MHz）额外要求：VOS1 + Flash 等待周期/WRHIGHFREQ + 总线分频。
+    let high_speed = plan.map(|p| p.high_speed).unwrap_or(false);
+    let vos_ok = !high_speed
+        || { let v = (r.pwr_d3cr >> 14) & 0x3; v == clock::VOS_SCALE_1 };
+    let acr_ok = !high_speed
+        || ((r.flash_acr & 0xF) == clock::FLASH_LATENCY_400MHZ
+            && ((r.flash_acr >> 4) & 0x3) == clock::FLASH_WRHIGHFREQ_400MHZ);
+    let bus_ok = if high_speed {
+        info.sysclk_hz == clock::SYSCLK_PLL400_HZ
+            && info.cpu_hz == clock::SYSCLK_PLL400_HZ / clock::D1CPRE_DIV_400
+            && info.hclk_hz == clock::SYSCLK_PLL400_HZ / clock::HPRE_DIV_400
+            && info.pclk1_hz == clock::PCLK1_PLL400_HZ
+            && info.pclk2_hz == clock::PCLK2_PLL400_HZ
+    } else {
+        info.cpu_hz == clock::sysclk_hz()
+            && info.hclk_hz == clock::sysclk_hz()
+            && info.pclk1_hz == clock::sysclk_hz()
+            && info.pclk2_hz == clock::sysclk_hz()
+    };
+
+    let plan_ok = match plan {
+        Some(p) => {
+            p.hse_hz == clock::HSE_HZ
+                && p.sysclk_hz == DEFAULT_CLOCK.sysclk_hz
+                && divm1 == p.m
+                && divn1 == p.n - 1
+                && divp1 == p.p - 1
+        }
+        None => false,
+    };
+
+    let ok = info.source == clock::ClockSource::HsePll
+        && info.sysclk_hz == DEFAULT_CLOCK.sysclk_hz
+        && hse_rdy
+        && pll_rdy
+        && sws_pll
+        && pllsrc_hse
+        && rge == 3
+        && divp1en
+        && plan_ok
+        && vos_ok
+        && acr_ok
+        && bus_ok
+        && fallback_ok
+        && restored
+        && calib_ok;
+    let (avg, nominal, dev) = calib.unwrap_or((0, 0, 0));
+    crate::kprintln!(
+        "  [diag] h7_clock src={:?} sysclk={} cpu={} h={} p1={} p2={} high_speed={} hserdy={} pllrdy={} sws_pll={} pllsrc_hse={} divm1={} divn1={} divp1={} rge={} divp1en={} vos={} acr={:#010x} cr={:#010x} cfgr={:#010x} pllckselr={:#010x} pllcfgr={:#010x} pll1divr={:#010x} d1cfgr={:#010x} d2cfgr={:#010x} fallback={} restored={} avg={} nominal={} dev_permille={} ok={}",
+        info.source,
+        info.sysclk_hz,
+        info.cpu_hz,
+        info.hclk_hz,
+        info.pclk1_hz,
+        info.pclk2_hz,
+        high_speed,
+        hse_rdy,
+        pll_rdy,
+        sws_pll,
+        pllsrc_hse,
+        divm1,
+        divn1,
+        divp1,
+        rge,
+        divp1en,
+        (r.pwr_d3cr >> 14) & 0x3,
+        r.flash_acr,
+        r.cr,
+        r.cfgr,
+        r.pllckselr,
+        r.pllcfgr,
+        r.pll1divr,
+        r.d1cfgr,
+        r.d2cfgr,
+        fallback_ok,
+        restored,
+        avg,
+        nominal,
+        dev,
+        ok
+    );
+    tally.check("m7h.clock_hse_pll", ok);
+}
+
+/// H743 I2C 阶段一（I2C1，SCL=PB6 / SDA=PB7，AF4）：100 kHz 与 400 kHz 各初始化一次，
+/// 回读 `CR1`/`TIMINGR`/`ISR`，并核对引脚配置（复用/开漏/上拉/极高速/AF4）与空闲电平。
+///
+/// 只在 `platform-stm32h743` 构建里编译（QEMU/F4 不计入断言数量）。
+#[cfg(all(feature = "arch-armv7m", feature = "platform-stm32h743"))]
+fn check_h7_i2c(tally: &mut Tally) {
+    use crate::platform::stm32h743::{gpio, i2c};
+    use crate::platform::{Pin, Port};
+
+    let scl = Pin::new(Port::B, 6);
+    let sda = Pin::new(Port::B, 7);
+    let speeds = [100_000u32, 400_000u32];
+
+    let mut tr = [0u32; 2];
+    let mut cr = [0u32; 2];
+    let mut isr = [0u32; 2];
+    let mut khz = [0u32; 2];
+    let mut init_ok = true;
+    let mut cfg_ok = true;
+    let mut idle_ok = true;
+
+    for (i, speed) in speeds.iter().enumerate() {
+        match i2c::init(
+            i2c::Instance::I2c1,
+            scl,
+            sda,
+            *speed,
+            i2c::BusParams::default(),
+        ) {
+            Ok(dev) => {
+                let t = dev.timing();
+                tr[i] = dev.timingr();
+                cr[i] = dev.cr1();
+                isr[i] = dev.isr();
+                khz[i] = dev.kernel_hz();
+                // CR1 只应开着 PE（bit0）；TIMINGR 必须等于计算值。
+                if tr[i] != t.timingr() || cr[i] != 1 || !dev.is_idle() {
+                    init_ok = false;
+                }
+                // 引脚回读：MODER=10（复用）、开漏、上拉、极高速、AF4。
+                for pin in [scl, sda] {
+                    match gpio::alt_config(pin) {
+                        Some((mode, drive, pull, sp, af)) => {
+                            if mode != 0b10
+                                || drive != gpio::AltDrive::OpenDrain
+                                || pull != gpio::Pull::Up
+                                || sp != gpio::OutputSpeed::VeryHigh
+                                || af != 4
+                            {
+                                cfg_ok = false;
+                            }
+                        }
+                        None => cfg_ok = false,
+                    }
+                    // 开漏 + 上拉 + 无从设备：SCL/SDA 都应为高电平（总线空闲）。
+                    if gpio::read_level(pin) != Some(true) {
+                        idle_ok = false;
+                    }
+                }
+                dev.deinit();
+            }
+            Err(_) => init_ok = false,
+        }
+    }
+
+    // 两种速率都用同一个内核时钟（PCLK1 = 64 MHz），且 TIMINGR 结果必须不同（否则没按速率算）。
+    let clock_ok = khz[0] != 0 && khz[0] == khz[1];
+    let distinct_ok = tr[0] != tr[1] && tr[0] != 0 && tr[1] != 0;
+    let ok = init_ok && cfg_ok && idle_ok && clock_ok && distinct_ok;
+    crate::kprintln!(
+        "  [diag] h7_i2c inst=i2c1 scl=PB6 sda=PB7 af=4 kernel_hz={} timingr_100k={:#010x} timingr_400k={:#010x} cr1_100k={:#010x} cr1_400k={:#010x} isr_100k={:#010x} isr_400k={:#010x} init_ok={} cfg_ok={} idle_ok={} clock_ok={} distinct_ok={} ok={}",
+        khz[0],
+        tr[0],
+        tr[1],
+        cr[0],
+        cr[1],
+        isr[0],
+        isr[1],
+        init_ok,
+        cfg_ok,
+        idle_ok,
+        clock_ok,
+        distinct_ok,
+        ok
+    );
+    tally.check("m7h.i2c_config", ok);
+}
+
+/// H743 I2C 阶段二（I2C1，SCL=PB6 / SDA=PB7，AF4）：探测 / 写 / 读 / 写后读（repeated START）/
+/// 总线恢复。**没有从设备时只验证到 NACK 与总线收回**：每次操作后必须 `BUSY=0`、标志已清、
+/// 无错误标志，并且绝不返回 `Timeout`/`Bus`（证明不会挂死）。数据相位（ACK + 数据值）在无
+/// 从设备的情况下 `NOT VERIFIED`。
+///
+/// 只在 `platform-stm32h743` 构建里编译（QEMU/F4 不计入断言数量）。
+#[cfg(all(feature = "arch-armv7m", feature = "platform-stm32h743"))]
+fn check_h7_i2c_transfer(tally: &mut Tally) {
+    use crate::platform::stm32h743::i2c::{self, I2cError};
+    use crate::platform::{Pin, Port};
+
+    let scl = Pin::new(Port::B, 6);
+    let sda = Pin::new(Port::B, 7);
+    let target: u8 = 0x76; // BMP388 常用地址（无器件时应 NACK）
+
+    fn code(r: Result<(), I2cError>) -> &'static str {
+        match r {
+            Ok(()) => "ok",
+            Err(I2cError::NoAck) => "nack",
+            Err(I2cError::Timeout) => "timeout",
+            Err(I2cError::Bus) => "bus",
+            Err(I2cError::TooLong) => "toolong",
+            Err(I2cError::Addr) => "addr",
+            _ => "other",
+        }
+    }
+    // 无器件场景下合法结果只有 ok（有器件）或 nack（无器件）；timeout/bus 视为失败。
+    fn acceptable(r: Result<(), I2cError>) -> bool {
+        matches!(r, Ok(()) | Err(I2cError::NoAck))
+    }
+
+    let speeds = [100_000u32, 400_000u32];
+    let mut op_ok = true;
+    let mut clean_ok = true; // 每次操作后总线收回空闲、无残留标志
+    let mut recover_ok = true;
+    let mut names = [""; 5];
+    let mut counts = [0u32; 2];
+    let mut burst_ok = true;
+    let mut isr_after = [0u32; 2];
+    let mut device = false;
+    let mut ident = 0u8;
+    let mut data_ok = true;
+
+    for (i, speed) in speeds.iter().enumerate() {
+        let Ok(mut dev) = i2c::init(
+            i2c::Instance::I2c1,
+            scl,
+            sda,
+            *speed,
+            i2c::BusParams::default(),
+        ) else {
+            op_ok = false;
+            continue;
+        };
+        dev.set_timeout_us(25_000);
+
+        let p = dev.probe(target);
+        names[0] = code(p);
+        op_ok &= acceptable(p);
+        clean_ok &= dev.is_idle() && dev.flags_clear() && dev.no_error_flags();
+
+        // 写（寄存器 0x00 = 只读的 ID 寄存器，即使真有器件也不会改配置）。
+        let w = dev.write(target, &[0x00]);
+        names[1] = code(w);
+        op_ok &= acceptable(w);
+        clean_ok &= dev.is_idle() && dev.flags_clear() && dev.no_error_flags();
+
+        // 写后读（repeated START：写 1 字节内部地址 → 不发 STOP → 读 2 字节）。
+        let mut buf = [0u8; 2];
+        let rr = dev.write_read(target, &[0x00], &mut buf);
+        names[2] = code(rr);
+        op_ok &= acceptable(rr);
+        clean_ok &= dev.is_idle() && dev.flags_clear() && dev.no_error_flags();
+        // 数据相位：只有该地址**确实应答**时才检查（无器件时 NACK 是正确行为，不算失败）。
+        if i == 0 {
+            if matches!(rr, Ok(())) {
+                device = true;
+                ident = buf[0];
+                // 再用 write_read 读同一个寄存器一次：两次值必须一致（证明数据稳定而非残留）。
+                let mut one = [0u8; 1];
+                let r1 = dev.write_read(target, &[0x00], &mut one);
+                data_ok = matches!(r1, Ok(())) && one[0] == buf[0];
+            }
+            crate::kprintln!(
+                "  [diag] h7_i2c_data addr=0x76 reg=0x00 rd=[{:#04x}, {:#04x}] device={} ident={:#04x} data_ok={} (diag)",
+                buf[0],
+                buf[1],
+                device,
+                ident,
+                data_ok
+            );
+        }
+
+        // 直接读 1 字节。
+        let r = dev.read(target, &mut buf[..1]);
+        names[3] = code(r);
+        op_ok &= acceptable(r);
+        clean_ok &= dev.is_idle() && dev.flags_clear() && dev.no_error_flags();
+
+        // 波形窗口：连打 10 次探测（约 1 ms 的 START/地址/STOP 脉冲串，便于逻辑分析仪抓）。
+        let mut ok_n = 0u32;
+        for _ in 0..10 {
+            if acceptable(dev.probe(target)) {
+                ok_n += 1;
+            }
+        }
+        counts[i] = ok_n;
+        burst_ok &= ok_n == 10;
+        clean_ok &= dev.is_idle() && dev.no_error_flags();
+
+        // 总线恢复（GPIO 敲 9 个 SCL + STOP 后回到 AF 复用）。
+        let rec = dev.recover();
+        names[4] = code(rec);
+        recover_ok &= rec.is_ok();
+        isr_after[i] = dev.isr();
+        clean_ok &= dev.cr1() & 1 != 0 && dev.timingr() == dev.timing().timingr();
+        dev.deinit();
+    }
+
+    let ok = op_ok && clean_ok && recover_ok && burst_ok && data_ok;
+    crate::kprintln!(
+        "  [diag] h7_i2c_transfer inst=i2c1 scl=PB6 sda=PB7 addr=0x76 probe={} write={} write_read={} read={} recover={} burst_ok={} counts={},{} device={} ident={:#04x} data_ok={} op_ok={} clean_ok={} recover_ok={} isr_after={:#010x},{:#010x} ok={}",
+        names[0],
+        names[1],
+        names[2],
+        names[3],
+        names[4],
+        burst_ok,
+        counts[0],
+        counts[1],
+        device,
+        ident,
+        data_ok,
+        op_ok,
+        clean_ok,
+        recover_ok,
+        isr_after[0],
+        isr_after[1],
+        ok
+    );
+    tally.check("m7h.i2c_transfer", ok);
+}
+
+/// H743 HAL 适配器（`hal::stm32h743` 最小路径：GPIO + I2C + DwtDelay）。
+///
+/// 覆盖：`GpioOutput`（占用 → 高/低 → 状态读回 → close）、重复占用被拒、`I2c::init`
+/// （经 `embedded_hal::i2c::I2c::transaction` 读 0x76 的寄存器 0x00）与 `probe`、重复占用被拒。
+///
+/// 只在 `platform-stm32h743` + `hal` 构建里编译（QEMU/F4 不计入断言数量）。
+#[cfg(all(feature = "arch-armv7m", feature = "platform-stm32h743", feature = "hal"))]
+fn check_h7_hal(tally: &mut Tally) {
+    use crate::hal::stm32h743::{DwtDelay, GpioOutput, I2c};
+    use crate::platform::stm32h743::i2c::Instance;
+    use crate::platform::{Pin, Port};
+
+    // 1) GPIO：板载 LED（PC13）经 HAL 句柄。
+    let led_pin = Pin::new(Port::C, 13);
+    let gpio_ok = match GpioOutput::new(led_pin, true) {
+        Ok(mut led) => {
+            use embedded_hal::digital::{OutputPin, StatefulOutputPin};
+            let a = led.is_set_high().unwrap_or(false);
+            let b = led.set_low().is_ok();
+            let c = led.is_set_low().unwrap_or(false);
+            let d = led.set_high().is_ok();
+            let e = led.is_set_high().unwrap_or(false);
+            let _ = led.close();
+            a && b && c && d && e
+        }
+        Err(_) => false,
+    };
+    // 重复占用同一个引脚必须被拒（HAL 注册表）。
+    let dup_reject = match GpioOutput::new(led_pin, true) {
+        Ok(first) => {
+            let second_rejected = GpioOutput::new(led_pin, true).is_err();
+            drop(first);
+            second_rejected
+        }
+        Err(_) => false,
+    };
+
+    // 2) I2C：经 HAL 句柄 + embedded-hal trait 读 BMP388 的寄存器 0x00（CHIP_ID）。
+    let mut i2c_ok = false;
+    let mut dup_i2c_reject = false;
+    let mut chip_id = 0u8;
+    let mut probe_code = "err";
+    if let Ok(mut bus) = I2c::init(Instance::I2c1, Pin::new(Port::B, 6), Pin::new(Port::B, 7), 400_000) {
+        probe_code = match bus.probe(0x76) {
+            Ok(()) => "ok",
+            Err(crate::hal::HalError::NoAck) => "nack",
+            _ => "err",
+        };
+        // 已占用 I2C1 时再次 init 必须失败。
+        dup_i2c_reject =
+            I2c::init(Instance::I2c1, Pin::new(Port::B, 6), Pin::new(Port::B, 7), 100_000).is_err();
+        let mut id = [0u8; 1];
+        let r = embedded_hal::i2c::I2c::transaction(
+            &mut bus,
+            0x76u8,
+            &mut [
+                embedded_hal::i2c::Operation::Write(&[0x00]),
+                embedded_hal::i2c::Operation::Read(&mut id),
+            ],
+        );
+        chip_id = id[0];
+        i2c_ok = matches!(r, Ok(()) | Err(crate::hal::HalError::NoAck));
+        let _ = bus.close();
+    }
+
+    // 3) DwtDelay：调用一次（阻塞延时没有可观测返回值，只验证 trait 可用）。
+    let mut d = DwtDelay;
+    embedded_hal::delay::DelayNs::delay_ns(&mut d, 1_000);
+
+    let ok = gpio_ok && dup_reject && i2c_ok && dup_i2c_reject;
+    crate::kprintln!(
+        "  [diag] h7_hal gpio_ok={} dup_reject={} i2c_ok={} dup_i2c_reject={} probe={} chip_id={:#04x} ok={}",
+        gpio_ok,
+        dup_reject,
+        i2c_ok,
+        dup_i2c_reject,
+        probe_code,
+        chip_id,
+        ok
+    );
+    tally.check("m7h.hal_stm32h743", ok);
+}
+
 #[cfg(feature = "arch-armv7m")]
 fn check_task_terminate(tally: &mut Tally) {
     KILL_STAGE.store(0, Ordering::Release);
@@ -4464,6 +4966,18 @@ extern "C" fn orch_entry() -> ! {
     check_m3_kernel(&mut tally);
     // ARCH-PORT-001 S1：ClockSpec 合法性纯函数（双 ISA；板级时钟声明的校验逻辑）。
     check_clock_spec_validation(&mut tally);
+    // H743 时钟树（HSE 8 MHz → PLL1 → 64 MHz）：寄存器回读 + DWT 实测 + 回退探针。
+    #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32h743"))]
+    check_h7_clock(&mut tally);
+    // H743 I2C 阶段一（I2C1 PB6/PB7）：TIMINGR / CR1 / 引脚配置 / 空闲态回读。
+    #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32h743"))]
+    check_h7_i2c(&mut tally);
+    // H743 I2C 阶段二（I2C1 PB6/PB7）：probe/write/read/write_read/recover + 总线收回校验。
+    #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32h743"))]
+    check_h7_i2c_transfer(&mut tally);
+    // H743 HAL 适配器（hal::stm32h743：GPIO + I2C）。
+    #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32h743", feature = "hal"))]
+    check_h7_hal(&mut tally);
     // M3-3：HAL 统一等待语义（有界自旋 vs 任务阻塞；双 ISA，无外设依赖）。
     #[cfg(feature = "hal")]
     check_m3_hal_block(&mut tally);

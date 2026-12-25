@@ -58,11 +58,13 @@ pub use embedded_hal::spi::{
 pub mod block;
 pub mod bus;
 pub mod clock;
+pub mod delay;
 pub mod dma;
 pub mod i2c;
 pub mod irq;
 pub mod lock;
 pub mod mock;
+pub mod ownership;
 pub mod pin;
 pub mod reclaim;
 pub mod serial;
@@ -87,6 +89,13 @@ pub use crate::platform::config;
     feature = "platform-stm32f4"
 ))]
 pub mod stm32f4;
+
+/// HAL 的 STM32H743 适配器（最小路径：GPIO + I2C + 阻塞延时）。
+#[cfg(all(
+    feature = "arch-armv7m",
+    feature = "platform-stm32h743"
+))]
+pub mod stm32h743;
 
 /// 泛型回环传输辅助：原地交换 `buf` 的每个字节后再 `flush`。**只依赖 `SpiBus<u8>` trait**，
 /// 对 STM32F4 的真实 SPI 与 mock 回环总线同样适用（selftest 的 `hal.mock_traits` 与

@@ -3,3 +3,4 @@ target
 
 # 原始项目备份（Architecture Refactoring M1，禁止删除/提交；见 docs/architecture/backup-record.md）
 /backup/
+/C测试外设/

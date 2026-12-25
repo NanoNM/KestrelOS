@@ -144,9 +144,8 @@ if [[ "$DO_CHECK" -eq 1 ]]; then
         exit 1
     fi
     # HAL 门面与 mock 必须与寄存器/架构无关（只有 stm32f4 平台实现才允许碰寄存器）。
-    # M1.2：检查覆盖 src/hal/ 下全部平台无关文件（新增 lock/pin/i2c 等自动纳入，白名单只排除 stm32f4.rs）。
+    # M1.2：检查覆盖 src/hal/ 下全部平台无关文件（新增 lock/pin/i2c 等自动纳入；平台适配器已拆到 src/hal/stm32f4/ 目录，不在本循环里）。
     for f in src/hal/*.rs; do
-        [[ "$f" == "src/hal/stm32f4.rs" ]] && continue
         if grep -nE "0x400|0xE000|cortex_m|volatile|core::arch" "$f" | grep -v '://!'; then
             echo "!! HAL 门面/mock 中出现寄存器或架构相关符号（$f）" >&2
             exit 1
@@ -163,7 +162,7 @@ if [[ "$DO_CHECK" -eq 1 ]]; then
         exit 1
     fi
     # M2：HAL 的 STM32F4 适配器不得依赖 Board（HAL 只认 Platform/Arch，Board 依赖 HAL）。
-    if grep -nE "board::|crate::board" src/hal/stm32f4.rs | grep -v '://!'; then
+    if grep -rnE "board::|crate::board" src/hal/stm32f4/ | grep -v '://!'; then
         echo "!! HAL 适配器中出现 Board 依赖" >&2
         exit 1
     fi

@@ -104,11 +104,19 @@ pub fn boot() -> ! {
 /// - 无 Board 的构建（selftest / realtime / negative / demo）：平台 `DEFAULT_CLOCK`
 ///   （取值与改造前的平台常量一致）。
 fn boot_clock() -> crate::platform::config::ClockSpec {
-    #[cfg(any(feature = "board-kestrel-f405", feature = "board-qemu-mock"))]
+    #[cfg(any(
+        feature = "board-kestrel-f405",
+        feature = "board-qemu-mock",
+        feature = "board-xh-h743"
+    ))]
     {
         crate::board::CLOCK
     }
-    #[cfg(not(any(feature = "board-kestrel-f405", feature = "board-qemu-mock")))]
+    #[cfg(not(any(
+        feature = "board-kestrel-f405",
+        feature = "board-qemu-mock",
+        feature = "board-xh-h743"
+    )))]
     {
         crate::platform::current::DEFAULT_CLOCK
     }

@@ -115,3 +115,40 @@
 {"platform":"qemu-arm","build":"debug","mode":"app","result":"ran","commit":"0a5b827","date":"2026-12-24","log":"docs/evidence/qemu-arm-app-my-led-removed-2026-12-24.log","note":"run.sh --app --no-build; banner then idle (no default tasks); stopped by timeout 25"}
 {"platform":"qemu-riscv","build":"debug","mode":"selftest","result":"35/35","commit":"0a5b827","date":"2026-12-24","log":"docs/evidence/qemu-riscv-selftest-my-led-removed-2026-12-24.log","note":"run.sh --arch riscv --selftest (tee, KESTREL_NO_RECORD=1)"}
 {"platform":"qemu-riscv","build":"debug","mode":"app","result":"ran","commit":"0a5b827","date":"2026-12-24","log":"docs/evidence/qemu-riscv-app-my-led-removed-2026-12-24.log","note":"run.sh --arch riscv --app --no-build; banner then idle (no default tasks); stopped by timeout 25"}
+{"platform":"h743","build":"release","mode":"selftest","result":"66/66","commit":"23e688e","date":"2026-12-25","log":"(临时日志，未保存)","note":"hw.sh"}
+{"platform":"f407","build":"release","mode":"selftest","result":"FAIL","commit":"23e688e","date":"2026-12-25","log":"(临时日志，未保存)","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"66/66","commit":"23e688e","date":"2026-12-25","log":"(临时日志，未保存)","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"66/66","commit":"23e688e","date":"2026-12-25","log":"(临时日志，未保存)","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"66/66","commit":"23e688e","date":"2026-12-25","log":"(临时日志，未保存)","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"66/66","commit":"23e688e","date":"2026-12-25","log":"(临时日志，未保存)","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"66/66","commit":"23e688e","date":"2026-12-25","log":"(临时日志，未保存)","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"66/66","commit":"23e688e","date":"2026-12-25","log":"(临时日志，未保存)","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"66/66","commit":"23e688e","date":"2026-12-25","log":"(临时日志，未保存)","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"67/67","commit":"3dd3f32","date":"2026-12-25","log":"docs/evidence/h743-release-selftest-20261225-180130.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"67/67","commit":"3dd3f32","date":"2026-12-25","log":"docs/evidence/h743-release-selftest-20261225-184203.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"68/68","commit":"de1155f","date":"2026-12-25","log":"docs/evidence/h743-release-selftest-20261225-215016.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"68/68","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-005820.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"FAIL","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-010154.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"68/68","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-020413.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"68/68","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-020434.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"68/68","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-020452.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"69/69","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-031957.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"69/69","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-033736.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"69/69","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-035326.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"FAIL","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-035617.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"FAIL","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-035722.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"FAIL","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-035817.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"FAIL","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-035847.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"70/70","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-035934.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"70/70","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-040004.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"70/70","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-040137.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"70/70","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-043931.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-app-20261226-043952.log","note":"hw.sh"}
+{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"67/67","commit":"de1155f","date":"2026-12-26","log":"-","note":"run.sh"}
+{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"67/67","commit":"de1155f","date":"2026-12-26","log":"-","note":"run.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"71/71","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-051312.log","note":"hw.sh"}
+{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"67/67","commit":"de1155f","date":"2026-12-26","log":"-","note":"run.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"71/71","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-selftest-20261226-051913.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-app-20261226-053143.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-app-20261226-053422.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"de1155f","date":"2026-12-26","log":"docs/evidence/h743-release-app-20261226-053946.log","note":"hw.sh"}
