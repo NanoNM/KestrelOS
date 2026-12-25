@@ -1,0 +1,12 @@
+================================
+06:47:27.749: Kestrel RTOS
+06:47:27.749: 架构：ARM Cortex-M7 / STM32H743IIT6 core board (SWD, HSE 8 MHz -> PLL 64 MHz)
+06:47:27.749: 里程碑 M1：启动成功
+06:47:27.749: ================================
+06:47:27.749: 里程碑 M2：节拍源已启动（1000 Hz）
+06:47:27.749: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+06:47:27.749: ================================================
+06:47:27.749: Kestrel 应用固件（FreeRTOS 风格 task_create API）
+06:47:27.749: 应用目录：applications/   板级：xh-h743 (STM32H743IIT6, 8 MHz HSE -> PLL1 64 MHz, RTT console)
+06:47:27.749: ================================================
+06:47:27.749: [baro] BMP388 @0x76 目标配置: Config { pressure_osr: X8, temperature_osr: X2, rate: Hz50, filter: Coeff3, mode: Normal, poll: PollPolicy { max_attempts: 100, interval_us: 100 } }

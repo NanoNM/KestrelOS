@@ -71,17 +71,36 @@ pub fn main(board: Board) -> ! {
         found
     };
 
+    // XH-H743：板级器件表里 `driver == "bmp388"` 的条目给出 7 位地址（0x76）。
+    #[cfg(feature = "board-xh-h743")]
+    let baro_addr: Option<u8> = {
+        let mut found = None;
+        for spec in board.devices() {
+            if spec.driver == "bmp388" {
+                if let crate::board::DeviceLink::I2c { addr7, .. } = spec.link {
+                    found = Some(addr7);
+                    break;
+                }
+            }
+        }
+        found
+    };
+
     let resources = board.split();
     #[cfg(feature = "board-kestrel-f405")]
     let crate::board::BoardResources { i2c1, .. } = resources;
-    // XH-H743（board-xh-h743）：最小路径只做 I2C1，起一个任务把 BMP388 的校准块 dump 出来
-    // （`applications/examples/xhh7app.rs`）。
+    // XH-H743（board-xh-h743）：最小路径只做 I2C1，起一个 BMP388 任务（`examples/xhh7app.rs`）。
     #[cfg(feature = "board-xh-h743")]
     let crate::board::BoardResources { i2c1 } = resources;
     #[cfg(feature = "board-xh-h743")]
-    if !xhh7app::start(i2c1) {
-        crate::kprintln!("!! xhh7app 任务创建失败");
-        crate::console::halt()
+    match baro_addr {
+        Some(addr7) => {
+            if !xhh7app::start(i2c1, addr7) {
+                crate::kprintln!("!! xhh7app 任务创建失败");
+                crate::console::halt()
+            }
+        }
+        None => crate::kprintln!("[app] Board 器件表里没有 bmp388 条目，跳过气压计任务"),
     }
     // 两个 Board 以外的构建（QEMU mock 等）：资源拆分后保持未使用，
     // 不初始化任何外设（不占引脚、不写寄存器）。

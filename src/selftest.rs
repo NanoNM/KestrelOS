@@ -3956,15 +3956,34 @@ fn check_h7_hal(tally: &mut Tally) {
     let mut d = DwtDelay;
     embedded_hal::delay::DelayNs::delay_ns(&mut d, 1_000);
 
-    let ok = gpio_ok && dup_reject && i2c_ok && dup_i2c_reject;
+    // 4) Board 导出的 HAL_DELAY（仅 board-xh-h743 构建）：用 DWT 量一次 1 ms 忙等，
+    //    期望 ≈ sysclk/1000 周期（粗容差 ±50%：DWT 读数与调度开销都不精确）。
+    #[cfg(feature = "board-xh-h743")]
+    let (board_delay_ok, delay_cycles, delay_nominal) = {
+        let mut d = crate::board::HAL_DELAY;
+        let t0 = crate::platform::current::cycles().unwrap_or(0);
+        embedded_hal::delay::DelayNs::delay_ms(&mut d, 1);
+        let t1 = crate::platform::current::cycles().unwrap_or(t0);
+        let dt = t1.wrapping_sub(t0);
+        let nominal = crate::platform::current::core_clock_hz() / 1_000;
+        let ok = dt >= nominal / 2 && dt <= nominal * 2;
+        (ok, dt, nominal)
+    };
+    #[cfg(not(feature = "board-xh-h743"))]
+    let (board_delay_ok, delay_cycles, delay_nominal) = (true, 0u32, 0u32);
+
+    let ok = gpio_ok && dup_reject && i2c_ok && dup_i2c_reject && board_delay_ok;
     crate::kprintln!(
-        "  [diag] h7_hal gpio_ok={} dup_reject={} i2c_ok={} dup_i2c_reject={} probe={} chip_id={:#04x} ok={}",
+        "  [diag] h7_hal gpio_ok={} dup_reject={} i2c_ok={} dup_i2c_reject={} probe={} chip_id={:#04x} board_delay_ok={} delay_cycles={} delay_nominal={} ok={}",
         gpio_ok,
         dup_reject,
         i2c_ok,
         dup_i2c_reject,
         probe_code,
         chip_id,
+        board_delay_ok,
+        delay_cycles,
+        delay_nominal,
         ok
     );
     tally.check("m7h.hal_stm32h743", ok);

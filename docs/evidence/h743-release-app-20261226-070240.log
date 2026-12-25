@@ -1,0 +1,26 @@
+================================
+07:02:37.477: Kestrel RTOS
+07:02:37.477: 架构：ARM Cortex-M7 / STM32H743IIT6 core board (SWD, HSE 8 MHz -> PLL 64 MHz)
+07:02:37.477: 里程碑 M1：启动成功
+07:02:37.477: ================================
+07:02:37.477: 里程碑 M2：节拍源已启动（1000 Hz）
+07:02:37.477: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+07:02:37.477: ================================================
+07:02:37.477: Kestrel 应用固件（FreeRTOS 风格 task_create API）
+07:02:37.477: 应用目录：applications/   板级：xh-h743 (STM32H743IIT6, 8 MHz HSE -> PLL1 64 MHz, RTT console)
+07:02:37.477: ================================================
+07:02:37.477: [baro] BMP388 @0x76 目标配置: Config { pressure_osr: X8, temperature_osr: X2, rate: Hz50, filter: Coeff3, mode: Normal, poll: PollPolicy { max_attempts: 100, interval_us: 100 } }
+07:02:37.477: [diag] after-init: err=0x04 status=0x10 pwr=0x03 osr=0x0b odr=0x02 cfg=0x04
+07:02:37.477: [diag] t=  50ms status=0x10 err=0x00 pwr=0x03
+07:02:37.477: [diag] t= 100ms status=0x10 err=0x00 pwr=0x03
+07:02:37.477: [diag] t= 150ms status=0x10 err=0x00 pwr=0x03
+07:02:37.477: [diag] t= 200ms status=0x10 err=0x00 pwr=0x03
+07:02:37.477: [diag] wrote pwr=0x23, readback=0x13
+07:02:37.477: [diag] A t=  50ms status=0x70 err=0x00
+07:02:37.477: [diag] A t= 100ms status=0x70 err=0x00
+07:02:37.477: [diag] A t= 150ms status=0x70 err=0x00
+07:02:37.582: [diag] A t= 200ms status=0x70 err=0x00
+07:02:37.582: [baro] BMP388 识别成功 CHIP_ID=0x50
+07:02:37.582: [baro] 温度: 30.93 °C | 气压: 103623.84 Pa
+07:02:38.603: [baro] 采样失败: BMP388 sensor operation timeout
+07:02:39.728: [baro] 采样失败: BMP388 sensor operation timeout

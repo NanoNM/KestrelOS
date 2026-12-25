@@ -47,7 +47,7 @@ pub use devices::{DEVICES, DeviceLink, DeviceSpec};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::hal::stm32h743::I2c as HalI2c;
+use crate::hal::stm32h743::{DwtDelay, I2c as HalI2c};
 use crate::platform::config::I2cConfig;
 use crate::platform::stm32h743::i2c;
 
@@ -63,6 +63,17 @@ pub type HalI2cBus = HalI2c;
 
 /// 本板 I2C 的错误类型：HAL 统一错误 [`HalError`].
 pub type HalI2cError = crate::hal::HalError;
+
+/// 本板 HAL 的阻塞延时类型（DWT 周期计数器忙等，`Copy`；实现 `embedded_hal::delay::DelayNs`）。
+///
+/// 与 F405 板同名同语义（`boards/kestrel_f405` 的 `HalDelay`）：频率取
+/// `platform::core_clock_hz()`（H743 上就是 `clock::sysclk_hz()`），所以 64 MHz / 以后的
+/// 更高频方案都不用改这里。驱动只需要 `DelayNs` 的对象，例如
+/// `Bmp388::new(dev, HAL_DELAY, cfg)`。
+pub type HalDelay = DwtDelay;
+
+/// 本板 HAL 延时类型的一个值（`DwtDelay` 是单元结构体；类型别名不能当值用，所以这里给常量）。
+pub const HAL_DELAY: HalDelay = DwtDelay;
 
 /// 本人才可获取一次的板级资源令牌。
 ///
