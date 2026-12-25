@@ -18,9 +18,9 @@
 9. **回归口径（用户 2026-12-24 新规定）**：**不修改内核的改动不再做 QEMU RISC-V 回归测试**。判定：diff 触达 `src/kernel/`、`src/arch/`、`src/tasks.rs`、`src/runtime.rs` 或 RISC-V 端口代码 → 仍跑 `./run.sh --arch riscv --selftest`；只改 HAL/Board/Driver/Application/文档/脚本 → **不跑** RISC-V 回归（QEMU ARM 与实机按改动范围照常）。历史 RISC-V 证据保留在 §4。
 
 <!-- STATUS:AUTOGEN:BEGIN -->
-- 状态生成时间：2026-12-26 07:02 (Asia/Shanghai)
+- 状态生成时间：2026-12-26 07:34 (Asia/Shanghai)
 - 分支：`refactor/architecture-m1`
-- Commit（区块生成时的 HEAD 快照）：`dba9255`（`dba925515c057d8f584b22b421ee6e1740cdfbd0`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
+- Commit（区块生成时的 HEAD 快照）：`c444d3a`（`c444d3a50dfed12c75d02bbbc8bf6efe8fdbfc2c`）；之后的 docs-only 提交不改变被测源码 commit（见 §1）
 - 版本：`0.1.0`（无 git tag；正式发布时在 `CHANGELOG.md` 建条目并打 tag）
 - 权威入口：`STATUS.md`（本文件）
 - 最近测试结果（来自 `docs/evidence/results.jsonl`，机器记录，仅供参照；§3–§6 为人工整理的行）：
@@ -40,7 +40,7 @@
     - f405 / release / iwdg-neg：PASS（commit eaef34a，2026-12-23，日志 `docs/evidence/f405-iwdg-neg-d-2026-12-23.log`）
     - qemu-arm / debug / app：ran（commit 0a5b827，2026-12-24，日志 `docs/evidence/qemu-arm-app-my-led-removed-2026-12-24.log`）
     - qemu-riscv / debug / app：ran（commit 0a5b827，2026-12-24，日志 `docs/evidence/qemu-riscv-app-my-led-removed-2026-12-24.log`）
-    - h743 / release / app：ran（commit dba9255，2026-12-26，日志 `docs/evidence/h743-release-app-20261226-070240.log`）
+    - h743 / release / app：ran（commit dba9255，2026-12-26，日志 `docs/evidence/h743-release-app-20261226-072313.log`）
 <!-- STATUS:AUTOGEN:END -->
 
 ## 1. 当前版本、分支、Commit
