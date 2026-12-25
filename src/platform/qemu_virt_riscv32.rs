@@ -158,7 +158,28 @@ pub use crate::arch::riscv32::console::{UART0_BASE, UART_LSR, UART_THR};
 /// 6. `mstatus.MIE = 1`：全局放行。从这一刻起 tick 开始交付。
 ///
 /// 调用时运行在引导栈（`_start` 设置的 `_stack_top`）上、机器模式、中断关闭。
+/// 平台默认时钟声明（无 Board 的构建）。
+///
+/// ARCH-PORT-001 S1：本平台核心时钟与 CLINT 时基（10 MHz）由 QEMU 模型固定，因此
+/// `hse_hz`/`sysclk_hz` 不参与配置；只消费 `tick_hz`（并校验其整除 10 MHz 时基）。
+pub const DEFAULT_CLOCK: crate::platform::config::ClockSpec = crate::platform::config::ClockSpec {
+    hse_hz: 0,
+    sysclk_hz: 0,
+    tick_hz: TARGET_TICK_HZ,
+};
+
+/// 平台初始化（旧入口，等价于 `init_with(&DEFAULT_CLOCK)`）。
 pub fn init() {
+    init_with(&DEFAULT_CLOCK)
+}
+
+/// 平台初始化：注册端口钩子、注入 tick 频率、启动节拍定时器。不阻塞。
+///
+/// ARCH-PORT-001 S1：接受板级 [`ClockSpec`]，只使用 `tick_hz`（`hse_hz`/`sysclk_hz` 被忽略，
+/// 因为 QEMU virt 的时基由模型固定为 10 MHz）；tick 必须整除时基，否则明确报错停机。
+///
+/// 调用时运行在引导栈（`_start` 设置的 `_stack_top`）上、机器模式、中断关闭。
+pub fn init_with(spec: &crate::platform::config::ClockSpec) {
     // 1. 内核 ↔ 端口的函数指针契约。
     crate::kernel::port::install(
         cpu::request_switch,
@@ -166,14 +187,30 @@ pub fn init() {
         cpu::irq_restore,
     );
 
+    // 板级 tick 必须整除 CLINT 时基（10 MHz）且间隔装得进 u32；
+    // 否则明确报错停机（不静默用错节拍）。
+    let tick = spec.tick_hz;
+    let interval = if tick != 0 && TIMEBASE_HZ % tick as u64 == 0 {
+        (TIMEBASE_HZ / tick as u64) as u32
+    } else {
+        0
+    };
+    if spec.validate().is_err() || interval == 0 || interval > u32::MAX / 2 {
+        crate::kprintln!(
+            "!! 时钟配置不被 QEMU virt (RISC-V) 平台支持（tick_hz={}）：tick 必须整除 10 MHz 时基",
+            tick
+        );
+        crate::console::halt()
+    }
+
     // 2. 时间语义的换算基准（平台注入，内核不硬编码）。
-    time::set_ticks_per_second(TARGET_TICK_HZ);
+    time::set_ticks_per_second(tick);
 
     // 3. 陷阱向量：direct 模式，指向 arch 层的 trap_entry。
     cpu::init_trap_vector();
 
     // 4. 机器定时器：地址与间隔由本平台给出，架构层只按值装填。
-    cpu::init_timer(MTIME_ADDR, MTIMECMP0_ADDR, TIMER_INTERVAL_TICKS);
+    cpu::init_timer(MTIME_ADDR, MTIMECMP0_ADDR, interval);
 
     // 5/6. 先开中断源、再开全局中断。
     cpu::enable_timer_interrupt();

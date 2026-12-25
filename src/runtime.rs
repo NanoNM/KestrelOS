@@ -34,7 +34,12 @@ pub fn boot() -> ! {
     crate::kprintln!("{}", RULE_HEAVY);
 
     // 平台初始化：注册钩子、配置优先级、启动节拍源。
-    crate::platform::current::init();
+    //
+    // ARCH-PORT-001 S1（P-01）：时钟/节拍的事实源是 **Board 的 `CLOCK`**（编译期常量，不需要
+    // `Board::claim`），因此这里在`Board::claim()` 之前就能把它传给平台 —— 初始化顺序不变。
+    // 没有 Board 的构建（selftest / realtime / negative / demo）用平台 `DEFAULT_CLOCK`
+    // （取值与改造前的平台常量一致）。
+    crate::platform::current::init_with(&boot_clock());
     // M2-09：安装"任务退出资源回收"钩子（在启动任何任务之前；它只登记函数指针，
     // 不依赖调度器）。未启用 HAL 的构建不做任何事。
     #[cfg(feature = "hal")]
@@ -90,6 +95,22 @@ pub fn boot() -> ! {
     ))]
     {
         crate::demo::start()
+    }
+}
+
+/// 本次构建的时钟声明（ARCH-PORT-001 S1）。
+///
+/// - 有 Board 的构建：`board::CLOCK`（**唯一时钟事实源**，`boards/<board>/config.rs` 声明）；
+/// - 无 Board 的构建（selftest / realtime / negative / demo）：平台 `DEFAULT_CLOCK`
+///   （取值与改造前的平台常量一致）。
+fn boot_clock() -> crate::platform::config::ClockSpec {
+    #[cfg(any(feature = "board-kestrel-f405", feature = "board-qemu-mock"))]
+    {
+        crate::board::CLOCK
+    }
+    #[cfg(not(any(feature = "board-kestrel-f405", feature = "board-qemu-mock")))]
+    {
+        crate::platform::current::DEFAULT_CLOCK
     }
 }
 

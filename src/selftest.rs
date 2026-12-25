@@ -3386,7 +3386,7 @@ fn check_clock_tree(tally: &mut Tally) {
         && info.pclk1_hz == clock::PCLK1_PLL_HZ
         && info.pclk2_hz == clock::PCLK2_PLL_HZ;
     let fallback_ok = clock::selftest_fallback_probe();
-    let after_fallback = clock::init();
+    let after_fallback = clock::init(&crate::platform::stm32f4::DEFAULT_CLOCK);
     let restored = after_fallback.is_ok() && clock::sysclk_hz() == clock::SYSCLK_PLL_HZ;
 
     // H3：DWT 实测。取一段**节拍数已知**的窗口：记下 DWT 与 `ticks()`，忙等到节拍前进
@@ -3646,6 +3646,28 @@ fn check_unprivileged_app(tally: &mut Tally) {
 ///
 /// 每个用例结束时都确保辅助任务回到"已阻塞"的静止状态，下一个用例才能从确定
 /// 的状态开始。
+/// ARCH-PORT-001 S1（P-01）：`ClockSpec::validate` 的纯逻辑断言（与平台无关，双 ISA 可跑）。
+///
+/// 覆盖：合法（F405 板 8 MHz→168 MHz/1 kHz、QEMU mock 平台固定时钟/200 Hz、纯 HSI 16 MHz/1 kHz）
+/// + 4 类非法（tick=0、sysclk<tick、sysclk 不能整除 tick、SysTick reload 越界）。
+fn check_clock_spec_validation(tally: &mut Tally) {
+    use crate::platform::config::{ClockSpec, ClockSpecError};
+    let board = ClockSpec { hse_hz: 8_000_000, sysclk_hz: 168_000_000, tick_hz: 1_000 };
+    let fixed = ClockSpec { hse_hz: 0, sysclk_hz: 0, tick_hz: 200 };
+    let hsi = ClockSpec { hse_hz: 0, sysclk_hz: 16_000_000, tick_hz: 1_000 };
+    let ok = board.validate().is_ok()
+        && fixed.validate().is_ok()
+        && hsi.validate().is_ok()
+        && ClockSpec { hse_hz: 0, sysclk_hz: 0, tick_hz: 0 }.validate() == Err(ClockSpecError::TickZero)
+        && ClockSpec { hse_hz: 0, sysclk_hz: 100, tick_hz: 200 }.validate()
+            == Err(ClockSpecError::SysclkBelowTick)
+        && ClockSpec { hse_hz: 0, sysclk_hz: 1_000, tick_hz: 300 }.validate()
+            == Err(ClockSpecError::SysclkNotMultipleOfTick)
+        && ClockSpec { hse_hz: 0, sysclk_hz: 0x2000_0000, tick_hz: 1 }.validate()
+            == Err(ClockSpecError::ReloadTooBig);
+    tally.check("m1.clock_spec_validation", ok);
+}
+
 extern "C" fn orch_entry() -> ! {
     let mut tally = Tally { passed: 0, total: 0 };
 
@@ -4440,6 +4462,8 @@ extern "C" fn orch_entry() -> ! {
     check_tick_load(&mut tally);
     // M3-2：事件组 / 邮箱 / PerCpu（双 ISA，单任务即可验证语义与超时）。
     check_m3_kernel(&mut tally);
+    // ARCH-PORT-001 S1：ClockSpec 合法性纯函数（双 ISA；板级时钟声明的校验逻辑）。
+    check_clock_spec_validation(&mut tally);
     // M3-3：HAL 统一等待语义（有界自旋 vs 任务阻塞；双 ISA，无外设依赖）。
     #[cfg(feature = "hal")]
     check_m3_hal_block(&mut tally);

@@ -37,6 +37,34 @@
 
 use core::fmt::{self, Write};
 
+// ---------------------------------------------------------------------------
+// ARCH-PORT-001 S1（P-18）：**控制台后端的唯一事实源是 `platform::CONSOLE`**。
+//
+// 下面每个 `backend_write` 分支都带一条编译期断言：分发的 `cfg` 必须与平台声明的后端一致，
+// 否则**编译失败**（而不是"平台说 RTT、实际走了半主机"这类静默不一致）。
+// ---------------------------------------------------------------------------
+
+#[cfg(all(
+    feature = "arch-armv7m",
+    not(any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405"))
+))]
+const _: () = assert!(matches!(
+    crate::platform::CONSOLE,
+    crate::platform::ConsoleBackend::Semihosting
+));
+
+#[cfg(any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405"))]
+const _: () = assert!(matches!(
+    crate::platform::CONSOLE,
+    crate::platform::ConsoleBackend::Rtt
+));
+
+#[cfg(feature = "arch-riscv32")]
+const _: () = assert!(matches!(
+    crate::platform::CONSOLE,
+    crate::platform::ConsoleBackend::Uart
+));
+
 /// 后端写入：把一段 UTF-8 文本送到当前平台声明的控制台后端。
 ///
 /// 分发按 `platform::CONSOLE`（平台保存的抽象选择）在**编译期**完成：每个分支都

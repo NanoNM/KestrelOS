@@ -50,7 +50,7 @@ mod devices;
 mod peripherals;
 mod pins;
 
-pub use config::BoardConfig;
+pub use config::{BoardConfig, CLOCK};
 pub use devices::{DEVICES, DeviceLink, DeviceSpec};
 
 use core::sync::atomic::{AtomicBool, Ordering};

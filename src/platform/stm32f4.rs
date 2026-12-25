@@ -135,15 +135,36 @@ pub fn resolve(pin: crate::platform::Pin) -> Option<crate::platform::PinMap> {
 // 平台初始化
 // ---------------------------------------------------------------------------
 
-/// 平台初始化：安装内核钩子 → 设节拍频率 → 打开 MPU/MemManage → 配中断优先级 → 启动
-/// SysTick。
+/// 平台默认时钟声明（无 Board 的构建：selftest / realtime / negative / demo）。
+///
+/// ARCH-PORT-001 S1：**有 Board 的构建以 Board 的 `CLOCK` 常量为唯一时钟事实源**（`runtime::boot`
+/// 传给 [`init_with`]）；本常量只用于没有 Board 的构建，取值与改造前的平台常量完全一致
+/// （HSE 8 MHz → PLL 168 MHz，节拍 1 kHz）→ F405/F407 兼容。
+pub const DEFAULT_CLOCK: crate::platform::config::ClockSpec = crate::platform::config::ClockSpec {
+    hse_hz: clock::HSE_HZ,
+    sysclk_hz: clock::SYSCLK_PLL_HZ,
+    tick_hz: TARGET_TICK_HZ,
+};
+
+/// 平台初始化（旧入口，等价于 `init_with(&DEFAULT_CLOCK)`；保留以兼容既有调用点）。
+pub fn init() {
+    init_with(&DEFAULT_CLOCK)
+}
+
+/// 平台初始化：安装内核钩子 → 按板级 [`ClockSpec`] 配置时钟树 → 设节拍频率 → 打开 MPU/FPU
+/// → 配中断优先级 → 启动 SysTick。
+///
+/// # 参数
+///
+/// `clock` 是 Board 声明的时钟（或 [`DEFAULT_CLOCK`]）；本平台支持 `8 MHz HSE → 168 MHz`
+/// 与纯 HSI `16 MHz`，其它组合由 [`clock::init`] 返回 `UnsupportedSpec` 并回退 HSI。
 ///
 /// # 顺序
 ///
 /// 与其它平台相同：钩子先于任何中断；节拍频率先于 SysTick；中断优先级先于使能。
 /// **这里不碰任何 GPIO**：平台只提供引脚标号 → 寄存器地址的映射（[`resolve`]），
 /// 用哪根引脚、怎么用，都是用户代码（`user/`）的事。
-pub fn init() {
+pub fn init_with(spec: &crate::platform::config::ClockSpec) {
     let mut cp: Peripherals = Peripherals::take().expect(text::ASSERT_PERIPHERALS_TAKEN);
 
     crate::kernel::port::install(
@@ -154,12 +175,12 @@ pub fn init() {
     // M2-05：注册 ISR/task 上下文判别（HAL BusLock 等在 ISR 中拒绝阻塞原语）。
     crate::kernel::port::install_in_isr(armv7m::irq::in_isr);
 
-    // H1/H2：时钟树 HSE 8 MHz → PLL → 168 MHz（AHB 168 / APB1 42 / APB2 84）。任何一步
-    // 超时都回退 HSI 16 MHz（系统仍可运行，节拍按实际频率重装）。此时尚未开中断。
-    let _ = clock::init();
+    // H1/H2：时钟树按板级声明配置（HSE 8 MHz → PLL → 168 MHz；纯 HSI 16 MHz；失败回退 HSI）。
+    // 尚未开中断。
+    let _ = clock::init(spec);
     let sysclk_hz = clock::sysclk_hz();
 
-    time::set_ticks_per_second(TARGET_TICK_HZ);
+    time::set_ticks_per_second(spec.tick_hz);
 
     // Cortex-M4 的 MPU 区域数由代码运行时从 MPU_TYPE 读取（F407 = 8）。打开后对特权
     // 访问行为中性（PRIVDEFENA），护栏需按需安装；本端口尚未做 MPU 实机负向测试。
@@ -172,8 +193,8 @@ pub fn init() {
     // 启动 DWT 周期计数器（纯测量设施：不参与调度；H3 用它做频率校准）。
     armv7m::cpu::enable_cycle_counter();
 
-    // SysTick 重装值按**实际** SYSCLK 计算（168 MHz → 167999；回退 HSI → 15999）。
-    let reload = (sysclk_hz / TARGET_TICK_HZ).saturating_sub(1);
+    // SysTick 重装值按**实际** SYSCLK 与板级节拍计算（168 MHz → 167999；回退 HSI → 15999）。
+    let reload = (sysclk_hz / spec.tick_hz.max(1)).saturating_sub(1);
     armv7m::init_tick_timer(&mut cp.SYST, reload);
 }
 

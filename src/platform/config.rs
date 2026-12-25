@@ -159,3 +159,61 @@ pub type SpiConfig = crate::platform::stm32f4::spi::Config;
 /// DMA 配置别名：唯一结构定义在 [`crate::platform::stm32f4::dma::Config`]。
 #[cfg(any(feature = "platform-stm32f405", feature = "platform-stm32f407"))]
 pub type DmaConfig = crate::platform::stm32f4::dma::Config;
+
+// ---------------------------------------------------------------------------
+// ARCH-PORT-001 S1（P-01）：板级时钟声明（Board → Runtime → Platform 的唯一时钟事实源）
+// ---------------------------------------------------------------------------
+
+/// 板级时钟声明：`Board` 声明 → `runtime::boot` 传给 `Platform`（`init_with`）。
+///
+/// 约定：
+/// - `hse_hz == 0`：不使用外部晶振（只用芯片内部 RC）；
+/// - `sysclk_hz == 0`：由平台固定时钟决定（仅仿真平台使用；真实芯片平台要求给出具体值）；
+/// - `tick_hz`：系统节拍频率（传给 `kernel::time::set_ticks_per_second`）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ClockSpec {
+    /// 外部晶振频率（Hz）；0 = 不用外部晶振。
+    pub hse_hz: u32,
+    /// 目标 SYSCLK（Hz）；0 = 平台固定时钟。
+    pub sysclk_hz: u32,
+    /// 系统节拍频率（Hz）。
+    pub tick_hz: u32,
+}
+
+/// [`ClockSpec`] 的校验错误（平台无关部分；平台相关支持性由各平台的 `spec_supported` 判定）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClockSpecError {
+    /// `tick_hz == 0`。
+    TickZero,
+    /// `sysclk_hz` 小于 `tick_hz`。
+    SysclkBelowTick,
+    /// `sysclk_hz` 不能被 `tick_hz` 整除（节拍会长期漂移）。
+    SysclkNotMultipleOfTick,
+    /// SysTick 重装值 `sysclk_hz / tick_hz - 1` 超出 24 位。
+    ReloadTooBig,
+    /// 该时钟组合不被平台支持（例如 PLL 不能产生该 SYSCLK）。
+    Unsupported,
+}
+
+impl ClockSpec {
+    /// 平台无关的合法性校验（`const`：可在 Board 里做编译期断言）。
+    pub const fn validate(&self) -> Result<(), ClockSpecError> {
+        if self.tick_hz == 0 {
+            return Err(ClockSpecError::TickZero);
+        }
+        if self.sysclk_hz == 0 {
+            // 平台固定时钟：只要求 tick 非零（平台另做整除/范围校验）。
+            return Ok(());
+        }
+        if self.sysclk_hz < self.tick_hz {
+            return Err(ClockSpecError::SysclkBelowTick);
+        }
+        if self.sysclk_hz % self.tick_hz != 0 {
+            return Err(ClockSpecError::SysclkNotMultipleOfTick);
+        }
+        if self.sysclk_hz / self.tick_hz - 1 > 0x00FF_FFFF {
+            return Err(ClockSpecError::ReloadTooBig);
+        }
+        Ok(())
+    }
+}

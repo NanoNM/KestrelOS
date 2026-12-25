@@ -17,7 +17,7 @@ compile_error!("board-qemu-mock 需要 hal feature（使用 hal::mock 引脚）"
 mod config;
 mod pins;
 
-pub use config::BoardConfig;
+pub use config::{BoardConfig, CLOCK};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

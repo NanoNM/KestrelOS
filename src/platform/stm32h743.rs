@@ -111,15 +111,31 @@ pub fn resolve(pin: crate::platform::Pin) -> Option<crate::platform::PinMap> {
 // 平台初始化
 // ---------------------------------------------------------------------------
 
-/// 平台初始化：安装内核钩子 → 设节拍频率 → 打开 MPU/MemManage → 配中断优先级 → 启动
-/// SysTick。
+/// 平台默认时钟声明（无 Board 的构建）。
 ///
-/// # 顺序
-///
-/// 与 QEMU 平台相同：钩子先于任何中断；节拍频率先于 SysTick；中断优先级先于使能。
-/// **这里不碰任何 GPIO**：平台只提供引脚标号 → 寄存器地址的映射
-/// （[`resolve`]），用哪根引脚、怎么用，都是用户代码（`user/`）的事。
+/// ARCH-PORT-001 S1：本平台**没有 PLL/外部晶振支持**，只接受 `hse_hz == 0` 且
+/// `sysclk_hz ∈ {0, 64 MHz}`；其它组合 → `UnsupportedSpec`（不改硬件、直接报错）。
+pub const DEFAULT_CLOCK: crate::platform::config::ClockSpec = crate::platform::config::ClockSpec {
+    hse_hz: 0,
+    sysclk_hz: CORE_CLOCK_HZ,
+    tick_hz: TARGET_TICK_HZ,
+};
+
+/// 该时钟声明是否被本平台支持（Board 可用它做编译期断言）。
+pub const fn spec_supported(spec: &crate::platform::config::ClockSpec) -> bool {
+    spec.hse_hz == 0 && (spec.sysclk_hz == 0 || spec.sysclk_hz == CORE_CLOCK_HZ)
+}
+
+/// 平台初始化（旧入口，等价于 `init_with(&DEFAULT_CLOCK)`）。
 pub fn init() {
+    init_with(&DEFAULT_CLOCK)
+}
+
+/// 平台初始化：安装内核钩子 → 设节拍频率 → 打开 MPU/FPU → 配中断优先级 → 启动 SysTick。
+///
+/// ARCH-PORT-001 S1：接受板级 [`ClockSpec`]，但本平台只支持固定的 HSI 64 MHz（无 PLL）；
+/// 不支持的组合会 `fail_fast`（不静默用错时钟）。
+pub fn init_with(spec: &crate::platform::config::ClockSpec) {
     let mut cp: Peripherals = Peripherals::take().expect(text::ASSERT_PERIPHERALS_TAKEN);
 
     crate::kernel::port::install(
@@ -132,7 +148,23 @@ pub fn init() {
     // reclaim 的“仅任务上下文登记”守卫都会失效。
     crate::kernel::port::install_in_isr(armv7m::irq::in_isr);
 
-    time::set_ticks_per_second(TARGET_TICK_HZ);
+    // 板级时钟声明必须被本平台支持（无 PLL：只接受 HSI 64 MHz）且 tick 能整除 64 MHz；
+    // 否则明确报错停机（不静默用错时钟）。
+    if spec.validate().is_err()
+        || !spec_supported(spec)
+        || spec.tick_hz == 0
+        || CORE_CLOCK_HZ % spec.tick_hz != 0
+    {
+        crate::kprintln!(
+            "!! 时钟配置不被 STM32H743 平台支持（hse_hz={} sysclk_hz={} tick_hz={}）：本平台仅支持 HSI 64 MHz",
+            spec.hse_hz,
+            spec.sysclk_hz,
+            spec.tick_hz
+        );
+        crate::console::halt()
+    }
+
+    time::set_ticks_per_second(spec.tick_hz);
 
     // Cortex-M7 的 MPU 区域数由代码运行时从 MPU_TYPE 读取（M7 = 16）。打开后对特权
     // 访问行为中性（PRIVDEFENA），护栏需按需安装；本端口尚未做 MPU 实机负向测试。
@@ -145,7 +177,7 @@ pub fn init() {
     // 启动 DWT 周期计数器（纯测量设施：不参与调度，关掉也不影响运行）。
     armv7m::cpu::enable_cycle_counter();
 
-    armv7m::init_tick_timer(&mut cp.SYST, reload_value());
+    armv7m::init_tick_timer(&mut cp.SYST, (CORE_CLOCK_HZ / spec.tick_hz).saturating_sub(1));
 }
 
 /// 平台/架构显示名（启动横幅用）。

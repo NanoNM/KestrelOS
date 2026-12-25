@@ -164,7 +164,24 @@ pub const fn reload_value() -> u32 {
 // 平台初始化
 // ---------------------------------------------------------------------------
 
-/// 初始化 QEMU `mps2-an386` 平台：时钟、中断优先级、SysTick。
+/// 平台默认时钟声明（无 Board 的构建）。
+///
+/// ARCH-PORT-001 S1：本平台核心时钟固定 25 MHz（QEMU 模型），因此 `hse_hz`/`sysclk_hz`
+/// 不参与配置；只消费 `tick_hz`（作为节拍频率并校验其整除 25 MHz）。
+pub const DEFAULT_CLOCK: crate::platform::config::ClockSpec = crate::platform::config::ClockSpec {
+    hse_hz: 0,
+    sysclk_hz: 0,
+    tick_hz: TARGET_TICK_HZ,
+};
+
+/// 平台初始化（旧入口，等价于 `init_with(&DEFAULT_CLOCK)`）。
+pub fn init() {
+    init_with(&DEFAULT_CLOCK)
+}
+
+/// 平台初始化：安装内核钩子 → 设节拍频率 → 打开 MPU/FPU → 配中断优先级 → 启动 SysTick。
+///
+/// 初始化 QEMU `mps2-an386` 平台：节拍（按板级 `tick_hz`）、中断优先级、SysTick。
 ///
 /// # 调用顺序（不可颠倒）
 ///
@@ -188,7 +205,9 @@ pub const fn reload_value() -> u32 {
 /// 函数结束时 `Peripherals` 结构体会被 drop，但 `SYST`/`SCB` 只是零大小的寄存器
 /// 访问代理，drop 不会写任何寄存器，也不会关闭已配置的定时器。中断会继续按
 /// 配置触发。
-pub fn init() {
+/// ARCH-PORT-001 S1：接受板级 [`ClockSpec`]（只使用 `tick_hz`；`hse_hz`/`sysclk_hz` 被忽略，
+/// 因为 QEMU mps2-an386 的核心时钟由模型固定为 25 MHz）。tick 必须整除核心时钟。
+pub fn init_with(spec: &crate::platform::config::ClockSpec) {
     let mut cp: Peripherals = Peripherals::take().expect(text::ASSERT_PERIPHERALS_TAKEN);
 
     // 先安装内核对端口的函数指针契约（请求切换 + 临界区），再启动任何中断。
@@ -202,9 +221,18 @@ pub fn init() {
     // M2-05：与 STM32F4 平台一致的上下文判别钩子（QEMU ARM 同属 ARMv7-M）。
     crate::kernel::port::install_in_isr(armv7m::irq::in_isr);
 
+    // 板级时钟声明必须给出能被 25 MHz 整除的 tick；否则明确报错停机（不静默用错节拍）。
+    if spec.validate().is_err() || spec.tick_hz == 0 || CORE_CLOCK_HZ % spec.tick_hz != 0 {
+        crate::kprintln!(
+            "!! 时钟配置不被 QEMU mps2-an386 平台支持（tick_hz={}）：tick 必须整除 25 MHz",
+            spec.tick_hz
+        );
+        crate::console::halt()
+    }
+
     // 先注入换算基准：内核据此把 tick 换算成毫秒。
-    // 内核不硬编码 1000，因为节拍频率是平台选择（见 TARGET_TICK_HZ 文档）。
-    time::set_ticks_per_second(TARGET_TICK_HZ);
+    // 内核不硬编码 1000，因为节拍频率是平台/板选择（见 TARGET_TICK_HZ 文档）。
+    time::set_ticks_per_second(spec.tick_hz);
 
     // M7 切片：打开 MPU（PRIVDEFENA）与 MemManage。实测 MPU_TYPE=0x800（8 个区域）。
     // 打开后对既有特权访问行为中性（未被区域覆盖的地址走默认映射），护栏由
@@ -219,7 +247,7 @@ pub fn init() {
 
     // 启动节拍。reload 由本平台按自己的时钟算出，架构层只负责按值配置，
     // 不知道 25 MHz 这件事 —— 这正是分层的目的。
-    armv7m::init_tick_timer(&mut cp.SYST, reload_value());
+    armv7m::init_tick_timer(&mut cp.SYST, (CORE_CLOCK_HZ / spec.tick_hz).saturating_sub(1));
 }
 
 // ---------------------------------------------------------------------------

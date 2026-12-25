@@ -21,6 +21,8 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
+use crate::platform::config::ClockSpec;
+
 /// 内部 HSI 频率（复位默认 SYSCLK）。
 pub const HSI_HZ: u32 = 16_000_000;
 /// 板载 HSE 晶振频率：**用户 2026-12-20 确认 F405 板为 8 MHz**（F4 的 HSE 范围 4–26 MHz）。
@@ -38,6 +40,52 @@ pub const PCLK1_PLL_HZ: u32 = HCLK_PLL_HZ / 4;
 pub const PCLK2_PLL_HZ: u32 = HCLK_PLL_HZ / 2;
 /// 168 MHz 所需的 Flash 等待周期（3.3 V 供电档）。
 pub const FLASH_LATENCY_168MHZ: u32 = 5;
+
+/// PLL 方案（由板级 [`ClockSpec`] 推导；`hse_hz == 0` 表示纯 HSI、不使用 PLL）。
+///
+/// ARCH-PORT-001 S1（P-01）：`HSE_HZ`/`PLL_*`/`SYSCLK_PLL_HZ` 仍是**默认板**（F405/F407 = 8 MHz →
+/// 168 MHz）的取值来源（供 `DEFAULT_CLOCK` 引用），但 `init*` 不再直接使用这些常量，而是用
+/// [`plan_for`] 按传入的 `ClockSpec` 取方案。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ClockPlan {
+    /// 外部晶振频率（0 = 纯 HSI）。
+    pub hse_hz: u32,
+    /// 目标 SYSCLK。
+    pub sysclk_hz: u32,
+    /// PLL M/N/P/Q（纯 HSI 时为 0）。
+    pub m: u32,
+    pub n: u32,
+    pub p: u32,
+    pub q: u32,
+}
+
+/// 由板级时钟声明推导 PLL 方案。当前支持的组合：
+/// - `hse 8 MHz → SYSCLK 168 MHz`（F405/F407 板：HSE + PLL，M=8/N=336/P=2/Q=7）；
+/// - `hse 0（纯 HSI）→ SYSCLK 16 MHz`（无外部晶振）。
+///
+/// 其余组合返回 `None` → [`spec_supported`] 为 `false`（Board 的编译期断言会拦住；运行期
+/// 走 `ClockError::UnsupportedSpec` 并回退 HSI）。
+pub const fn plan_for(spec: &ClockSpec) -> Option<ClockPlan> {
+    if spec.hse_hz == HSE_HZ && spec.sysclk_hz == SYSCLK_PLL_HZ {
+        return Some(ClockPlan {
+            hse_hz: HSE_HZ,
+            sysclk_hz: SYSCLK_PLL_HZ,
+            m: PLL_M,
+            n: PLL_N,
+            p: PLL_P,
+            q: PLL_Q,
+        });
+    }
+    if spec.hse_hz == 0 && spec.sysclk_hz == HSI_HZ {
+        return Some(ClockPlan { hse_hz: 0, sysclk_hz: HSI_HZ, m: 0, n: 0, p: 0, q: 0 });
+    }
+    None
+}
+
+/// 该时钟声明是否被 STM32F4 平台支持（Board 用它做编译期断言）。
+pub const fn spec_supported(spec: &ClockSpec) -> bool {
+    plan_for(spec).is_some()
+}
 
 const RCC_BASE: u32 = 0x4002_3800;
 const RCC_CR: u32 = RCC_BASE + 0x00;
@@ -82,6 +130,8 @@ pub enum ClockError {
     PllTimeout,
     /// `SWS` 在超时内没有切到 PLL。
     SwitchTimeout,
+    /// 板级 `ClockSpec` 不合法或本平台不支持该组合（`ARCH-PORT-001 S1`；已回退 HSI）。
+    UnsupportedSpec,
 }
 
 /// 运行期时钟树读数。
@@ -230,13 +280,28 @@ pub fn enter_hsi_fallback() {
     SOURCE.store(source_code(ClockSource::HsiFallback), Ordering::Release);
 }
 
-/// 用默认超时初始化时钟树：HSE 8 MHz → PLL → 168 MHz（AHB 168 / APB1 42 / APB2 84）。
-pub fn init() -> Result<ClockInfo, ClockError> {
-    init_with_timeout(DEFAULT_TIMEOUT_ITERS)
+/// 用默认超时初始化时钟树（ARCH-PORT-001 S1：按板级 [`ClockSpec`] 推导方案；
+/// 默认板 = HSE 8 MHz → PLL → 168 MHz / AHB 168 / APB1 42 / APB2 84）。
+pub fn init(spec: &ClockSpec) -> Result<ClockInfo, ClockError> {
+    init_with_timeout(spec, DEFAULT_TIMEOUT_ITERS)
 }
 
-/// H1/H2：带超时的时钟树初始化。任何一步失败都会回退到 HSI 16 MHz 并返回对应错误。
-pub fn init_with_timeout(timeout: u32) -> Result<ClockInfo, ClockError> {
+/// H1/H2：带超时的时钟树初始化。任何一步失败（含 `ClockSpec` 不支持）都会回退到
+/// HSI 16 MHz 并返回对应错误。
+///
+/// `spec.sysclk_hz == 0` 不适用于本平台（真实芯片要求给出具体目标频率）→ `UnsupportedSpec`。
+pub fn init_with_timeout(spec: &ClockSpec, timeout: u32) -> Result<ClockInfo, ClockError> {
+    // 0) 先按板级声明推导方案；非法/不支持的组合直接回退并报错（不在寄存器上乱试）。
+    let plan = match spec.validate() {
+        Ok(()) => plan_for(spec),
+        Err(_) => None,
+    };
+    let Some(plan) = plan else {
+        enter_hsi_fallback();
+        LAST_ERROR.store(4, Ordering::Release);
+        return Err(ClockError::UnsupportedSpec);
+    };
+
     // 1) 若在 PLL 上：先切回 HSI，再关 PLL（改 PLLCFGR 的硬性前提）。
     if (rd(RCC_CFGR) >> 2) & 0x3 != SW_HSI {
         let cfgr = rd(RCC_CFGR);
@@ -253,6 +318,15 @@ pub fn init_with_timeout(timeout: u32) -> Result<ClockInfo, ClockError> {
     if cr & CR_HSION == 0 {
         wr(RCC_CR, cr | CR_HSION);
         let _ = wait_set(RCC_CR, CR_HSIRDY, DEFAULT_TIMEOUT_ITERS);
+    }
+
+    // 1.5) 纯 HSI 方案（无外部晶振）：不需要 HSE/PLL，保持 0 WS。
+    if plan.hse_hz == 0 {
+        wr(FLASH_ACR, FLASH_ACR_DEFAULT);
+        SYSCLK_HZ.store(HSI_HZ, Ordering::Release);
+        SOURCE.store(source_code(ClockSource::Hsi), Ordering::Release);
+        LAST_ERROR.store(0, Ordering::Release);
+        return Ok(info());
     }
 
     // 2) 开 HSE 等 HSERDY（有界等待）。
@@ -274,19 +348,19 @@ pub fn init_with_timeout(timeout: u32) -> Result<ClockInfo, ClockError> {
         return Err(ClockError::HseTimeout);
     }
 
-    // 4) 写 PLLCFGR：PLLSRC=HSE(bit22)、PLLM/PLLN/PLLP/PLLQ。
+    // 4) 写 PLLCFGR：PLLSRC=HSE(bit22)、PLLM/PLLN/PLLP/PLLQ（取自已校验的 ClockPlan）。
     //    PLLP 编码：00 = /2，01 = /4，10 = /6，11 = /8。
-    let p_bits = match PLL_P {
+    let p_bits = match plan.p {
         2 => 0b00,
         4 => 0b01,
         6 => 0b10,
         _ => 0b11,
     };
-    let pllcfgr = (PLL_M & 0x3F)
-        | ((PLL_N & 0x1FF) << 6)
+    let pllcfgr = (plan.m & 0x3F)
+        | ((plan.n & 0x1FF) << 6)
         | (p_bits << 16)
         | (1 << 22)
-        | ((PLL_Q & 0xF) << 24);
+        | ((plan.q & 0xF) << 24);
     wr(RCC_PLLCFGR, pllcfgr);
     let cr = rd(RCC_CR);
     wr(RCC_CR, cr | CR_PLLON);
@@ -305,18 +379,18 @@ pub fn init_with_timeout(timeout: u32) -> Result<ClockInfo, ClockError> {
         return Err(ClockError::SwitchTimeout);
     }
 
-    SYSCLK_HZ.store(SYSCLK_PLL_HZ, Ordering::Release);
+    SYSCLK_HZ.store(plan.sysclk_hz, Ordering::Release);
     SOURCE.store(source_code(ClockSource::HsePll), Ordering::Release);
     LAST_ERROR.store(0, Ordering::Release);
     Ok(info())
 }
 
-/// H2 自检注入点：把系统退回 HSI、关闭 HSE，然后以 **0 超时**跑一遍初始化 —— 必须识别为
+/// H2 自检注入点：把系统退回 HSI、关闭 HSE，然后以 **0 超时**跑一遍默认时钟声明 —— 必须识别为
 /// `HseTimeout` 并停留在 `HsiFallback`（验证回退路径本身，不需要拔晶振）。
 /// 调用方随后应再调 [`init`] 恢复 HSE+PLL。
 pub fn selftest_fallback_probe() -> bool {
     enter_hsi_fallback();
-    let r = init_with_timeout(0);
+    let r = init_with_timeout(&super::DEFAULT_CLOCK, 0);
     r == Err(ClockError::HseTimeout)
         && source() == ClockSource::HsiFallback
         && sysclk_hz() == HSI_HZ

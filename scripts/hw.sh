@@ -372,8 +372,19 @@ if [[ "${KESTREL_NO_RECORD:-0}" != "1" && -x "$(dirname "$0")/status.sh" ]]; the
             else REC_RESULT="INCONCLUSIVE"; fi ;;
         app)      REC_RESULT="ran" ;;
     esac
+    # ARCH-PORT-001 S1（P-21）：没有 `--log` 时**自动保存默认日志**到 `docs/evidence/`，
+    # 不再记录 "(临时日志，未保存)" —— 每条结果都必须能追溯到一个真实日志文件。
     REC_LOG="${LOG_FILE:-}"
-    [[ -z "$REC_LOG" ]] && REC_LOG="(临时日志，未保存)"
+    if [[ -z "$REC_LOG" ]]; then
+        EVIDENCE_DIR="$(dirname "$0")/../docs/evidence"
+        mkdir -p "$EVIDENCE_DIR" 2>/dev/null || true
+        REC_LOG="docs/evidence/${CHIP}-${PROFILE}-${MODE}-$(date +%Y%m%d-%H%M%S).log"
+        cp "$LOG" "$(dirname "$0")/../$REC_LOG" 2>/dev/null || REC_LOG="(临时日志保存失败)"
+        echo "== 日志自动保存：$REC_LOG =="
+        if [[ "$REC_LOG" != "(临时日志保存失败)" ]]; then
+            CLEANED=1   # 已保存，EXIT trap 不再删除临时日志
+        fi
+    fi
     "$(dirname "$0")/status.sh" --record platform="$CHIP" build="$PROFILE" mode="$MODE" result="$REC_RESULT" log="$REC_LOG" note="hw.sh" >/dev/null 2>&1 || true
 fi
 exit "$STATUS"

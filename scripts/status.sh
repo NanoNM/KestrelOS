@@ -189,13 +189,18 @@ for line in open(results,encoding='utf-8'):
     if not commit: continue
     if 'superseded' in res or '历史' in str(r.get('note','')): continue
     numeric = all(ch.isdigit() or ch=='/' for ch in res) and '/' in res
+    # ARCH-PORT-001 S1（P-21）：无日志记录（临时日志未保存）不得作为证据。
+    logv = str(r.get('log',''))
+    if logv == '(临时日志，未保存)':
+        missing.append(f"{r.get('platform','?')} {r.get('build','?')} {r.get('mode','?')} → {res}（commit {commit}）：无日志（临时日志未保存）")
+        continue
     if commit not in s or (numeric and res not in s):
         missing.append(f"{r.get('platform','?')} {r.get('build','?')} {r.get('mode','?')} → {res}（commit {commit}）")
 if missing:
-    print('!! 以下已记录的测试结果没有出现在 STATUS.md（需人工补行或用 --write 同步）：')
+    print('!! 以下已记录的测试结果没有出现在 STATUS.md 或缺少日志（需人工补行 / 补日志 / 删除无日志记录）：')
     for m in missing: print('   '+m)
     raise SystemExit(1)
-print('OK: results.jsonl 中每条结果都能在 STATUS.md 找到（commit+结果）')
+print('OK: results.jsonl 中每条结果都能在 STATUS.md 找到（commit+结果），且没有无日志记录')
 PY
 }
 
