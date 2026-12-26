@@ -250,3 +250,17 @@ pub(super) fn dma_range_ok(ptr: *const u8, len: usize) -> bool {
     let end = start.saturating_add(len);
     !dma::in_ccm(start) && (len == 0 || !dma::in_ccm(end - 1))
 }
+
+/// 释放 ADC 实例：关时钟门控 + 归还 HAL 注册表占用（实例序号 0 = ADC1）。
+pub(super) fn release_adc(key: u32) {
+    let _ = key;
+    use crate::platform::stm32f4::rcc::Peripheral;
+    Peripheral::Adc1.disable();
+    crate::hal::pin::raw_release_peripheral(crate::hal::pin::PeripheralKind::Adc, 0);
+}
+
+/// 释放 RTC 占用（**不**关备份域时钟，避免丢日历）。
+pub(super) fn release_rtc(key: u32) {
+    let _ = key;
+    crate::hal::pin::raw_release_peripheral(crate::hal::pin::PeripheralKind::Rtc, 0);
+}

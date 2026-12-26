@@ -41,9 +41,9 @@
 | I2C | COMPILE PASS · 历史实机 | COMPILE PASS · 历史实机（BMP388 @0x76 采样成功，2026-12-26 07:23 记录） | H7 为 I2C v2（TIMINGR/ISR/ICR） |
 | DMA | COMPILE PASS · 数据面历史记录 Timeout/Err(Bus)（NOT VERIFIED） | COMPILE PASS · **NOT VERIFIED**（仅内存到内存 + DMAMUX1；DTCM 不可达） | H7 `SxCR` 无 `CHSEL` |
 | 定时器（TIM） | COMPILE PASS · 历史实机（单次/周期） | COMPILE PASS · **NOT VERIFIED**（时基 + 轮询计数） | F4 有 IRQ；H7 无 NVIC/ISR |
-| PWM | NOT IMPLEMENTED | NOT IMPLEMENTED | 见 §5 缺口 |
-| ADC | NOT IMPLEMENTED | NOT IMPLEMENTED | 见 §5 缺口 |
-| RTC | NOT IMPLEMENTED | NOT IMPLEMENTED | 见 §5 缺口 |
+| PWM | IMPLEMENTED · COMPILE PASS · NOT VERIFIED | IMPLEMENTED · COMPILE PASS · NOT VERIFIED | 1.0 P2：TIM2..TIM5 PWM 模式 1 + `PwmChannel`(`SetDutyCycle`)；限制：一通道独占实例、无互补/死区 |
+| ADC | IMPLEMENTED · COMPILE PASS · NOT VERIFIED | IMPLEMENTED · COMPILE PASS · NOT VERIFIED | 1.0 P2：ADC1 单通道 12 位轮询（F4 ADC v1 / H7 新 ADC 同步时钟） |
+| RTC | IMPLEMENTED · COMPILE PASS · NOT VERIFIED | IMPLEMENTED · COMPILE PASS · NOT VERIFIED | 1.0 P2：RTC v2 BCD 日历（LSI/LSE）；限制：无闹钟/校准、LSI 未校准 |
 | IWDG | COMPILE PASS · 历史实机（`m7.iwdg_feed` + 独立负向固件） | COMPILE PASS · **NOT VERIFIED**（未接自测） | H7 走 `RCC_RSR` |
 | 启动/链接脚本 | COMPILE PASS | COMPILE PASS | `link/stm32f4{05,07}/memory.x`、`link/stm32h743/memory.x` |
 | 低功耗（STOP/STANDBY） | NOT IMPLEMENTED | NOT IMPLEMENTED | 只有 tickless idle |
@@ -59,8 +59,9 @@
 | I2C | `embedded_hal::i2c::I2c` + `hal::i2c::{SharedI2c,repeated START}` | ✅ | ✅ | |
 | DMA | `hal::dma::MemCopy`（自研门面） | ✅（受数据面限制） | ✅（仅内存到内存） | |
 | 定时器 | `hal::timer::Timer` | ✅（IRQ 计数） | ✅（**轮询** `fires()`） | |
-| PWM | `embedded_hal::pwm::SetDutyCycle`（拟） | NOT IMPLEMENTED | NOT IMPLEMENTED | 缺口 |
-| ADC | （拟 `embedded_hal` 无 ADC trait，需自研或 `embedded-hal-mock` 风格） | NOT IMPLEMENTED | NOT IMPLEMENTED | 缺口 |
+| PWM | `embedded_hal::pwm::SetDutyCycle` | ✅ | ✅ | 千分比占空比 |
+| ADC | 自研形状 `Adc1`（`embedded-hal` 无 ADC trait） | ✅ | ✅ | 单通道 12 位轮询 |
+| RTC | 自研形状 `Rtc`（`embedded-hal` 无 RTC trait） | ✅ | ✅ | BCD 日历（无闹钟/校准） |
 | Watchdog | `platform::stm32*::iwdg`（无标准 trait） | ✅ | ✅ | |
 | Delay | `embedded_hal::delay::DelayNs` | ✅ | ✅ | H7 用 DWT，历史实测 64068/64000 |
 | Clock | `hal::clock::Clock` | ✅ | ✅（新） | H7 `Stm32h743Clock` |
@@ -121,7 +122,9 @@
 
 ## 8. 已知缺口（不掩盖）
 
-1. **PWM / ADC / RTC** 在 F4 与 H7 都未实现（HAL trait 也没有）——`NOT IMPLEMENTED`。
+1. **PWM / ADC / RTC 已实现并编译通过（1.0 P2），但均未实机验证**，且都有明确限制（PWM 一通道独占
+   整个 TIM 实例、无互补/死区；ADC 无 DMA/中断/看门狗、引脚模拟配置不在驱动内；RTC 无闹钟/校准、
+   LSI 未校准）。`embedded-hal` 没有 ADC/RTC trait，故两者是自研形状 API。
 2. H7：串口/SPI 无中断与 DMA 路径；TIM 无 NVIC/ISR（`fires()` 轮询）；IWDG/DMA 未接入自测；
    SPI6 内核时钟未建模（`Spi6` 主动拒绝）；400 MHz VOS0 未实现。
 3. NAND BCH ECC 未实现（只有 Hamming SEC-DED）；无真实 NAND。

@@ -66,7 +66,7 @@
 | --- | --- | --- | --- |
 | P0 | 仓库状态与架构审计 | **完成** | `docs/architecture/audit.md`、`docs/architecture/support-matrix.md`、本文件 |
 | P1 | Kernel 1.0 完整性收尾（K1–K12 与 KI 逐项定级） | **完成** | `docs/architecture/kernel-1.0-report.md` |
-| P2 | F4/H7 Platform/HAL/Board/Driver 完善 | 进行中（PWM/ADC/RTC 缺口在补） | `f4-h7-support-matrix.md` + `support-matrix.md` §2–§3 |
+| P2 | F4/H7 Platform/HAL/Board/Driver 完善 | **完成**（PWM/ADC/RTC 已实现并编译通过，均未实机验证） | `docs/architecture/stm32-peripherals-p2-20261226.md`、`f4-h7-support-matrix.md`、`support-matrix.md` §2–§3 |
 | P3 | 成熟组件整合 + embedded-io 改造 | 改造已完成（`6038282`）；组件复核见报告 | `embedded-io-report.md`、`dependency-selection.md` |
 | P4 | TF/NOR/NAND/VFS 架构 | 实现已完成、有 QEMU 行为自测；文档在补 | `storage-design.md`、`vfs-usage.md` |
 | P5 | 精简与独立接入 | 独立应用已存在（`examples/standalone-app`） | 该目录 + README/架构文档 |

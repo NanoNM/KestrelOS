@@ -34,12 +34,15 @@
 //! | 宿主参考时钟 | `SYS_ELAPSED` 半主机 | 无 → M2 跳过数值对比 | 无 → M2 跳过数值对比 |
 
 pub mod clock;
+pub mod adc;
 pub mod dma;
 pub mod exti;
 pub mod i2c;
 pub mod iwdg;
 pub mod pinmux;
 pub mod rcc;
+/// RTC（BCD 日历，LSI/LSE 时钟；**未实机验证**）。
+pub mod rtc;
 pub mod spi;
 pub mod timer;
 pub mod uart;

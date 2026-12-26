@@ -172,6 +172,13 @@ impl I2cErrorTrait for HalError {
 
 impl core::error::Error for HalError {}
 
+/// PWM 错误映射（`embedded_hal::pwm::Error`）：标准只定义 `Other` 一类，全部归 `Other`。
+impl embedded_hal::pwm::Error for HalError {
+    fn kind(&self) -> embedded_hal::pwm::ErrorKind {
+        embedded_hal::pwm::ErrorKind::Other
+    }
+}
+
 /// 串口/字节流错误类别（Task 3：改用 `embedded-io` 的标准错误 trait）。
 impl embedded_io::Error for HalError {
     fn kind(&self) -> embedded_io::ErrorKind {

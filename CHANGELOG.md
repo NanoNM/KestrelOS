@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+  - **P2 外设补齐（PWM / ADC / RTC）**：F4/H7 的 `platform/*/timer.rs` 增 `Channel` + PWM 模式 1（`configure_pwm/set_duty_permille`），HAL 增 `PwmChannel`（`embedded_hal::pwm::SetDutyCycle`，千分比）；新增 `platform/stm32f{4,743}/adc.rs`（F4 ADC v1 与 H7 新 ADC 同步时钟）+ HAL `Adc1`；新增 `platform/stm32f{4,743}/rtc.rs`（RTC v2 BCD 日历，LSI/LSE，`PRER` 32768 分频）+ HAL `Rtc`；`hal::pin::PeripheralKind` 增 `Adc`/`Rtc`（位图 4→6 类）、`HalError` 实现 `embedded_hal::pwm::Error`；F4 rcc 增 `Adc1/2/3`、H7 rcc 增 `Adc1/Adc2`。全部 **COMPILE PASS + NOT VERIFIED**，限制见 `docs/architecture/stm32-peripherals-p2-20261226.md`。
+
 - **KestrelOS 1.0 收尾工程（2026-12-26，分支 `release/1.0-completion`）**：按《KestrelOS 1.0 最终完善工程任务书》分阶段推进。
   - **P0 审计**（`69610ea`）：`docs/architecture/audit.md`（仓库状态/分层清单/feature 消费者/依赖/纯度/重复与占位/结论）、`docs/architecture/support-matrix.md`（1.0 统一支持矩阵，状态词按任务书 §八）、重写 `STATUS.md` 为 1.0 口径；修事实错误（删死 feature `storage-selftest-nor`、改 `storage-nor` 注释为 `littlefs-rust-core`）。
   - **P1 Kernel 1.0 完整性报告**：`docs/architecture/kernel-1.0-report.md`（K1–K17 逐项 COMPLETE/PARTIAL/DEFERRED/NOT_REQUIRED、任务书 §三 五个子域核对、KI 逐项定级、不声称清单）；修 `docs/known-issues.md` §1 KI-003 过期状态（源码早已是始终生效的 `fail_fast`，指向 §2 已修复条目）。

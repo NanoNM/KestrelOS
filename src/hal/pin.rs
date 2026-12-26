@@ -128,6 +128,10 @@ pub enum PeripheralKind {
     I2c,
     /// 硬件定时器（TIM2..TIM5；实例序号 = `timer::Instance::index()`）。
     Timer,
+    /// ADC（ADC1；1.0 P2 新增。实例序号 0 = ADC1）。
+    Adc,
+    /// RTC（RTC 备份域；1.0 P2 新增。只有一个实例，序号 0）。
+    Rtc,
 }
 
 impl PeripheralKind {
@@ -137,6 +141,8 @@ impl PeripheralKind {
             PeripheralKind::Usart => 1,
             PeripheralKind::I2c => 2,
             PeripheralKind::Timer => 3,
+            PeripheralKind::Adc => 4,
+            PeripheralKind::Rtc => 5,
         }
     }
 }
@@ -144,7 +150,7 @@ impl PeripheralKind {
 /// 每类外设的实例数量上限（STM32F4：SPI/SPI2/SPI3、USART1..3、I2C1..3 都是 3 个；Timer 4 个）。
 const PERIPHERALS_PER_KIND: u8 = 8;
 
-static PERIPHERAL_CLAIMED: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+static PERIPHERAL_CLAIMED: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
 
 /// 一次**外设实例**占用；`!Copy`/`!Clone`，`Drop` 释放。
 ///

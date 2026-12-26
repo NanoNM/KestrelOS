@@ -30,6 +30,7 @@
 //! 公开路径不变（仍从 `hal::stm32f4::*` 取）。
 
 mod clock;
+mod adc;
 mod delay;
 mod dma;
 mod exti;
@@ -37,17 +38,22 @@ mod gpio;
 mod i2c;
 mod irq;
 mod ownership;
+mod pwm;
+mod rtc;
 mod serial;
 mod spi;
 mod timer;
 
 pub use clock::Stm32f4Clock;
+pub use adc::Adc1;
 pub use delay::DwtDelay;
 pub use dma::DmaMem2Mem;
 pub use exti::{exti_clear_pending, ExtiInput};
 pub use gpio::{GpioInput, GpioOutput};
 pub use i2c::I2c;
 pub use irq::IrqLine;
+pub use pwm::{PwmChannel, PWM_MAX_DUTY};
 pub use serial::{Serial, UART_RX_RING_CAP, UART_TX_RING_CAP};
+pub use rtc::Rtc;
 pub use spi::{spi_device, Spi, SpiDeviceCs};
 pub use timer::HardwareTimer;

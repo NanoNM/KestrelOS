@@ -28,9 +28,9 @@
 | I2C（主机、重复 START、恢复） | 已实现（编译通过） | 已实现（编译通过） | F4：`m2.i2c_repeated_start_recover`、`m7.i2c_bus_probe`。H7：`m7h.i2c_config`、`m7h.i2c_transfer`（BMP388 采样实机成功，见 `docs/hardware-validation.md` 2026-12-26 07:23） |
 | DMA（流管理 + 内存到内存） | 已实现（编译通过，**数据面受限**） | 已实现（编译通过，**仅内存到内存**，NOT VERIFIED） | F4：`platform/stm32f4/dma.rs` + `hal/stm32f4/dma.rs`；`m2.dma_stream_management`、`m7.dma_mem2mem`；外设方向数据面历史记录为 `Timeout`/`Err(Bus)`，**未验证**（`docs/known-issues.md`）。H7（2026-12-26 新增）：`platform/stm32h743/dma.rs` + `hal/stm32h743/dma.rs`（DMA1/DMA2 stream + **DMAMUX1**；`SxCR` 无 `CHSEL`；请求号表取自 ST HAL `stm32h7xx_hal_dma.h`）；**DTCM 不可达**（本仓库主 RAM 在 DTCM，`mem2mem` 先查 `in_dtcm` 拒绝）；无中断/无双缓冲/无外设 DMA；详见 `docs/architecture/stm32h743-dma-20261226.md` |
 | 定时器（TIM 周期/单次、更新中断） | 已实现（编译通过） | 已实现（编译通过，**仅时基 + 轮询计数**，NOT VERIFIED） | F4：`platform/stm32f4/timer.rs` + `hal/stm32f4/timer.rs`（`m2.timer_oneshot_periodic`，IRQ 计数）。H7（2026-12-26 新增）：`platform/stm32h743/timer.rs` + `hal/stm32h743/timer.rs`（TIM2..TIM5，1 µs 时基，`PSC` 由 `D2CFGR` 运行时换算；**无 NVIC/ISR**，`fires()` 为轮询语义，`enable_interrupt()/set_callback()` 在 H7 上不存在）；**无 PWM/输入捕获/输出比较** |
-| PWM | **未实现** | **未实现** | 任务书 §三 列出；当前 TIM 只有基本定时（无 CCMR/CCR/输出极性配置）。飞控 PWM 属 M11 未开工 |
-| ADC | **未实现** | **未实现** | 无寄存器模块/无 HAL trait |
-| RTC / 挂钟 | **未实现** | **未实现** | 无驱动；存储层时间戳改为相对时间（`storage::sd::KestrelTime`） |
+| PWM | 已实现（编译通过，NOT VERIFIED） | 已实现（编译通过，NOT VERIFIED） | 2026-12-26（1.0 P2）：`platform/stm32f{4,743}/timer.rs` 的 `Channel` + `configure_pwm/set_duty_permille`（PWM 模式 1），HAL `PwmChannel` 实现 `embedded_hal::pwm::SetDutyCycle`（千分比）。限制：一通道独占整个 TIM 实例、无互补/死区/输入捕获/刹车/中断；详见 `docs/architecture/stm32-peripherals-p2-20261226.md` |
+| ADC | 已实现（编译通过，NOT VERIFIED） | 已实现（编译通过，NOT VERIFIED） | 2026-12-26（1.0 P2）：`platform/stm32f4/adc.rs`（ADC v1：`SR/CR1/CR2/SMPR/SQR/DR` + `CCR.ADCPRE`）与 `platform/stm32h743/adc.rs`（新 ADC：`ISR/CR/CFGR/SMPR/SQR/DR` + 同步 `CKMODE/PRESC`）；HAL `Adc1`（单通道 12 位、轮询、单次/连续）。限制：无 DMA/中断/看门狗/注入组/差分，引脚模拟配置不在驱动内；`embedded-hal` **没有** ADC trait，故是自研形状 API |
+| RTC / 挂钟 | 已实现（编译通过，NOT VERIFIED） | 已实现（编译通过，NOT VERIFIED） | 2026-12-26（1.0 P2）：`platform/stm32f{4,743}/rtc.rs`（RTC v2：`BDCR` 选 LSI/LSE、`PRER` 32768 分频、初始化模式、BCD 日历读写）+ HAL `Rtc`。限制：无闹钟/唤醒/时间戳/校准/亚秒；LSI 未校准（能走但不准）；`Drop` 不关备份域时钟。存储层仍用相对时间（`storage::sd::KestrelTime`） |
 | 看门狗（IWDG） | 已实现（编译通过） | 已实现（编译通过，**未接入自测**，NOT VERIFIED） | F4：`platform/stm32f4/iwdg.rs` + `src/iwdg_test.rs`（`m7.iwdg_feed`、`--iwdg-neg`）；本轮修 `Prescaler::Div8.divisor()` 2→8。H7（2026-12-26 新增）：`platform/stm32h743/iwdg.rs`（IWDG1 @0x5800_4800；复位原因走 **`RCC_RSR`** @0x5802_44D0，位号与 F4 不同）；**没有**窗口模式/IWDG2；`iwdg_test` 仍只按 F4 门控 |
 | 低功耗/待机 | **未实现** | **未实现** | 只有 tickless idle（内核节拍重编程），无 STOP/STANDBY 序列 |
 | 中断控制器（NVIC）与 IRQ 注册表 | 已实现（编译通过） | 已实现（编译通过） | `arch/armv7m/{irq,nvic}.rs`（平台无关），F4/H7 共用 |
@@ -50,6 +50,9 @@
 | DMA | `hal::dma::*`（自研：embedded-hal 无 DMA trait） | ✅（受限） | ✅（仅内存到内存；DTCM 不可达） |
 | IRQ 线 | `hal::irq::*`（自研） | ✅ | ✅（2026-12-26 增 `hal/stm32h743/irq.rs`：`IrqLine`/`ExtiInput`） |
 | 时钟信息 | `hal::clock::Clock` | ✅ | ✅（`Stm32h743Clock`：`clock::info()` + `timer_clocks()` 运行时读回） |
+| PWM | `embedded_hal::pwm::SetDutyCycle` | ✅（`PwmChannel`，千分比） | ✅（同上） |
+| ADC | 自研形状 `Adc1`（`embedded-hal` 无 ADC trait） | ✅ | ✅ |
+| RTC | 自研形状 `Rtc`（`embedded-hal` 无 RTC trait） | ✅ | ✅ |
 
 > H7 的 `hal/stm32h743/mod.rs` 实际导出：`DwtDelay`、`GpioInput`/`GpioOutput`、`I2c`、
 > `Serial`、`Spi`/`SpiDeviceCs`/`spi_device`、`HardwareTimer`、`Stm32h743Clock`
@@ -98,7 +101,7 @@
 2. H7 的**串口/SPI 没有中断与 DMA 路径**；H7 的 `timers` 没有 NVIC/ISR（`fires()` 需调用方
    `poll_update()`）；H7 的 `Serial` 无环形缓冲（F4 有）。H7 的 IWDG/DMA 没有自测（`iwdg_test`
    是 F4 专用；DMA 受 DTCM 不可达限制，连 mem2mem 自测都没有缓冲可用）。
-3. PWM / ADC / RTC 在 **F4 与 H7 都未实现**。
+3. PWM / ADC / RTC 已于 2026-12-26（1.0 P2）实现并编译通过，但**均未实机验证**，且有明确限制（PWM 一通道独占实例、ADC 无 DMA/中断、RTC 无闹钟且 LSI 未校准）。
 4. F4 的外设方向 DMA 数据面历史上 `Timeout`/`Err(Bus)` 未验证；SPI/串口外部器件数据面未验证。
 5. H7 400 MHz（VOS0）未验证；当前 64 MHz 路径。
 6. **H7 新增外设全部 `NOT VERIFIED`**：无实机（无串口/SPI/中断源接线、探针未接入），引脚 AF 号

@@ -56,6 +56,10 @@ pub enum Peripheral {
     Uart7,
     Uart8,
 
+    /// ADC1/ADC2（AHB1ENR bit5，共用一位；1.0 P2 新增）。
+    Adc1,
+    Adc2,
+
     /// TIM2..TIM5（APB1LENR bit0..bit3）。
     Tim2,
     Tim3,
@@ -103,6 +107,9 @@ impl Peripheral {
             // DMA1/2 → AHB1ENR bit0/1。
             Peripheral::Dma1 => (AHB1ENR, AHB1RSTR, 1 << 0),
             Peripheral::Dma2 => (AHB1ENR, AHB1RSTR, 1 << 1),
+
+            // ADC1/ADC2 → AHB1ENR bit5（同一使能位）。
+            Peripheral::Adc1 | Peripheral::Adc2 => (AHB1ENR, AHB1RSTR, 1 << 5),
 
             // TIM2..TIM5 → APB1LENR bit0..bit3。
             Peripheral::Tim2 => (APB1LENR, APB1LRSTR, 1 << 0),
@@ -172,6 +179,7 @@ impl Peripheral {
             Peripheral::Usart1 | Peripheral::Usart6 => Bus::Apb2,
             Peripheral::I2c4 | Peripheral::Spi6 => Bus::Apb4,
             Peripheral::Tim2 | Peripheral::Tim3 | Peripheral::Tim4 | Peripheral::Tim5 => Bus::Apb1,
+            Peripheral::Adc1 | Peripheral::Adc2 => Bus::Ahb1,
         }
     }
 }

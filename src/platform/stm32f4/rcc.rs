@@ -81,6 +81,12 @@ pub enum Peripheral {
     Tim5,
     /// SYSCFG（EXTI 端口选择）。
     SysCfg,
+    /// ADC1（APB2ENR bit8，ADC 时钟；1.0 P2 新增）。
+    Adc1,
+    /// ADC2（APB2ENR bit9）。
+    Adc2,
+    /// ADC3（APB2ENR bit10）。
+    Adc3,
 }
 
 impl Peripheral {
@@ -105,6 +111,9 @@ impl Peripheral {
             Peripheral::I2c2 => (APB1ENR, APB1RSTR, 1 << 22),
             Peripheral::I2c3 => (APB1ENR, APB1RSTR, 1 << 23),
             Peripheral::SysCfg => (APB2ENR, APB2RSTR, 1 << 14),
+            Peripheral::Adc1 => (APB2ENR, APB2RSTR, 1 << 8),
+            Peripheral::Adc2 => (APB2ENR, APB2RSTR, 1 << 9),
+            Peripheral::Adc3 => (APB2ENR, APB2RSTR, 1 << 10),
         })
     }
 

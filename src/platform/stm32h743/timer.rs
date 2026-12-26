@@ -36,6 +36,37 @@ const TIM5_BASE: u32 = 0x4000_0C00;
 /// 目标计数分辨率：1 µs / tick。
 pub const TICK_HZ: u32 = 1_000_000;
 
+/// 输出比较 / PWM 通道（TIM2..TIM5 各有 4 个）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Channel {
+    Ch1,
+    Ch2,
+    Ch3,
+    Ch4,
+}
+
+impl Channel {
+    /// `CCRx` 偏移（CCR1 +0x34、CCR2 +0x38、CCR3 +0x3C、CCR4 +0x40）。
+    pub const fn ccr_offset(self) -> u32 {
+        match self {
+            Channel::Ch1 => 0x34,
+            Channel::Ch2 => 0x38,
+            Channel::Ch3 => 0x3C,
+            Channel::Ch4 => 0x40,
+        }
+    }
+
+    /// `CCER` 里的 `CCxE` 位号（0/4/8/12）。
+    pub const fn ccer_bit(self) -> u32 {
+        match self {
+            Channel::Ch1 => 0,
+            Channel::Ch2 => 4,
+            Channel::Ch3 => 8,
+            Channel::Ch4 => 12,
+        }
+    }
+}
+
 /// 定时器实例（TIM2..TIM5）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Instance {
@@ -95,11 +126,14 @@ impl Instance {
 
 const CR1: u32 = 0x00;
 const DIER: u32 = 0x0C;
+const CCMR1: u32 = 0x18;
+const CCMR2: u32 = 0x1C;
+const CCER: u32 = 0x20;
+const PSC: u32 = 0x28;
+const ARR: u32 = 0x2C;
 const SR: u32 = 0x10;
 const EGR: u32 = 0x14;
 const CNT: u32 = 0x24;
-const PSC: u32 = 0x28;
-const ARR: u32 = 0x2C;
 
 /// `CR1.CEN`（bit0）：计数器使能。
 const CR1_CEN: u32 = 1 << 0;
@@ -107,6 +141,8 @@ const CR1_CEN: u32 = 1 << 0;
 const CR1_URS: u32 = 1 << 2;
 /// `CR1.OPM`（bit3）：单次模式（下一个更新事件后清 `CEN`）。
 const CR1_OPM: u32 = 1 << 3;
+/// `CR1.ARPE`（bit7）：自动重装预装载。
+const CR1_ARPE: u32 = 1 << 7;
 /// `DIER.UIE`（bit0）。
 const DIER_UIE: u32 = 1 << 0;
 /// `SR.UIF`（bit0）。
@@ -274,6 +310,100 @@ impl Timer {
     /// 计数器清零。
     pub fn reset_counter(&self) {
         wr(self.base + CNT, 0);
+    }
+
+    // -----------------------------------------------------------------
+    // PWM（输出比较通道 1..4，PWM 模式 1）—— 2026-12-26 新增（1.0 P2）
+    // -----------------------------------------------------------------
+
+    /// 配置 `channel` 为 **PWM 模式 1**（`OCxM=110` + `OCxPE=1` 预装载）并设定频率与占空比。
+    ///
+    /// 频率 `f = timer_clk / ((PSC+1) × (ARR+1))`（H7 的 TIM2..TIM5 寄存器布局与 F4 相同，
+    /// 计数时钟取 `clock::timer_clocks().apb1_timer_hz` 的运行期读数）。
+    /// 占空比 `duty_permille` 为千分比 0..=1000，`CCR = (ARR+1) × duty / 1000`。
+    /// 配置前停表、配置后启动；只碰本通道的 `CCMR` 字段与 `CCER.CCxE`。
+    pub fn configure_pwm(
+        &self,
+        channel: Channel,
+        freq_hz: u32,
+        duty_permille: u16,
+    ) -> Result<(), TimerError> {
+        if freq_hz == 0 || duty_permille > 1000 {
+            return Err(TimerError::Config);
+        }
+        let timer_clk = clock::timer_clocks().apb1_timer_hz;
+        if timer_clk == 0 {
+            return Err(TimerError::Config);
+        }
+        let mut psc: u32 = 0;
+        let arr: u32 = loop {
+            let ticks = (timer_clk + freq_hz / 2) / (freq_hz * (psc + 1));
+            if ticks >= 2 && ticks - 1 <= self.inst.max_period() {
+                break ticks - 1;
+            }
+            if psc >= 0xFFFF {
+                return Err(TimerError::Config);
+            }
+            psc += 1;
+        };
+        let base = self.base;
+        let cr1 = rd(base + CR1);
+        wr(base + CR1, cr1 & !CR1_CEN);
+        wr(base + PSC, psc);
+        wr(base + CR1, (cr1 & !CR1_CEN) | CR1_ARPE);
+        wr(base + ARR, arr);
+        // CCMR 字段：CH1/CH2 在 CCMR1（+0x18），CH3/CH4 在 CCMR2（+0x1C）；每通道 8 位：
+        // CCxS=00（输出）、bit3 OCxPE、bit6:4 OCxM=110（PWM 模式 1）。
+        let (ccmr, shift) = match channel {
+            Channel::Ch1 => (CCMR1, 0u32),
+            Channel::Ch2 => (CCMR1, 8),
+            Channel::Ch3 => (CCMR2, 0),
+            Channel::Ch4 => (CCMR2, 8),
+        };
+        let field_mask: u32 = 0xFF << shift;
+        let ocxm: u32 = 0b110 << (shift + 4);
+        let ocpe: u32 = 1 << (shift + 3);
+        let v = rd(base + ccmr);
+        wr(base + ccmr, (v & !field_mask) | ocxm | ocpe);
+        let ccer_bit = channel.ccer_bit();
+        let ccer = rd(base + CCER);
+        wr(base + CCER, ccer | (1 << ccer_bit));
+        self.set_duty_permille(channel, duty_permille);
+        // 产生更新事件装载 PSC/ARR/CCR 影子，然后启动计数。
+        wr(base + EGR, EGR_UG);
+        wr(base + SR, rd(base + SR) & !SR_UIF);
+        wr(base + CR1, rd(base + CR1) | CR1_CEN);
+        Ok(())
+    }
+
+    /// 写占空比（千分比 0..=1000）；`> 1000` 按 1000 处理。只写 `CCRx`（预装载在下一个更新事件生效）。
+    pub fn set_duty_permille(&self, channel: Channel, duty_permille: u16) {
+        let base = self.base;
+        let arr = rd(base + ARR);
+        let duty = duty_permille.min(1000) as u32;
+        let ccr = (arr.saturating_add(1)).saturating_mul(duty) / 1000;
+        wr(base + channel.ccr_offset(), ccr);
+    }
+
+    /// 直接写 `CCRx` 原始值。
+    pub fn set_duty_raw(&self, channel: Channel, ccr: u32) {
+        wr(self.base + channel.ccr_offset(), ccr);
+    }
+
+    /// 读回 `CCRx`（诊断）。
+    pub fn duty_raw(&self, channel: Channel) -> u32 {
+        rd(self.base + channel.ccr_offset())
+    }
+
+    /// 通道输出是否使能（读 `CCER.CCxE`）。
+    pub fn channel_enabled(&self, channel: Channel) -> bool {
+        rd(self.base + CCER) & (1 << channel.ccer_bit()) != 0
+    }
+
+    /// 关闭某通道输出（清 `CCER.CCxE`）。
+    pub fn disable_channel(&self, channel: Channel) {
+        let v = rd(self.base + CCER);
+        wr(self.base + CCER, v & !(1 << channel.ccer_bit()));
     }
 
     /// 关闭：停表、关中断、清配置、关时钟门控。

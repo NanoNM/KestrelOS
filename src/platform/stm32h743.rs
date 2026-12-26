@@ -59,12 +59,17 @@ pub mod timer;
 
 /// H743 EXTI（外部中断线 0..15）—— 边沿/屏蔽/挂起/软件触发（**未实机验证**）。
 pub mod exti;
+/// RTC（BCD 日历，LSI/LSE 时钟；**未实机验证**）。
+pub mod rtc;
 
 /// H743 独立看门狗（IWDG1）与复位原因（**未实机验证**）。
 pub mod iwdg;
 
 /// H743 DMA（DMA1/DMA2 stream + DMAMUX1 请求路由，内存到内存子集，**未实机验证**）。
 pub mod dma;
+
+/// H743 ADC1（H7 新 ADC，单次/连续转换，**未实机验证**）。
+pub mod adc;
 
 /// 复位后的 SYSCLK 频率：HSI = 64 MHz（STM32H743 内部 RC 振荡器，固定频率）。
 /// 切到 HSE→PLL1 后目标频率仍为 64 MHz（见 [`clock`]），因此该常量继续可用。

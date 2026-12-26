@@ -27,22 +27,28 @@
 //! 句柄都是唯一所有者（`!Copy`/`!Clone`）：构造时占用物理资源（GPIO 引脚 / 外设实例），
 //! `Drop` 时释放占用；运行期重复占用会撞上 HAL 的注册表（`hal::pin`）得到 `Err(HalError::Config)`。
 
+mod adc;
 mod delay;
 mod dma;
 mod gpio;
 mod i2c;
 mod irq;
 mod ownership;
+mod pwm;
+mod rtc;
 mod serial;
 mod spi;
 mod timer;
 
 pub use delay::DwtDelay;
+pub use adc::Adc1;
 pub use dma::DmaMem2Mem;
 pub use gpio::{GpioInput, GpioOutput};
 pub use i2c::I2c;
 pub use irq::{exti_clear_pending, ExtiInput, IrqLine};
+pub use pwm::{PwmChannel, PWM_MAX_DUTY};
 pub use serial::Serial;
+pub use rtc::Rtc;
 pub use spi::{spi_device, Spi, SpiDeviceCs};
 pub use timer::{HardwareTimer, Stm32h743Clock};
 
