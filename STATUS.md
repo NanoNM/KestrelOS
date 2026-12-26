@@ -106,9 +106,12 @@ P0–P6 已全部完成并推送 `release/1.0-completion`。后续若继续，�
 
 ## 9. 远端状态
 
-- `origin/main` 落后本地 `main` 20 个提交（本地 `main` 未推送）。
-- 本轮在 `release/1.0-completion` 上工作；每阶段独立提交，完成后推送该分支到 `origin`
-  （推送后以 `git ls-remote origin release/1.0-completion` 校验，并把结果写回本表）。
+- `origin/main` 落后本地 `main` 20 个提交（本地 `main` 未推送，`main` 未被本轮改动）。
+- `release/1.0-completion` **已推送**（2026-12-26）：`git push -u origin release/1.0-completion` 成功，
+  `git ls-remote origin release/1.0-completion` = `7c97b3967d9cb03161653779a9dfb619510f51d0`（与本地 HEAD 一致）。
+  GitHub 给出创建 PR 提示：<https://github.com/NanoNM/KestrelOS/pull/new/release/1.0-completion>。
+- 该分支上的阶段提交：`69610ea`(P0) → `7ea8042`(P1) → `fd3480c`(P2) → `5159759`(P3) → `d0b4e2c`(P4)
+  → `070b914`(P5) → `bd3c9d9`(P6) → `7c97b39`(收尾文档)。
 - 不直接改写 `main`（`main` 保持 `0d454f2`，除非最终合并时再处理）。
 
 ## 10. 参考入口
