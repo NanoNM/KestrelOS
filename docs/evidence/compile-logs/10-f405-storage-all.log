@@ -1,10 +1,5 @@
-﻿cargo.exe :     Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
-所在位置 行:5 字符: 74
-+ ... $c.n).log"; & "C:\Users\wfpri\.cargo\bin\cargo.exe" +stable check --n ...
-+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (    Checking Ke...\DSH-kestrelOS):String) [], RemoteException
-    + FullyQualifiedErrorId : NativeCommandError
- 
+﻿== cargo check --no-default-features --features platform-stm32f405,hal,app,board-kestrel-f405,storage-all --target thumbv7em-none-eabihf -j 1
+    Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
 warning: unused import: `PinClaim`
   --> src\hal\stm32f4\ownership.rs:10:39
    |
@@ -12,65 +7,65 @@ warning: unused import: `PinClaim`
    |                                       ^^^^^^^^
    |
    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
-
+System.Management.Automation.RemoteException
 warning: unused imports: `Releaser` and `Tracked`
   --> src\hal\stm32f4\ownership.rs:11:27
    |
 11 | use crate::hal::reclaim::{Releaser, Tracked};
    |                           ^^^^^^^^  ^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `crate::hal::HalError`
   --> src\hal\stm32f4\ownership.rs:12:5
    |
 12 | use crate::hal::HalError;
    |     ^^^^^^^^^^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `Pin`
   --> src\hal\stm32f4\ownership.rs:14:29
    |
 14 | use crate::platform::{gpio, Pin};
    |                             ^^^
-
+System.Management.Automation.RemoteException
 warning: unused imports: `AtomicBool` and `AtomicU32`
  --> src\hal\stm32f4\serial.rs:5:26
   |
 5 | use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
   |                          ^^^^^^^^^^  ^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `crate::hal::serial`
   --> src\hal\stm32f4\serial.rs:14:5
    |
 14 | use crate::hal::serial;
    |     ^^^^^^^^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `super::block::SdmmcBlockAdapter`
   --> src\storage\sd.rs:29:5
    |
 29 | use super::block::SdmmcBlockAdapter;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `MAX_PATH`
   --> src\storage\sd.rs:30:69
    |
 30 | use super::vfs::{DirEntry, EntryKind, FsEngine, Metadata, MAX_NAME, MAX_PATH};
    |                                                                     ^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `self`
   --> src\platform\stm32f4\exti.rs:24:18
    |
 24 | use super::rcc::{self, Peripheral};
    |                  ^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `self`
   --> src\platform\stm32f4\i2c.rs:25:18
    |
 25 | use super::rcc::{self, Peripheral};
    |                  ^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `NandMedia`
-    --> src\selftest_storage.rs:352:41
+    --> src\selftest_storage.rs:361:41
      |
- 352 |     use crate::storage::nand::{NandFtl, NandMedia, RamNand};
+ 361 |     use crate::storage::nand::{NandFtl, NandMedia, RamNand};
      |                                         ^^^^^^^^^
      |
 help: if this is a test module, consider adding a `#[cfg(test)]` to the containing module
@@ -78,44 +73,44 @@ help: if this is a test module, consider adding a `#[cfg(test)]` to the containi
      |
 1077 | mod storage_tests;
      | ^^^^^^^^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `dma as dmadrv`
     --> src\selftest.rs:5247:9
      |
 5247 |         dma as dmadrv, exti as extidrv, i2c as i2cdrv, spi as spidrv, timer as timerdrv,
      |         ^^^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `Spi`
     --> src\selftest.rs:6091:51
      |
 6091 |     use crate::hal::stm32f4::{DmaMem2Mem, Serial, Spi};
      |                                                   ^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `Read as _`
     --> src\selftest.rs:6093:23
      |
 6093 |     use embedded_io::{Read as _, Write as _};
      |                       ^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `spi as spidrv`
     --> src\selftest.rs:6095:58
      |
 6095 |     use crate::platform::stm32f4::{clock, dma as dmadrv, spi as spidrv, uart as uartdrv};
      |                                                          ^^^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unreachable expression
-   --> src\selftest_storage.rs:105:5
+   --> src\selftest_storage.rs:112:5
     |
-103 |       crate::tasks::task_delete_self();
+110 |       crate::tasks::task_delete_self();
     |       -------------------------------- any code following this expression is unreachable
-104 |       // `task_delete_self` 不返回；这里给个兜底循环以防实现变化。
-105 | /     loop {
-106 | |         crate::kernel::sched::delay(1_000_000);
-107 | |     }
+111 |       // `task_delete_self` 不返回；这里给个兜底循环以防实现变化。
+112 | /     loop {
+113 | |         crate::kernel::sched::delay(1_000_000);
+114 | |     }
     | |_____^ unreachable expression
     |
     = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
-
+System.Management.Automation.RemoteException
 warning: variable does not need to be mutable
   --> src\hal\stm32f4\exti.rs:30:13
    |
@@ -125,7 +120,7 @@ warning: variable does not need to be mutable
    |             help: remove this `mut`
    |
    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:328:18
     |
@@ -133,7 +128,7 @@ warning: unnecessary `unsafe` block
     |                  ^^^^^^ unnecessary `unsafe` block
     |
     = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
-
+System.Management.Automation.RemoteException
 warning: variable does not need to be mutable
    --> src\storage\littlefs.rs:324:19
     |
@@ -141,7 +136,7 @@ warning: variable does not need to be mutable
     |                   ----^^^
     |                   |
     |                   help: remove this `mut`
-
+System.Management.Automation.RemoteException
 warning: variable does not need to be mutable
    --> src\storage\littlefs.rs:339:18
     |
@@ -149,129 +144,129 @@ warning: variable does not need to be mutable
     |                  ----^^^
     |                  |
     |                  help: remove this `mut`
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:348:18
     |
 348 |         let rc = unsafe { littlefs_rust_core::lfs_mount(self.fs.as_mut_ptr(), &self.cfg) };
     |                  ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:394:17
     |
 394 |         let n = unsafe { littlefs_rust_core::lfs_fs_size(self.lfs()) };
     |                 ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:422:18
     |
 422 |         let rc = unsafe {
     |                  ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:437:24
     |
 437 |         let close_rc = unsafe { littlefs_rust_core::lfs_file_close(self.lfs(), ptr) };
     |                        ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:455:18
     |
 455 |         let rc = unsafe { littlefs_rust_core::lfs_stat(self.lfs(), cpath.as_ptr(), info.as_mut_ptr()) };
     |                  ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:489:25
     |
 489 |                 let n = unsafe {
     |                         ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:511:24
     |
 511 |             let seek = unsafe {
     |                        ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:517:21
     |
 517 |             let n = unsafe {
     |                     ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:537:28
     |
 537 |                 let seek = unsafe {
     |                            ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:548:21
     |
 548 |             let n = unsafe {
     |                     ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:567:22
     |
 567 |             let rc = unsafe {
     |                      ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:587:18
     |
 587 |         let rc = unsafe { littlefs_rust_core::lfs_remove(self.lfs(), cpath.as_ptr()) };
     |                  ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:595:18
     |
 595 |         let rc = unsafe { littlefs_rust_core::lfs_mkdir(self.lfs(), cpath.as_ptr()) };
     |                  ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:613:18
     |
 613 |         let rc = unsafe { littlefs_rust_core::lfs_rename(self.lfs(), old.as_ptr(), new.as_ptr()) };
     |                  ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:640:18
     |
 640 |         let rc = unsafe {
     |                  ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:652:21
     |
 652 |             let n = unsafe {
     |                     ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:697:17
     |
 697 |         let _ = unsafe {
     |                 ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:709:18
     |
 709 |         let rc = unsafe { littlefs_rust_core::lfs_fs_mkconsistent(self.lfs()) };
     |                  ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:718:18
     |
 718 |         let rc = unsafe { littlefs_rust_core::lfs_unmount(self.lfs()) };
     |                  ^^^^^^ unnecessary `unsafe` block
-
+System.Management.Automation.RemoteException
 warning: variable does not need to be mutable
-   --> src\selftest_storage.rs:387:9
+   --> src\selftest_storage.rs:396:9
     |
-387 |     let mut media3 = ftl.into_media();
+396 |     let mut media3 = ftl.into_media();
     |         ----^^^^^^
     |         |
     |         help: remove this `mut`
-
+System.Management.Automation.RemoteException
 warning: variable does not need to be mutable
     --> src\selftest.rs:3314:9
      |
@@ -279,7 +274,7 @@ warning: variable does not need to be mutable
      |         ----^^^
      |         |
      |         help: remove this `mut`
-
+System.Management.Automation.RemoteException
 warning: variable does not need to be mutable
     --> src\selftest.rs:3315:9
      |
@@ -287,7 +282,7 @@ warning: variable does not need to be mutable
      |         ----^^^^
      |         |
      |         help: remove this `mut`
-
+System.Management.Automation.RemoteException
 warning: value assigned to `dt` is never read
     --> src\selftest.rs:3446:22
      |
@@ -295,11 +290,10 @@ warning: value assigned to `dt` is never read
      |                      ^^^^ this value is reassigned later and never used
 3447 |         loop {
 3448 |             dt = crate::kernel::time::ticks().wrapping_sub(start_tick);
-     |             ---------------------------------------------------------- `dt` is overwritten here before the previ
-ous value is read
+     |             ---------------------------------------------------------- `dt` is overwritten here before the previous value is read
      |
      = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
-
+System.Management.Automation.RemoteException
 warning: variable does not need to be mutable
     --> src\selftest.rs:5967:17
      |
@@ -307,7 +301,7 @@ warning: variable does not need to be mutable
      |                 ----^^
      |                 |
      |                 help: remove this `mut`
-
+System.Management.Automation.RemoteException
 warning: variable does not need to be mutable
     --> src\selftest.rs:5997:17
      |
@@ -315,7 +309,7 @@ warning: variable does not need to be mutable
      |                 ----^^
      |                 |
      |                 help: remove this `mut`
-
+System.Management.Automation.RemoteException
 warning: unused variable: `verdict`
    --> src\iwdg_test.rs:447:17
     |
@@ -323,7 +317,7 @@ warning: unused variable: `verdict`
     |                 ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_verdict`
     |
     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
-
+System.Management.Automation.RemoteException
 warning: constant `LFS_O_TRUNC` is never used
   --> src\storage\littlefs.rs:63:7
    |
@@ -331,7 +325,7 @@ warning: constant `LFS_O_TRUNC` is never used
    |       ^^^^^^^^^^^
    |
    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
-
+System.Management.Automation.RemoteException
 warning: method `address_command` is never used
    --> src\storage\nor.rs:184:8
     |
@@ -340,61 +334,61 @@ warning: method `address_command` is never used
 ...
 184 |     fn address_command(&mut self, cmd: u8, addr: u32) -> Result<(), StorageError> {
     |        ^^^^^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `PARITY_BITS` is never used
   --> src\storage\nand.rs:97:7
    |
 97 | const PARITY_BITS: u32 = 9;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_APB1ENR` is never used
   --> src\platform\stm32f4\i2c.rs:29:7
    |
 29 | const RCC_APB1ENR: u32 = 0x4002_3800 + 0x40;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `SR1_STOPF` is never used
   --> src\platform\stm32f4\i2c.rs:44:7
    |
 44 | const SR1_STOPF: u32 = 1 << 4;
    |       ^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `SR1_ERRORS` is never used
   --> src\platform\stm32f4\i2c.rs:51:7
    |
 51 | const SR1_ERRORS: u32 = SR1_BERR | SR1_ARLO | SR1_AF | SR1_OVR;
    |       ^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `SR2_MSL` is never used
   --> src\platform\stm32f4\i2c.rs:53:7
    |
 53 | const SR2_MSL: u32 = 1 << 0;
    |       ^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_BASE` is never used
   --> src\platform\stm32f4\spi.rs:26:7
    |
 26 | const RCC_BASE: u32 = 0x4002_3800;
    |       ^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_APB1ENR` is never used
   --> src\platform\stm32f4\spi.rs:27:7
    |
 27 | const RCC_APB1ENR: u32 = RCC_BASE + 0x40;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_APB2ENR` is never used
   --> src\platform\stm32f4\spi.rs:28:7
    |
 28 | const RCC_APB2ENR: u32 = RCC_BASE + 0x44;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `CR2_DS_MASK` is never used
   --> src\platform\stm32f4\spi.rs:46:7
    |
 46 | const CR2_DS_MASK: u32 = 0xF << 8;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: field `div_log2` is never read
    --> src\platform\stm32f4\spi.rs:182:5
     |
@@ -405,31 +399,31 @@ warning: field `div_log2` is never read
     |     ^^^^^^^^
     |
     = note: `Spi` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_BASE` is never used
   --> src\platform\stm32f4\uart.rs:29:7
    |
 29 | const RCC_BASE: u32 = 0x4002_3800;
    |       ^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_APB1ENR` is never used
   --> src\platform\stm32f4\uart.rs:30:7
    |
 30 | const RCC_APB1ENR: u32 = RCC_BASE + 0x40;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_APB2ENR` is never used
   --> src\platform\stm32f4\uart.rs:31:7
    |
 31 | const RCC_APB2ENR: u32 = RCC_BASE + 0x44;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `CR1_TCIE` is never used
   --> src\platform\stm32f4\uart.rs:45:7
    |
 45 | const CR1_TCIE: u32 = 1 << 6;
    |       ^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: field `brr` is never read
    --> src\platform\stm32f4\uart.rs:130:5
     |
@@ -439,8 +433,8 @@ warning: field `brr` is never read
 130 |     brr: u32,
     |     ^^^
     |
-    = note: `Uart` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysi
-s
-
+    = note: `Uart` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+System.Management.Automation.RemoteException
 warning: `KestrelOS` (lib) generated 63 warnings (run `cargo fix --lib -p KestrelOS` to apply 24 suggestions)
     Finished `dev` profile [optimized + debuginfo] target(s) in 1.84s
+exit_code=0

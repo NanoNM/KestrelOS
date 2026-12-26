@@ -1,10 +1,5 @@
-﻿cargo.exe :     Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
-所在位置 行:15 字符: 156
-+ ... $c.n).log"; & "C:\Users\wfpri\.cargo\bin\cargo.exe" +stable check --n ...
-+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (    Checking Ke...\DSH-kestrelOS):String) [], RemoteException
-    + FullyQualifiedErrorId : NativeCommandError
- 
+﻿== cargo check --no-default-features --features platform-stm32f407,hal,selftest,board-kestrel-f405 --target thumbv7em-none-eabihf -j 1
+   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
 warning: unused import: `PinClaim`
   --> src\hal\stm32f4\ownership.rs:10:39
    |
@@ -12,73 +7,73 @@ warning: unused import: `PinClaim`
    |                                       ^^^^^^^^
    |
    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
-
+System.Management.Automation.RemoteException
 warning: unused imports: `Releaser` and `Tracked`
   --> src\hal\stm32f4\ownership.rs:11:27
    |
 11 | use crate::hal::reclaim::{Releaser, Tracked};
    |                           ^^^^^^^^  ^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `crate::hal::HalError`
   --> src\hal\stm32f4\ownership.rs:12:5
    |
 12 | use crate::hal::HalError;
    |     ^^^^^^^^^^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `Pin`
   --> src\hal\stm32f4\ownership.rs:14:29
    |
 14 | use crate::platform::{gpio, Pin};
    |                             ^^^
-
+System.Management.Automation.RemoteException
 warning: unused imports: `AtomicBool` and `AtomicU32`
  --> src\hal\stm32f4\serial.rs:5:26
   |
 5 | use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
   |                          ^^^^^^^^^^  ^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `crate::hal::serial`
   --> src\hal\stm32f4\serial.rs:14:5
    |
 14 | use crate::hal::serial;
    |     ^^^^^^^^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `self`
   --> src\platform\stm32f4\exti.rs:24:18
    |
 24 | use super::rcc::{self, Peripheral};
    |                  ^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `self`
   --> src\platform\stm32f4\i2c.rs:25:18
    |
 25 | use super::rcc::{self, Peripheral};
    |                  ^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `dma as dmadrv`
-    --> src\selftest.rs:5237:9
+    --> src\selftest.rs:5247:9
      |
-5237 |         dma as dmadrv, exti as extidrv, i2c as i2cdrv, spi as spidrv, timer as timerdrv,
+5247 |         dma as dmadrv, exti as extidrv, i2c as i2cdrv, spi as spidrv, timer as timerdrv,
      |         ^^^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `Spi`
-    --> src\selftest.rs:6081:51
+    --> src\selftest.rs:6091:51
      |
-6081 |     use crate::hal::stm32f4::{DmaMem2Mem, Serial, Spi};
+6091 |     use crate::hal::stm32f4::{DmaMem2Mem, Serial, Spi};
      |                                                   ^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `Read as _`
-    --> src\selftest.rs:6083:23
+    --> src\selftest.rs:6093:23
      |
-6083 |     use embedded_io::{Read as _, Write as _};
+6093 |     use embedded_io::{Read as _, Write as _};
      |                       ^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: unused import: `spi as spidrv`
-    --> src\selftest.rs:6085:58
+    --> src\selftest.rs:6095:58
      |
-6085 |     use crate::platform::stm32f4::{clock, dma as dmadrv, spi as spidrv, uart as uartdrv};
+6095 |     use crate::platform::stm32f4::{clock, dma as dmadrv, spi as spidrv, uart as uartdrv};
      |                                                          ^^^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: variable does not need to be mutable
   --> src\hal\stm32f4\exti.rs:30:13
    |
@@ -88,35 +83,34 @@ warning: variable does not need to be mutable
    |             help: remove this `mut`
    |
    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
-
+System.Management.Automation.RemoteException
 warning: value assigned to `dt` is never read
-    --> src\selftest.rs:3439:22
+    --> src\selftest.rs:3446:22
      |
-3439 |         let mut dt = 0u32;
+3446 |         let mut dt = 0u32;
      |                      ^^^^ this value is reassigned later and never used
-3440 |         loop {
-3441 |             dt = crate::kernel::time::ticks().wrapping_sub(start_tick);
-     |             ---------------------------------------------------------- `dt` is overwritten here before the previ
-ous value is read
+3447 |         loop {
+3448 |             dt = crate::kernel::time::ticks().wrapping_sub(start_tick);
+     |             ---------------------------------------------------------- `dt` is overwritten here before the previous value is read
      |
      = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
-
+System.Management.Automation.RemoteException
 warning: variable does not need to be mutable
-    --> src\selftest.rs:5957:17
+    --> src\selftest.rs:5967:17
      |
-5957 |             let mut sp = match Spi::init(
+5967 |             let mut sp = match Spi::init(
      |                 ----^^
      |                 |
      |                 help: remove this `mut`
-
+System.Management.Automation.RemoteException
 warning: variable does not need to be mutable
-    --> src\selftest.rs:5987:17
+    --> src\selftest.rs:5997:17
      |
-5987 |             let mut sp = match Spi::init(
+5997 |             let mut sp = match Spi::init(
      |                 ----^^
      |                 |
      |                 help: remove this `mut`
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_APB1ENR` is never used
   --> src\platform\stm32f4\i2c.rs:29:7
    |
@@ -124,49 +118,49 @@ warning: constant `RCC_APB1ENR` is never used
    |       ^^^^^^^^^^^
    |
    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
-
+System.Management.Automation.RemoteException
 warning: constant `SR1_STOPF` is never used
   --> src\platform\stm32f4\i2c.rs:44:7
    |
 44 | const SR1_STOPF: u32 = 1 << 4;
    |       ^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `SR1_ERRORS` is never used
   --> src\platform\stm32f4\i2c.rs:51:7
    |
 51 | const SR1_ERRORS: u32 = SR1_BERR | SR1_ARLO | SR1_AF | SR1_OVR;
    |       ^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `SR2_MSL` is never used
   --> src\platform\stm32f4\i2c.rs:53:7
    |
 53 | const SR2_MSL: u32 = 1 << 0;
    |       ^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_BASE` is never used
   --> src\platform\stm32f4\spi.rs:26:7
    |
 26 | const RCC_BASE: u32 = 0x4002_3800;
    |       ^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_APB1ENR` is never used
   --> src\platform\stm32f4\spi.rs:27:7
    |
 27 | const RCC_APB1ENR: u32 = RCC_BASE + 0x40;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_APB2ENR` is never used
   --> src\platform\stm32f4\spi.rs:28:7
    |
 28 | const RCC_APB2ENR: u32 = RCC_BASE + 0x44;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `CR2_DS_MASK` is never used
   --> src\platform\stm32f4\spi.rs:46:7
    |
 46 | const CR2_DS_MASK: u32 = 0xF << 8;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: field `div_log2` is never read
    --> src\platform\stm32f4\spi.rs:182:5
     |
@@ -177,31 +171,31 @@ warning: field `div_log2` is never read
     |     ^^^^^^^^
     |
     = note: `Spi` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_BASE` is never used
   --> src\platform\stm32f4\uart.rs:29:7
    |
 29 | const RCC_BASE: u32 = 0x4002_3800;
    |       ^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_APB1ENR` is never used
   --> src\platform\stm32f4\uart.rs:30:7
    |
 30 | const RCC_APB1ENR: u32 = RCC_BASE + 0x40;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `RCC_APB2ENR` is never used
   --> src\platform\stm32f4\uart.rs:31:7
    |
 31 | const RCC_APB2ENR: u32 = RCC_BASE + 0x44;
    |       ^^^^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: constant `CR1_TCIE` is never used
   --> src\platform\stm32f4\uart.rs:45:7
    |
 45 | const CR1_TCIE: u32 = 1 << 6;
    |       ^^^^^^^^
-
+System.Management.Automation.RemoteException
 warning: field `brr` is never read
    --> src\platform\stm32f4\uart.rs:130:5
     |
@@ -211,8 +205,8 @@ warning: field `brr` is never read
 130 |     brr: u32,
     |     ^^^
     |
-    = note: `Uart` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysi
-s
-
+    = note: `Uart` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+System.Management.Automation.RemoteException
 warning: `KestrelOS` (lib) generated 30 warnings (run `cargo fix --lib -p KestrelOS` to apply 15 suggestions)
-    Finished `dev` profile [optimized + debuginfo] target(s) in 1.21s
+    Finished `dev` profile [optimized + debuginfo] target(s) in 2.12s
+exit_code=0
