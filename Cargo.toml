@@ -138,7 +138,7 @@ embedded-hal = { version = "1.0.0", optional = true }
 # Task 3：标准字节流 trait（Read/Write/Seek）。应用层与驱动层只用它，不再用自建串口 trait。
 embedded-io = { version = "0.7", optional = true }
 # Task 3：让第三方 crate 用到的 critical-section 落到本内核的临界区实现（见 src/critical.rs）。
-critical-section = { version = "1.2", optional = true }
+critical-section = { version = "1.2", optional = true, features = ["restore-state-u32"] }
 # Task 4：标准块设备 / NOR Flash trait（ReadNorFlash / NorFlash）。
 embedded-storage = { version = "0.3", optional = true }
 # Task 4：无堆容器（VFS 路径与目录项名字）。

@@ -48,6 +48,11 @@ pub mod hal;
 #[cfg(feature = "storage")]
 pub mod storage;
 
+/// `critical-section` 适配（Task 3）：把生态 crate 用的临界区抽象接到本内核的关中断原语。
+/// 打开 `cs-impl` feature 后生效（全进程唯一实现）。
+#[cfg(feature = "cs-impl")]
+pub mod critical;
+
 // ---------------------------------------------------------------------------
 // Board feature 约束（M1.1）：一次构建只能选一个 Board；mock 板不能用于硬件；
 // app 构建必须显式选 Board（错误信息直接指出该选哪个 feature）。
