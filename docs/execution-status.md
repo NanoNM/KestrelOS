@@ -40,10 +40,12 @@
   `storage.nand_ecc`、`storage.nand_ftl`、`storage.params`
   （`docs/evidence/qemu-arm-selftest-storage-20261226.log`）。
 - `storage-selftest-nor` 开关已删除（不再需要）。
-- FAT32：试过手工铺 MBR+BPB 镜像 → `FatFs::open` 返回 `Corrupt`（`embedded-sdmmc` 按簇数判
-  FAT 类型：<4085 簇报 `FAT12 is unsupported`）。内存卷至少需 4085 簇（FAT16 ≈2 MiB）或
-  65525 簇（FAT32 ≈32 MiB），QEMU 自测静态 RAM 放不下 → 需要"稀疏扇区设备"或小型格式化器。
-  测试代码已回滚（不留下失败断言），约束记在 `storage-design.md` §6.1。
+- **FAT32 行为验证已落地**（第四轮）：`storage::ram::SparseSectorDevice`（稀疏扇区设备）+ 测试侧
+  `build_fat32_volume()`（MBR/BPB/FSInfo/备份引导/FAT 头/根目录簇，67088 扇区 / 66000 簇 FAT32）
+  → QEMU 自测 `storage.fat32_roundtrip` 通过（create/read/size/read_dir/remove/stat），
+  现在 7 项存储断言全部通过。
+- 仍 `NOT VERIFIED`：TF 卡 SPI 卡协议（`SdCardDevice`，无卡/无 SD 模型）、SPI NOR 驱动寄存器级
+  （需要模拟 NOR 芯片的 `SpiDevice`）、所有实机项。
 
 ## 3. 未完成项（按优先级）
 

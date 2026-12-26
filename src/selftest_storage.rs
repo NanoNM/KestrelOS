@@ -91,6 +91,13 @@ extern "C" fn probe_entry() -> ! {
             bits |= 1 << 5;
         }
     }
+    #[cfg(feature = "storage-sdcard")]
+    {
+        crate::kprintln!("  [probe] 7 fat32");
+        if fat32_ok() {
+            bits |= 1 << 6;
+        }
+    }
     RESULT_BITS.store(bits, Ordering::Release);
     PROBE_DONE.store(true, Ordering::Release);
     crate::tasks::task_delete_self();
@@ -138,6 +145,8 @@ pub fn run(tally: &mut Tally) {
     }
     #[cfg(feature = "storage-params")]
     tally.check("storage.params", bits & (1 << 5) != 0);
+    #[cfg(feature = "storage-sdcard")]
+    tally.check("storage.fat32_roundtrip", bits & (1 << 6) != 0);
 }
 
 /// 内存 NOR（8 KiB 静态，避免 8 KiB 数组压栈）。
@@ -465,4 +474,160 @@ fn params_ok() -> bool {
     })();
 
     matches!(ok, Ok(true))
+}
+
+// ---------------- FAT32（稀疏卷）----------------
+//
+// `embedded-sdmmc` 按簇数判 FAT 类型：< 4085 簇报 FAT12 不支持，< 65525 簇判 FAT16。
+// 所以这里的虚拟卷是 FAT32 规格（65525+ 簇，1 扇区/簇），但底层是**稀疏**设备：
+// 只有被写过的扇区占 RAM（`SparseSectorDevice<128>` = 64 KiB）。
+
+/// 稀疏 FAT32 卷（128 个扇区槽）。
+#[cfg(feature = "storage-sdcard")]
+static mut FAT_SPARSE: crate::storage::ram::SparseSectorDevice<128> =
+    crate::storage::ram::SparseSectorDevice::new(FAT32_TOTAL_SECTORS);
+
+/// 卷总扇区数（含 MBR）：1088 个元数据扇区 + 66000 个簇 = 67088。
+#[cfg(feature = "storage-sdcard")]
+const FAT32_TOTAL_SECTORS: u32 = 67088;
+/// 分区起始 LBA（MBR 占扇区 0）。
+#[cfg(feature = "storage-sdcard")]
+const FAT32_PARTITION_LBA: u32 = 1;
+/// 保留扇区数（BPB 里）。
+#[cfg(feature = "storage-sdcard")]
+const FAT32_RESERVED: u32 = 32;
+/// 每份 FAT 的扇区数（66002 个表项 × 4 字节 / 512 ≈ 516 → 取 528）。
+#[cfg(feature = "storage-sdcard")]
+const FAT32_FAT_SECTORS: u32 = 528;
+/// 数据区起始相对扇区 = 32 + 2×528 = 1088。
+#[cfg(feature = "storage-sdcard")]
+const FAT32_FIRST_DATA: u32 = FAT32_RESERVED + 2 * FAT32_FAT_SECTORS;
+
+/// 在稀疏设备上铺一个最小 FAT32 卷（MBR + BPB + FSInfo + 备份引导 + FAT 头 + 根目录簇）。
+#[cfg(feature = "storage-sdcard")]
+fn build_fat32_volume(dev: &mut crate::storage::ram::SparseSectorDevice<128>) -> Result<(), StorageError> {
+    use crate::storage::block::SectorDevice;
+    let mut sector = [0u8; 512];
+    let le16 = |buf: &mut [u8; 512], off: usize, v: u16| buf[off..off + 2].copy_from_slice(&v.to_le_bytes());
+    let le32 = |buf: &mut [u8; 512], off: usize, v: u32| buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+
+    // MBR
+    sector.fill(0);
+    sector[446] = 0x00;
+    sector[446 + 4] = 0x0C; // FAT32 LBA
+    le32(&mut sector, 446 + 8, FAT32_PARTITION_LBA);
+    le32(&mut sector, 446 + 12, FAT32_TOTAL_SECTORS - FAT32_PARTITION_LBA);
+    sector[510] = 0x55;
+    sector[511] = 0xAA;
+    dev.write_sector(0, &sector)?;
+
+    // BPB（分区首扇区）
+    let mut bpb = [0u8; 512];
+    bpb[0] = 0xEB;
+    bpb[1] = 0x58;
+    bpb[2] = 0x90;
+    bpb[3..11].copy_from_slice(b"KESTREL ");
+    le16(&mut bpb, 11, 512); // 每扇区字节
+    bpb[13] = 1; // 每簇扇区（1 扇区/簇 → 簇数 = 数据区扇区数）
+    le16(&mut bpb, 14, FAT32_RESERVED as u16);
+    bpb[16] = 2; // FAT 份数
+    le16(&mut bpb, 17, 0); // 根目录项（FAT32 = 0）
+    le16(&mut bpb, 19, 0); // 总扇区 16 位
+    bpb[21] = 0xF8;
+    le16(&mut bpb, 22, 0); // FAT 大小 16 位（FAT32 = 0）
+    le16(&mut bpb, 24, 63);
+    le16(&mut bpb, 26, 255);
+    le32(&mut bpb, 28, 0);
+    le32(&mut bpb, 32, FAT32_TOTAL_SECTORS - FAT32_PARTITION_LBA);
+    le32(&mut bpb, 36, FAT32_FAT_SECTORS);
+    le16(&mut bpb, 40, 0);
+    le16(&mut bpb, 42, 0); // fs_ver = 0
+    le32(&mut bpb, 44, 2); // 根目录簇
+    le16(&mut bpb, 48, 1); // FSInfo 扇区（相对分区）
+    le16(&mut bpb, 50, 6); // 备份引导扇区
+    bpb[64] = 0x80;
+    bpb[66] = 0x29;
+    le32(&mut bpb, 67, 0x4B45_5354);
+    bpb[71..82].copy_from_slice(b"KESTREL    ");
+    bpb[82..90].copy_from_slice(b"FAT32   ");
+    bpb[510] = 0x55;
+    bpb[511] = 0xAA;
+    dev.write_sector(FAT32_PARTITION_LBA, &bpb)?;
+    // 备份引导扇区（分区相对扇区 6）
+    dev.write_sector(FAT32_PARTITION_LBA + 6, &bpb)?;
+
+    // FSInfo（分区相对扇区 1）
+    let mut fsinfo = [0u8; 512];
+    le32(&mut fsinfo, 0, 0x4161_5252); // lead "RRaA"
+    le32(&mut fsinfo, 484, 0x6141_7272); // struc "rrAa"
+    le32(&mut fsinfo, 488, 65_997); // 空闲簇数
+    le32(&mut fsinfo, 492, 3); // 下一个空闲簇
+    fsinfo[510] = 0x55;
+    fsinfo[511] = 0xAA;
+    dev.write_sector(FAT32_PARTITION_LBA + 1, &fsinfo)?;
+
+    // FAT 头部（两份）：簇 0/1 保留，簇 2 = 根目录链尾
+    let mut fat0 = [0u8; 512];
+    le32(&mut fat0, 0, 0x0FFF_FFF8);
+    le32(&mut fat0, 4, 0x0FFF_FFFF);
+    le32(&mut fat0, 8, 0x0FFF_FFFF);
+    dev.write_sector(FAT32_PARTITION_LBA + FAT32_RESERVED, &fat0)?;
+    dev.write_sector(
+        FAT32_PARTITION_LBA + FAT32_RESERVED + FAT32_FAT_SECTORS,
+        &fat0,
+    )?;
+
+    // 根目录簇（簇 2 → 数据区首扇区）
+    let zero = [0u8; 512];
+    dev.write_sector(FAT32_PARTITION_LBA + FAT32_FIRST_DATA, &zero)?;
+    Ok(())
+}
+
+/// FAT32（`embedded-sdmmc`）在稀疏卷上：创建/读/大小/目录/删除。
+#[cfg(feature = "storage-sdcard")]
+fn fat32_ok() -> bool {
+    use crate::storage::block::SdmmcBlockAdapter;
+    use crate::storage::sd::FatFs;
+    use crate::storage::vfs::FsEngine;
+
+    // SAFETY: 自测单线程；静态介质不按值搬运。
+    let dev: &'static mut crate::storage::ram::SparseSectorDevice<128> =
+        unsafe { &mut *(&raw mut FAT_SPARSE) };
+    if let Err(e) = build_fat32_volume(dev) {
+        crate::kprintln!("  [diag] fat32 build err={:?}", e);
+        return false;
+    }
+    let mut fs = match FatFs::open(SdmmcBlockAdapter::new(dev), 0) {
+        Ok(f) => f,
+        Err(e) => {
+            crate::kprintln!("  [diag] fat32 open err={:?}", e);
+            return false;
+        }
+    };
+    let create = fs.create("/HELLO.TXT", b"kestrel");
+    let mut buf = [0u8; 16];
+    let n = fs.read_at("/HELLO.TXT", 0, &mut buf).unwrap_or(0);
+    let read_ok = &buf[..n] == b"kestrel";
+    let size_ok = fs.size("/HELLO.TXT").unwrap_or(0) == 7;
+    let dir = fs.read_dir("/", 0).ok().flatten();
+    let dir_ok = dir
+        .as_ref()
+        .map(|e| e.name.as_str().starts_with("HELLO") && e.size == 7)
+        .unwrap_or(false);
+    let removed = fs.remove("/HELLO.TXT").is_ok();
+    let gone = matches!(fs.stat("/HELLO.TXT"), Err(StorageError::NotFound));
+    let ok = create.is_ok() && read_ok && size_ok && dir_ok && removed && gone;
+    if !ok {
+        crate::kprintln!(
+            "  [diag] fat32 create={} read={} size={} dir={} removed={} gone={} err={:?}",
+            create.is_ok(),
+            read_ok,
+            size_ok,
+            dir_ok,
+            removed,
+            gone,
+            create.as_ref().err()
+        );
+    }
+    ok
 }

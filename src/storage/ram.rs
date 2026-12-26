@@ -215,3 +215,87 @@ impl<const SECTORS: usize> SectorDevice for RamSectorDevice<SECTORS> {
         Ok(())
     }
 }
+
+/// 稀疏扇区设备：**只保存被写过的扇区**，其余读出来是 0。
+///
+/// # 为什么需要它
+///
+/// `embedded-sdmmc` 按簇数判 FAT 类型：`< 4085` 簇直接报 `FAT12 is unsupported`，
+/// `< 65525` 判成 FAT16。要验证 FAT32 路径，虚拟卷至少要有 65525 簇（512 字节簇 ≈ 32 MiB）。
+/// 在 QEMU 自测固件里铺 32 MiB 静态 RAM 不现实，所以用稀疏设备：卷"看起来"有 32 MiB，
+/// 实际只占 `SLOTS × 512` 字节。
+///
+/// `SLOTS` 用满后写入返回 [`StorageError::Io`]（代号 0xE2）——**不静默丢数据**。
+pub struct SparseSectorDevice<const SLOTS: usize> {
+    sectors: u32,
+    used: usize,
+    index: [u32; SLOTS],
+    data: [[u8; SECTOR_SIZE]; SLOTS],
+    writes: u32,
+}
+
+impl<const SLOTS: usize> SparseSectorDevice<SLOTS> {
+    /// 新建一个全零的稀疏卷。
+    pub const fn new(sectors: u32) -> Self {
+        Self {
+            sectors,
+            used: 0,
+            index: [0; SLOTS],
+            data: [[0; SECTOR_SIZE]; SLOTS],
+            writes: 0,
+        }
+    }
+
+    /// 已占用的槽数（诊断）。
+    pub fn used_slots(&self) -> usize {
+        self.used
+    }
+
+    /// 已写入次数（诊断）。
+    pub fn write_calls(&self) -> u32 {
+        self.writes
+    }
+}
+
+impl<const SLOTS: usize> SectorDevice for SparseSectorDevice<SLOTS> {
+    type Error = StorageError;
+
+    fn sector_count(&self) -> u32 {
+        self.sectors
+    }
+
+    fn read_sector(&mut self, index: u32, buf: &mut [u8; SECTOR_SIZE]) -> Result<(), Self::Error> {
+        if index >= self.sectors {
+            return Err(StorageError::OutOfRange);
+        }
+        for slot in 0..self.used {
+            if self.index[slot] == index {
+                buf.copy_from_slice(&self.data[slot]);
+                return Ok(());
+            }
+        }
+        buf.fill(0);
+        Ok(())
+    }
+
+    fn write_sector(&mut self, index: u32, buf: &[u8; SECTOR_SIZE]) -> Result<(), Self::Error> {
+        if index >= self.sectors {
+            return Err(StorageError::OutOfRange);
+        }
+        for slot in 0..self.used {
+            if self.index[slot] == index {
+                self.data[slot] = *buf;
+                self.writes = self.writes.wrapping_add(1);
+                return Ok(());
+            }
+        }
+        if self.used >= SLOTS {
+            return Err(StorageError::Io(0xE2));
+        }
+        self.index[self.used] = index;
+        self.data[self.used] = *buf;
+        self.used += 1;
+        self.writes = self.writes.wrapping_add(1);
+        Ok(())
+    }
+}

@@ -59,3 +59,7 @@
   "不修改内核则 QEMU RISC-V 不回归"。QEMU ARM 回归本应做一次，但本轮未做，**记为待办**）。
 - 存储子系统的行为自测（内存介质上的 LittleFS/FAT32/NAND/参数存储/VFS）**未接入**
   `src/selftest.rs`，目前只有编译证据（见 `docs/architecture/storage-design.md` §6.1）。
+
+## 5. 存储行为断言（QEMU ARM，debug，`selftest,storage-all`）
+
+`storage.probe_done`、`storage.ram_nor_semantics`、`storage.littlefs_roundtrip`、`storage.vfs_roundtrip`、`storage.nand_ecc`、`storage.nand_ftl`、`storage.params`、`storage.fat32_roundtrip` 全部通过；日志 `docs/evidence/qemu-arm-selftest-storage-20261226.log`（退出码 0）。

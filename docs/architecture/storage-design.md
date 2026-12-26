@@ -189,7 +189,8 @@ VFS 只需要内核的**同步能力**（自旋锁即可，不用 Mutex）与 `t
 | LittleFS 引擎（format/create/read/write/mkdir/read_dir/rename/remove/重挂） | ✅ | ✅ `storage.littlefs_roundtrip`（KI-039 四缺陷修复后） | NOT VERIFIED |
 | VFS（挂载/打开/读写/seek/stat/read_dir/卸载/句柄代次/自旋锁） | ✅ | ✅ `storage.vfs_roundtrip` | NOT VERIFIED |
 | SPI NOR 驱动（`nor.rs`：JEDEC/编程/擦除） | ✅ | NOT VERIFIED（无芯片，也无 SPI 外设模型） | NOT VERIFIED |
-| TF 卡 / FAT32（`sd.rs`） | ✅ | NOT VERIFIED（无卡、无 SPI/SD 模型；`RamSectorDevice` 上的 FAT32 镜像尚未构造） | NOT VERIFIED |
+| FAT32 引擎（`sd.rs`，`embedded-sdmmc`） | ✅ | ✅ `storage.fat32_roundtrip`（稀疏 32 MiB 卷：create/read/size/read_dir/remove/stat） | NOT VERIFIED（无实体 TF 卡） |
+| TF 卡 SPI 卡协议（`SdCardDevice`） | ✅ | NOT VERIFIED（无卡、无 SPI/SD 模型） | NOT VERIFIED |
 
 证据：
 - 编译：`docs/evidence/compile-logs/`（组合 10/11/15 等 `rc=0`）；
@@ -200,12 +201,14 @@ VFS 只需要内核的**同步能力**（自旋锁即可，不用 Mutex）与 `t
   无堆 NOMEM、`Lfs` 内缓冲指针悬垂、`LfsFile` 被 move 使 `mlist` 指向旧栈槽。取证见
   `docs/evidence/qemu-arm-selftest-storage-lfs-20261226.log`。
 
-**§6.1 仍待补**：FAT32 在内存扇区设备上的卷测试。**卡点（本轮实测）**：`embedded-sdmmc 0.10`
-按簇数判 FAT 类型——`cluster_count < 4085` 直接返回 `FormatError("FAT12 is unsupported")`，
-`< 65525` 判成 FAT16；因此内存卷至少需要 4085 簇（FAT16，约 2 MiB）或 65525 簇（FAT32，约 32 MiB）。
-QEMU 自测固件的静态 RAM 放不下这么大的介质，`sdmmc` 也没有卷格式化 API。
-可行路径：写一个"稀疏扇区设备"（只存元数据 + 被写过的扇区，其余按需合成）或移植一个小型 FAT16/32
-格式化器；`SpiNor` 驱动的寄存器级验证仍等硬件（无芯片/无 SPI 模型）。
+**§6.1 FAT32 内存卷的解法（已落地）**：`embedded-sdmmc 0.10` 按簇数判 FAT 类型——
+`cluster_count < 4085` 报 `FormatError("FAT12 is unsupported")`、`< 65525` 判成 FAT16；
+所以 FAT32 卷至少 65525 簇（512 字节簇 ≈ 32 MiB）。静态铺 32 MiB 不现实，改用
+[`super::ram::SparseSectorDevice`]（`ram.rs`）：卷"看起来"有 67088 扇区，只保存被写过的扇区
+（128 槽 = 64 KiB）。测试侧 `build_fat32_volume()` 铺 MBR/BPB/FSInfo/备份引导/FAT 头/根目录簇。
+
+**§6.2 仍待补**：`SpiNor` 驱动的寄存器级验证——需要一个"模拟 NOR 芯片"的 `SpiDevice`
+（应答 RDID/RDSR/READ/PAGE PROGRAM/ERASE）才能跑；目前只有编译证据。
 
 ## 7. 使用示例（应用层）
 

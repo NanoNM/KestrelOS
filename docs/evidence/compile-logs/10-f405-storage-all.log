@@ -1,8 +1,8 @@
-﻿cargo.exe :    Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+﻿cargo.exe :     Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
 所在位置 行:5 字符: 74
 + ... $c.n).log"; & "C:\Users\wfpri\.cargo\bin\cargo.exe" +stable check --n ...
 +                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (   Compiling Ke...\DSH-kestrelOS):String) [], RemoteException
+    + CategoryInfo          : NotSpecified: (    Checking Ke...\DSH-kestrelOS):String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
 warning: unused import: `PinClaim`
@@ -67,34 +67,10 @@ warning: unused import: `self`
 25 | use super::rcc::{self, Peripheral};
    |                  ^^^^
 
-warning: unused import: `RamSectorDevice`
-    --> src\selftest_storage.rs:20:35
-     |
-  20 | use crate::storage::ram::{RamNor, RamSectorDevice};
-     |                                   ^^^^^^^^^^^^^^^
-     |
-help: if this is a test module, consider adding a `#[cfg(test)]` to the containing module
-    --> src\selftest.rs:1077:1
-     |
-1077 | mod storage_tests;
-     | ^^^^^^^^^^^^^^^^^^
-
-warning: unused imports: `OpenFlags`, `SeekFrom`, and `normalize`
-    --> src\selftest_storage.rs:21:27
-     |
-  21 | use crate::storage::vfs::{normalize, OpenFlags, SeekFrom, Vfs};
-     |                           ^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^
-     |
-help: if this is a test module, consider adding a `#[cfg(test)]` to the containing module
-    --> src\selftest.rs:1077:1
-     |
-1077 | mod storage_tests;
-     | ^^^^^^^^^^^^^^^^^^
-
 warning: unused import: `NandMedia`
-    --> src\selftest_storage.rs:317:41
+    --> src\selftest_storage.rs:352:41
      |
- 317 |     use crate::storage::nand::{NandFtl, NandMedia, RamNand};
+ 352 |     use crate::storage::nand::{NandFtl, NandMedia, RamNand};
      |                                         ^^^^^^^^^
      |
 help: if this is a test module, consider adding a `#[cfg(test)]` to the containing module
@@ -128,14 +104,14 @@ warning: unused import: `spi as spidrv`
      |                                                          ^^^^^^^^^^^^^
 
 warning: unreachable expression
-   --> src\selftest_storage.rs:100:5
+   --> src\selftest_storage.rs:105:5
     |
- 98 |       crate::tasks::task_delete_self();
+103 |       crate::tasks::task_delete_self();
     |       -------------------------------- any code following this expression is unreachable
- 99 |       // `task_delete_self` 不返回；这里给个兜底循环以防实现变化。
-100 | /     loop {
-101 | |         crate::kernel::sched::delay(1_000_000);
-102 | |     }
+104 |       // `task_delete_self` 不返回；这里给个兜底循环以防实现变化。
+105 | /     loop {
+106 | |         crate::kernel::sched::delay(1_000_000);
+107 | |     }
     | |_____^ unreachable expression
     |
     = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
@@ -151,147 +127,147 @@ warning: variable does not need to be mutable
    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:269:18
+   --> src\storage\littlefs.rs:328:18
     |
-269 |         let rc = unsafe {
+328 |         let rc = unsafe {
     |                  ^^^^^^ unnecessary `unsafe` block
     |
     = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
 
 warning: variable does not need to be mutable
-   --> src\storage\littlefs.rs:265:19
+   --> src\storage\littlefs.rs:324:19
     |
-265 |     pub fn format(mut dev: D, block_count: u32) -> Result<Self, StorageError> {
+324 |     pub fn format(mut dev: D, block_count: u32) -> Result<Self, StorageError> {
     |                   ----^^^
     |                   |
     |                   help: remove this `mut`
 
 warning: variable does not need to be mutable
-   --> src\storage\littlefs.rs:280:18
+   --> src\storage\littlefs.rs:339:18
     |
-280 |     pub fn mount(mut dev: D, block_count: u32) -> Result<Self, StorageError> {
+339 |     pub fn mount(mut dev: D, block_count: u32) -> Result<Self, StorageError> {
     |                  ----^^^
     |                  |
     |                  help: remove this `mut`
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:289:18
+   --> src\storage\littlefs.rs:348:18
     |
-289 |         let rc = unsafe { littlefs_rust_core::lfs_mount(self.fs.as_mut_ptr(), &self.cfg) };
+348 |         let rc = unsafe { littlefs_rust_core::lfs_mount(self.fs.as_mut_ptr(), &self.cfg) };
     |                  ^^^^^^ unnecessary `unsafe` block
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:328:17
+   --> src\storage\littlefs.rs:394:17
     |
-328 |         let n = unsafe { littlefs_rust_core::lfs_fs_size(self.lfs()) };
+394 |         let n = unsafe { littlefs_rust_core::lfs_fs_size(self.lfs()) };
     |                 ^^^^^^ unnecessary `unsafe` block
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:346:18
+   --> src\storage\littlefs.rs:422:18
     |
-346 |         let rc = unsafe {
+422 |         let rc = unsafe {
     |                  ^^^^^^ unnecessary `unsafe` block
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:357:18
+   --> src\storage\littlefs.rs:437:24
     |
-357 |         let rc = unsafe { littlefs_rust_core::lfs_file_close(self.lfs(), file.file.as_mut_ptr()) };
-    |                  ^^^^^^ unnecessary `unsafe` block
-
-warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:366:18
-    |
-366 |         let rc = unsafe { littlefs_rust_core::lfs_stat(self.lfs(), cpath.as_ptr(), info.as_mut_ptr()) };
-    |                  ^^^^^^ unnecessary `unsafe` block
-
-warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:401:21
-    |
-401 |             let n = unsafe {
-    |                     ^^^^^^ unnecessary `unsafe` block
-
-warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:422:20
-    |
-422 |         let seek = unsafe {
-    |                    ^^^^^^ unnecessary `unsafe` block
-
-warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:434:17
-    |
-434 |         let n = unsafe {
-    |                 ^^^^^^ unnecessary `unsafe` block
-
-warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:454:24
-    |
-454 |             let seek = unsafe {
+437 |         let close_rc = unsafe { littlefs_rust_core::lfs_file_close(self.lfs(), ptr) };
     |                        ^^^^^^ unnecessary `unsafe` block
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:471:17
+   --> src\storage\littlefs.rs:455:18
     |
-471 |         let n = unsafe {
-    |                 ^^^^^^ unnecessary `unsafe` block
-
-warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:490:18
-    |
-490 |         let rc = unsafe {
+455 |         let rc = unsafe { littlefs_rust_core::lfs_stat(self.lfs(), cpath.as_ptr(), info.as_mut_ptr()) };
     |                  ^^^^^^ unnecessary `unsafe` block
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:513:18
+   --> src\storage\littlefs.rs:489:25
     |
-513 |         let rc = unsafe { littlefs_rust_core::lfs_remove(self.lfs(), cpath.as_ptr()) };
-    |                  ^^^^^^ unnecessary `unsafe` block
+489 |                 let n = unsafe {
+    |                         ^^^^^^ unnecessary `unsafe` block
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:521:18
+   --> src\storage\littlefs.rs:511:24
     |
-521 |         let rc = unsafe { littlefs_rust_core::lfs_mkdir(self.lfs(), cpath.as_ptr()) };
-    |                  ^^^^^^ unnecessary `unsafe` block
+511 |             let seek = unsafe {
+    |                        ^^^^^^ unnecessary `unsafe` block
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:539:18
+   --> src\storage\littlefs.rs:517:21
     |
-539 |         let rc = unsafe { littlefs_rust_core::lfs_rename(self.lfs(), old.as_ptr(), new.as_ptr()) };
-    |                  ^^^^^^ unnecessary `unsafe` block
-
-warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:566:18
-    |
-566 |         let rc = unsafe {
-    |                  ^^^^^^ unnecessary `unsafe` block
-
-warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:578:21
-    |
-578 |             let n = unsafe {
+517 |             let n = unsafe {
     |                     ^^^^^^ unnecessary `unsafe` block
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:623:17
+   --> src\storage\littlefs.rs:537:28
     |
-623 |         let _ = unsafe {
+537 |                 let seek = unsafe {
+    |                            ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\storage\littlefs.rs:548:21
+    |
+548 |             let n = unsafe {
+    |                     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\storage\littlefs.rs:567:22
+    |
+567 |             let rc = unsafe {
+    |                      ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\storage\littlefs.rs:587:18
+    |
+587 |         let rc = unsafe { littlefs_rust_core::lfs_remove(self.lfs(), cpath.as_ptr()) };
+    |                  ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\storage\littlefs.rs:595:18
+    |
+595 |         let rc = unsafe { littlefs_rust_core::lfs_mkdir(self.lfs(), cpath.as_ptr()) };
+    |                  ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\storage\littlefs.rs:613:18
+    |
+613 |         let rc = unsafe { littlefs_rust_core::lfs_rename(self.lfs(), old.as_ptr(), new.as_ptr()) };
+    |                  ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\storage\littlefs.rs:640:18
+    |
+640 |         let rc = unsafe {
+    |                  ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\storage\littlefs.rs:652:21
+    |
+652 |             let n = unsafe {
+    |                     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\storage\littlefs.rs:697:17
+    |
+697 |         let _ = unsafe {
     |                 ^^^^^^ unnecessary `unsafe` block
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:635:18
+   --> src\storage\littlefs.rs:709:18
     |
-635 |         let rc = unsafe { littlefs_rust_core::lfs_fs_mkconsistent(self.lfs()) };
+709 |         let rc = unsafe { littlefs_rust_core::lfs_fs_mkconsistent(self.lfs()) };
     |                  ^^^^^^ unnecessary `unsafe` block
 
 warning: unnecessary `unsafe` block
-   --> src\storage\littlefs.rs:644:18
+   --> src\storage\littlefs.rs:718:18
     |
-644 |         let rc = unsafe { littlefs_rust_core::lfs_unmount(self.lfs()) };
+718 |         let rc = unsafe { littlefs_rust_core::lfs_unmount(self.lfs()) };
     |                  ^^^^^^ unnecessary `unsafe` block
 
 warning: variable does not need to be mutable
-   --> src\selftest_storage.rs:352:9
+   --> src\selftest_storage.rs:387:9
     |
-352 |     let mut media3 = ftl.into_media();
+387 |     let mut media3 = ftl.into_media();
     |         ----^^^^^^
     |         |
     |         help: remove this `mut`
@@ -466,29 +442,5 @@ warning: field `brr` is never read
     = note: `Uart` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysi
 s
 
-warning: static `RAM_NOR` is never used
-  --> src\selftest_storage.rs:29:12
-   |
-29 | static mut RAM_NOR: RamNor<{ 8 * 4096 }> = RamNor::new();
-   |            ^^^^^^^
-
-warning: static `VFS_RAM` is never used
-  --> src\selftest_storage.rs:31:12
-   |
-31 | static mut VFS_RAM: RamNor<{ 8 * 4096 }> = RamNor::new();
-   |            ^^^^^^^
-
-warning: static `VFS` is never used
-  --> src\selftest_storage.rs:35:8
-   |
-35 | static VFS: StaticCell<Vfs> = StaticCell::new();
-   |        ^^^
-
-warning: function `vfs_err` is never used
-   --> src\selftest_storage.rs:279:4
-    |
-279 | fn vfs_err(e: crate::storage::vfs::VfsError) -> StorageError {
-    |    ^^^^^^^
-
-warning: `KestrelOS` (lib) generated 69 warnings (run `cargo fix --lib -p KestrelOS` to apply 26 suggestions)
-    Finished `dev` profile [optimized + debuginfo] target(s) in 4.28s
+warning: `KestrelOS` (lib) generated 63 warnings (run `cargo fix --lib -p KestrelOS` to apply 24 suggestions)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1.84s
