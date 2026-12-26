@@ -1,5 +1,5 @@
 ﻿== cargo check --no-default-features --features platform-stm32h743,hal,board-xh-h743,cs-impl --target thumbv7em-none-eabihf -j 1
-    Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
 warning: value assigned to `dt` is never read
     --> src\selftest.rs:3553:26
      |
@@ -25,6 +25,17 @@ warning: constant `PLLSRC_HSI` is never used
 232 | const PLLSRC_HSI: u32 = 0;
     |       ^^^^^^^^^^
 System.Management.Automation.RemoteException
-warning: `KestrelOS` (lib) generated 3 warnings
-    Finished `dev` profile [optimized + debuginfo] target(s) in 1.95s
+warning: field `presc_code` is never read
+   --> src\platform\stm32h743\adc.rs:167:5
+    |
+165 | pub struct Adc {
+    |            --- field in this struct
+166 |     adcclk_hz: u32,
+167 |     presc_code: u32,
+    |     ^^^^^^^^^^
+    |
+    = note: `Adc` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+System.Management.Automation.RemoteException
+warning: `KestrelOS` (lib) generated 4 warnings
+    Finished `dev` profile [optimized + debuginfo] target(s) in 2.66s
 exit_code=0

@@ -1,5 +1,5 @@
 ﻿== cargo check --no-default-features --features platform-stm32h743,hal,app,board-xh-h743,storage-all --target thumbv7em-none-eabihf -j 1
-    Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
 warning: unused import: `super::block::SdmmcBlockAdapter`
   --> src\storage\sd.rs:29:5
    |
@@ -255,12 +255,23 @@ warning: constant `PLLSRC_HSI` is never used
 232 | const PLLSRC_HSI: u32 = 0;
     |       ^^^^^^^^^^
 System.Management.Automation.RemoteException
+warning: field `presc_code` is never read
+   --> src\platform\stm32h743\adc.rs:167:5
+    |
+165 | pub struct Adc {
+    |            --- field in this struct
+166 |     adcclk_hz: u32,
+167 |     presc_code: u32,
+    |     ^^^^^^^^^^
+    |
+    = note: `Adc` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+System.Management.Automation.RemoteException
 warning: constant `SAMPLE_PERIOD_MS` is never used
   --> src\..\applications\examples\xhh7app.rs:24:7
    |
 24 | const SAMPLE_PERIOD_MS: u32 = 200;
    |       ^^^^^^^^^^^^^^^^
 System.Management.Automation.RemoteException
-warning: `KestrelOS` (lib) generated 37 warnings (run `cargo fix --lib -p KestrelOS` to apply 8 suggestions)
-    Finished `dev` profile [optimized + debuginfo] target(s) in 2.54s
+warning: `KestrelOS` (lib) generated 38 warnings (run `cargo fix --lib -p KestrelOS` to apply 8 suggestions)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.32s
 exit_code=0

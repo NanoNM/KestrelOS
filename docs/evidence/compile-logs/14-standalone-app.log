@@ -1,5 +1,5 @@
 ﻿== cargo check --manifest-path examples/standalone-app/Cargo.toml --target thumbv7em-none-eabihf -j 1
-    Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
 warning: unused import: `NandMedia`
     --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\selftest_storage.rs:361:41
      |
@@ -220,7 +220,18 @@ warning: constant `PLLSRC_HSI` is never used
 232 | const PLLSRC_HSI: u32 = 0;
     |       ^^^^^^^^^^
 System.Management.Automation.RemoteException
-warning: `KestrelOS` (lib) generated 31 warnings (run `cargo fix --lib -p KestrelOS` to apply 4 suggestions)
+warning: field `presc_code` is never read
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\platform\stm32h743\adc.rs:167:5
+    |
+165 | pub struct Adc {
+    |            --- field in this struct
+166 |     adcclk_hz: u32,
+167 |     presc_code: u32,
+    |     ^^^^^^^^^^
+    |
+    = note: `Adc` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+System.Management.Automation.RemoteException
+warning: `KestrelOS` (lib) generated 32 warnings (run `cargo fix --lib -p KestrelOS` to apply 4 suggestions)
     Checking kestrel-standalone-app v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS\examples\standalone-app)
-    Finished `dev` profile [optimized + debuginfo] target(s) in 2.47s
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.45s
 exit_code=0

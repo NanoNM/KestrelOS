@@ -1,8 +1,4 @@
-﻿cargo.exe :     Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
-所在位置 行:15 字符: 156
-+ ... $c.n).log"; & "C:\Users\wfpri\.cargo\bin\cargo.exe" +stable check --n ...
-+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (    Checking Ke...\DSH-kestrelOS):String) [], RemoteException
-    + FullyQualifiedErrorId : NativeCommandError
- 
-    Finished `dev` profile [optimized + debuginfo] target(s) in 0.94s
+﻿== cargo check --no-default-features --features platform-qemu-mps2-an386,hal,selftest,board-qemu-mock --target thumbv7em-none-eabihf -j 1
+    Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1.73s
+exit_code=0

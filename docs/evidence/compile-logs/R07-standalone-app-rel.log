@@ -1,0 +1,273 @@
+﻿== cargo check --release --manifest-path examples/standalone-app/Cargo.toml --target thumbv7em-none-eabihf -j 1
+   Compiling proc-macro2 v1.0.109
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling syn v3.0.10
+   Compiling semver-parser v0.7.0
+   Compiling semver v0.9.0
+   Compiling rustc_version v0.2.3
+   Compiling thiserror v2.0.24
+   Compiling serde_core v1.0.230
+   Compiling bare-metal v0.2.5
+   Compiling thiserror-impl v2.0.24
+   Compiling serde v1.0.230
+   Compiling cortex-m-macros v0.7.8
+   Compiling cortex-m v0.7.10
+    Checking nb v1.1.0
+   Compiling cortex-m-rt v0.7.7
+    Checking nb v0.1.3
+   Compiling serde_derive v1.0.230
+   Compiling syn v2.0.119
+    Checking byteorder v1.5.1
+    Checking void v1.0.2
+    Checking vcell v0.1.3
+   Compiling heapless v0.9.4
+    Checking volatile-register v0.2.2
+    Checking embedded-hal v0.2.7
+    Checking hash32 v0.3.1
+    Checking cobs v0.3.0
+   Compiling cortex-m-rt-macros v0.7.7
+    Checking critical-section v1.2.0
+   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+    Checking stable_deref_trait v1.2.1
+    Checking embedded-hal v1.0.0
+    Checking bitfield v0.13.2
+    Checking postcard v1.2.0
+    Checking littlefs-rust-core v0.1.0
+    Checking embedded-io v0.7.1
+    Checking embedded-storage v0.3.2
+warning: unused import: `NandMedia`
+    --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\selftest_storage.rs:361:41
+     |
+ 361 |     use crate::storage::nand::{NandFtl, NandMedia, RamNand};
+     |                                         ^^^^^^^^^
+     |
+help: if this is a test module, consider adding a `#[cfg(test)]` to the containing module
+    --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\selftest.rs:1077:1
+     |
+1077 | mod storage_tests;
+     | ^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+System.Management.Automation.RemoteException
+warning: unreachable expression
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\selftest_storage.rs:112:5
+    |
+110 |       crate::tasks::task_delete_self();
+    |       -------------------------------- any code following this expression is unreachable
+111 |       // `task_delete_self` 不返回；这里给个兜底循环以防实现变化。
+112 | /     loop {
+113 | |         crate::kernel::sched::delay(1_000_000);
+114 | |     }
+    | |_____^ unreachable expression
+    |
+    = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:328:18
+    |
+328 |         let rc = unsafe {
+    |                  ^^^^^^ unnecessary `unsafe` block
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+System.Management.Automation.RemoteException
+warning: variable does not need to be mutable
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:324:19
+    |
+324 |     pub fn format(mut dev: D, block_count: u32) -> Result<Self, StorageError> {
+    |                   ----^^^
+    |                   |
+    |                   help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+System.Management.Automation.RemoteException
+warning: variable does not need to be mutable
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:339:18
+    |
+339 |     pub fn mount(mut dev: D, block_count: u32) -> Result<Self, StorageError> {
+    |                  ----^^^
+    |                  |
+    |                  help: remove this `mut`
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:348:18
+    |
+348 |         let rc = unsafe { littlefs_rust_core::lfs_mount(self.fs.as_mut_ptr(), &self.cfg) };
+    |                  ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:394:17
+    |
+394 |         let n = unsafe { littlefs_rust_core::lfs_fs_size(self.lfs()) };
+    |                 ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:422:18
+    |
+422 |         let rc = unsafe {
+    |                  ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:437:24
+    |
+437 |         let close_rc = unsafe { littlefs_rust_core::lfs_file_close(self.lfs(), ptr) };
+    |                        ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:455:18
+    |
+455 |         let rc = unsafe { littlefs_rust_core::lfs_stat(self.lfs(), cpath.as_ptr(), info.as_mut_ptr()) };
+    |                  ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:489:25
+    |
+489 |                 let n = unsafe {
+    |                         ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:511:24
+    |
+511 |             let seek = unsafe {
+    |                        ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:517:21
+    |
+517 |             let n = unsafe {
+    |                     ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:537:28
+    |
+537 |                 let seek = unsafe {
+    |                            ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:548:21
+    |
+548 |             let n = unsafe {
+    |                     ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:567:22
+    |
+567 |             let rc = unsafe {
+    |                      ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:587:18
+    |
+587 |         let rc = unsafe { littlefs_rust_core::lfs_remove(self.lfs(), cpath.as_ptr()) };
+    |                  ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:595:18
+    |
+595 |         let rc = unsafe { littlefs_rust_core::lfs_mkdir(self.lfs(), cpath.as_ptr()) };
+    |                  ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:613:18
+    |
+613 |         let rc = unsafe { littlefs_rust_core::lfs_rename(self.lfs(), old.as_ptr(), new.as_ptr()) };
+    |                  ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:640:18
+    |
+640 |         let rc = unsafe {
+    |                  ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:652:21
+    |
+652 |             let n = unsafe {
+    |                     ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:697:17
+    |
+697 |         let _ = unsafe {
+    |                 ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:709:18
+    |
+709 |         let rc = unsafe { littlefs_rust_core::lfs_fs_mkconsistent(self.lfs()) };
+    |                  ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: unnecessary `unsafe` block
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:718:18
+    |
+718 |         let rc = unsafe { littlefs_rust_core::lfs_unmount(self.lfs()) };
+    |                  ^^^^^^ unnecessary `unsafe` block
+System.Management.Automation.RemoteException
+warning: variable does not need to be mutable
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\selftest_storage.rs:396:9
+    |
+396 |     let mut media3 = ftl.into_media();
+    |         ----^^^^^^
+    |         |
+    |         help: remove this `mut`
+System.Management.Automation.RemoteException
+warning: value assigned to `dt` is never read
+    --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\selftest.rs:3553:26
+     |
+3553 |             let mut dt = 0u32;
+     |                          ^^^^ this value is reassigned later and never used
+3554 |             loop {
+3555 |                 dt = crate::kernel::time::ticks().wrapping_sub(t0);
+     |                 -------------------------------------------------- `dt` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+System.Management.Automation.RemoteException
+warning: constant `LFS_O_TRUNC` is never used
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\littlefs.rs:63:7
+   |
+63 | const LFS_O_TRUNC: i32 = 0x0400;
+   |       ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+System.Management.Automation.RemoteException
+warning: method `address_command` is never used
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\nor.rs:184:8
+    |
+108 | impl<D: SpiDevice<u8>, DL: DelayNs> SpiNor<D, DL> {
+    | ------------------------------------------------- method in this implementation
+...
+184 |     fn address_command(&mut self, cmd: u8, addr: u32) -> Result<(), StorageError> {
+    |        ^^^^^^^^^^^^^^^
+System.Management.Automation.RemoteException
+warning: constant `PARITY_BITS` is never used
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\storage\nand.rs:97:7
+   |
+97 | const PARITY_BITS: u32 = 9;
+   |       ^^^^^^^^^^^
+System.Management.Automation.RemoteException
+warning: constant `PWR_CSR1` is never used
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\platform\stm32h743\clock.rs:209:7
+    |
+209 | const PWR_CSR1: u32 = PWR_BASE + 0x004;
+    |       ^^^^^^^^
+System.Management.Automation.RemoteException
+warning: constant `PLLSRC_HSI` is never used
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\platform\stm32h743\clock.rs:232:7
+    |
+232 | const PLLSRC_HSI: u32 = 0;
+    |       ^^^^^^^^^^
+System.Management.Automation.RemoteException
+warning: field `presc_code` is never read
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\platform\stm32h743\adc.rs:167:5
+    |
+165 | pub struct Adc {
+    |            --- field in this struct
+166 |     adcclk_hz: u32,
+167 |     presc_code: u32,
+    |     ^^^^^^^^^^
+    |
+    = note: `Adc` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+System.Management.Automation.RemoteException
+warning: `KestrelOS` (lib) generated 32 warnings (run `cargo fix --lib -p KestrelOS` to apply 4 suggestions)
+    Checking kestrel-standalone-app v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS\examples\standalone-app)
+    Finished `release` profile [optimized] target(s) in 44.71s
+exit_code=0

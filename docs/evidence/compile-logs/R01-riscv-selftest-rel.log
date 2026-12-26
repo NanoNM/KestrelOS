@@ -1,0 +1,37 @@
+﻿== cargo check --release --no-default-features --features platform-qemu-virt-riscv32,selftest --target riscv32imac-unknown-none-elf -j 1
+   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+warning: static `KILL_SEM` is never used
+   --> src\selftest.rs:330:8
+    |
+330 | static KILL_SEM: Semaphore = Semaphore::new(0);
+    |        ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+System.Management.Automation.RemoteException
+warning: static `KILL_LOCK` is never used
+   --> src\selftest.rs:332:8
+    |
+332 | static KILL_LOCK: Mutex = Mutex::new();
+    |        ^^^^^^^^^
+System.Management.Automation.RemoteException
+warning: static `KILL_STAGE` is never used
+   --> src\selftest.rs:334:8
+    |
+334 | static KILL_STAGE: AtomicU32 = AtomicU32::new(0);
+    |        ^^^^^^^^^^
+System.Management.Automation.RemoteException
+warning: static `KILL_REUSE_RAN` is never used
+   --> src\selftest.rs:336:8
+    |
+336 | static KILL_REUSE_RAN: AtomicU32 = AtomicU32::new(0);
+    |        ^^^^^^^^^^^^^^
+System.Management.Automation.RemoteException
+warning: static `KILL_WAITER_GOT` is never used
+   --> src\selftest.rs:338:8
+    |
+338 | static KILL_WAITER_GOT: AtomicU32 = AtomicU32::new(0);
+    |        ^^^^^^^^^^^^^^^
+System.Management.Automation.RemoteException
+warning: `KestrelOS` (lib) generated 5 warnings
+    Finished `release` profile [optimized] target(s) in 2.45s
+exit_code=0

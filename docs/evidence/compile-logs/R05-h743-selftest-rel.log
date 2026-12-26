@@ -1,0 +1,41 @@
+﻿== cargo check --release --no-default-features --features platform-stm32h743,hal,selftest,board-xh-h743 --target thumbv7em-none-eabihf -j 1
+   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+warning: value assigned to `dt` is never read
+    --> src\selftest.rs:3553:26
+     |
+3553 |             let mut dt = 0u32;
+     |                          ^^^^ this value is reassigned later and never used
+3554 |             loop {
+3555 |                 dt = crate::kernel::time::ticks().wrapping_sub(t0);
+     |                 -------------------------------------------------- `dt` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+System.Management.Automation.RemoteException
+warning: constant `PWR_CSR1` is never used
+   --> src\platform\stm32h743\clock.rs:209:7
+    |
+209 | const PWR_CSR1: u32 = PWR_BASE + 0x004;
+    |       ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+System.Management.Automation.RemoteException
+warning: constant `PLLSRC_HSI` is never used
+   --> src\platform\stm32h743\clock.rs:232:7
+    |
+232 | const PLLSRC_HSI: u32 = 0;
+    |       ^^^^^^^^^^
+System.Management.Automation.RemoteException
+warning: field `presc_code` is never read
+   --> src\platform\stm32h743\adc.rs:167:5
+    |
+165 | pub struct Adc {
+    |            --- field in this struct
+166 |     adcclk_hz: u32,
+167 |     presc_code: u32,
+    |     ^^^^^^^^^^
+    |
+    = note: `Adc` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+System.Management.Automation.RemoteException
+warning: `KestrelOS` (lib) generated 4 warnings
+    Finished `release` profile [optimized] target(s) in 4.71s
+exit_code=0

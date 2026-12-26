@@ -1,0 +1,5 @@
+﻿== cargo check --release --no-default-features --features platform-qemu-mps2-an386,hal,selftest,board-qemu-mock --target thumbv7em-none-eabihf -j 1
+   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+    Checking embedded-io v0.7.1
+    Finished `release` profile [optimized] target(s) in 2.98s
+exit_code=0

@@ -1,0 +1,4 @@
+﻿== cargo check --target thumbv7em-none-eabihf -j 1
+   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 2.99s
+exit_code=0

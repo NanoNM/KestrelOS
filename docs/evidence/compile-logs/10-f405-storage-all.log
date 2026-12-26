@@ -1,5 +1,5 @@
 ﻿== cargo check --no-default-features --features platform-stm32f405,hal,app,board-kestrel-f405,storage-all --target thumbv7em-none-eabihf -j 1
-    Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
 warning: unused import: `PinClaim`
   --> src\hal\stm32f4\ownership.rs:10:39
    |
@@ -341,6 +341,12 @@ warning: constant `PARITY_BITS` is never used
 97 | const PARITY_BITS: u32 = 9;
    |       ^^^^^^^^^^^
 System.Management.Automation.RemoteException
+warning: constant `SR_STRT` is never used
+  --> src\platform\stm32f4\adc.rs:47:7
+   |
+47 | const SR_STRT: u32 = 1 << 4;
+   |       ^^^^^^^
+System.Management.Automation.RemoteException
 warning: constant `RCC_APB1ENR` is never used
   --> src\platform\stm32f4\i2c.rs:29:7
    |
@@ -435,6 +441,6 @@ warning: field `brr` is never read
     |
     = note: `Uart` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
 System.Management.Automation.RemoteException
-warning: `KestrelOS` (lib) generated 63 warnings (run `cargo fix --lib -p KestrelOS` to apply 24 suggestions)
-    Finished `dev` profile [optimized + debuginfo] target(s) in 1.84s
+warning: `KestrelOS` (lib) generated 64 warnings (run `cargo fix --lib -p KestrelOS` to apply 24 suggestions)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.42s
 exit_code=0
