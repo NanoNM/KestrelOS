@@ -99,6 +99,8 @@ pub enum StorageError {
     Dirty,
 }
 
+impl core::error::Error for StorageError {}
+
 impl core::fmt::Display for StorageError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
