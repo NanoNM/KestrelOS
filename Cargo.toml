@@ -115,7 +115,7 @@ neg-usage-fault = ["negative"]
 #   storage-sdcard   ：TF/SD 卡 SPI 驱动 + FAT32 文件系统引擎（embedded-sdmmc）
 #   storage-nand     ：NAND 介质抽象 + ECC + 坏块管理 + 磨损均衡（自研管理，无第三方 NAND 库）
 storage = ["dep:embedded-storage", "dep:heapless", "hal"]
-storage-nor = ["storage", "dep:littlecore-littlefs-core"]
+storage-nor = ["storage", "dep:littlefs-rust-core"]
 storage-sdcard = ["storage", "dep:embedded-sdmmc"]
 storage-nand = ["storage"]
 # 参数存储：用 postcard + serde 做无堆序列化（M13 参数存储的落地方式）
@@ -146,8 +146,9 @@ critical-section = { version = "1.2", optional = true }
 embedded-storage = { version = "0.3", optional = true }
 # Task 4：无堆容器（VFS 路径与目录项名字）。
 heapless = { version = "0.9", optional = true }
-# Task 4：LittleFS v2 的纯 Rust no_std 实现（官方 C 版需要 arm-none-eabi-gcc，本仓库不引入 C 工具链）。
-littlecore-littlefs-core = { version = "0.1", optional = true, default-features = false, features = ["bounded-rw"] }
+# Task 4：LittleFS v2 的纯 Rust no_std 实现（按 C 源码逐函数移植，含 lfs_format）。
+# 官方 C 版 littlefs2 crate 需要 arm-none-eabi-gcc 编译 C，本仓库不引入 C 工具链。
+littlefs-rust-core = { version = "0.1", optional = true, default-features = false }
 # Task 4：SD 卡 SPI 模式驱动 + FAT32（含长文件名、目录/文件读写删）。
 embedded-sdmmc = { version = "0.10", optional = true, default-features = false }
 # Task 4：参数存储的无堆序列化。

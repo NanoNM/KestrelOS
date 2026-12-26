@@ -14,7 +14,7 @@ dependencies = [
  "embedded-sdmmc",
  "embedded-storage",
  "heapless",
- "littlecore-littlefs-core",
+ "littlefs-rust-core",
  "postcard",
  "serde",
 ]
@@ -208,10 +208,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e712f64ec3850b98572bffac52e2c6f282b29fe6c5fa6d42334b30be438d95c1"
 
 [[package]]
-name = "littlecore-littlefs-core"
+name = "littlefs-rust-core"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a7f0b9d48bb6e62bfe7502fd0fd155c5e0b470952da0b447e15d6b5b859648d"
+checksum = "c2d6b76e6d4cd1878ee2433fbe8c8933d4da0733496be7b4a838f14fc31cf14a"
 
 [[package]]
 name = "nb"
