@@ -403,8 +403,17 @@ impl<D: NorStorage> LittleFs<D> {
         if self.mounted { Ok(()) } else { Err(StorageError::NoDevice) }
     }
 
-    /// 以给定标志打开文件（内部用；调用方负责 `close`）。
-    fn open_flags(&mut self, path: &str, flags: i32) -> Result<OpenedFile, StorageError> {
+    /// 打开文件 → 执行 `f` → 关闭文件（`LfsFile` 全程留在本函数栈帧，**不会被移动**）。
+    ///
+    /// 为什么不能用"返回 `OpenedFile` 再在外部操作"：核心库在 `lfs_file_opencfg` 里把
+    /// `LfsFile*` 挂进 `lfs->mlist`，随后若把 `LfsFile` 按值返回（move）到调用者栈帧，
+    /// `mlist` 就指向旧地址（症状：BusFault，BFAR 为垃圾值——KI-039 的第四处缺陷）。
+    fn with_file<R>(
+        &mut self,
+        path: &str,
+        flags: i32,
+        f: impl FnOnce(&mut Self, *mut littlefs_rust_core::LfsFile) -> Result<R, StorageError>,
+    ) -> Result<R, StorageError> {
         self.ensure_mounted()?;
         self.prepare();
         let (cpath, _) = path_c(path)?;
@@ -422,13 +431,20 @@ impl<D: NorStorage> LittleFs<D> {
         if rc < 0 {
             return Err(map_lfs_error(rc));
         }
-        Ok(OpenedFile { file })
-    }
-
-    fn close_file(&mut self, file: &mut OpenedFile) -> Result<(), StorageError> {
+        let ptr = file.as_mut_ptr();
+        let out = f(self, ptr);
         self.prepare();
-        let rc = unsafe { littlefs_rust_core::lfs_file_close(self.lfs(), file.file.as_mut_ptr()) };
-        if rc < 0 { Err(map_lfs_error(rc)) } else { Ok(()) }
+        let close_rc = unsafe { littlefs_rust_core::lfs_file_close(self.lfs(), ptr) };
+        match out {
+            Ok(value) => {
+                if close_rc < 0 {
+                    Err(map_lfs_error(close_rc))
+                } else {
+                    Ok(value)
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn stat_raw(&mut self, path: &str) -> Result<(u8, u32), StorageError> {
@@ -445,11 +461,6 @@ impl<D: NorStorage> LittleFs<D> {
     }
 }
 
-/// 一次打开的文件（栈上 `LfsFile`；`Drop` 不负责关闭——必须显式 `close_file`）。
-struct OpenedFile {
-    file: MaybeUninit<littlefs_rust_core::LfsFile>,
-}
-
 impl<D: NorStorage> FsEngine for LittleFs<D> {
     fn name(&self) -> &str {
         "littlefs"
@@ -463,111 +474,101 @@ impl<D: NorStorage> FsEngine for LittleFs<D> {
     }
 
     fn open(&mut self, path: &str) -> Result<(), StorageError> {
-        let mut file = self.open_flags(path, LFS_O_RDONLY)?;
-        self.close_file(&mut file)
+        self.with_file(path, LFS_O_RDONLY, |_, _| Ok(()))
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
-        let mut file = self.open_flags(path, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_EXCL)?;
-        if !data.is_empty() {
-            self.prepare();
-            let n = unsafe {
-                littlefs_rust_core::lfs_file_write(
-                    self.lfs(),
-                    file.file.as_mut_ptr(),
-                    data.as_ptr() as *const core::ffi::c_void,
-                    data.len() as u32,
-                )
-            };
-            if n < 0 {
-                return Err(map_lfs_error(n));
-            }
-        }
-        self.close_file(&mut file)
+        self.with_file(
+            path,
+            LFS_O_WRONLY | LFS_O_CREAT | LFS_O_EXCL,
+            |fs, file| {
+                if data.is_empty() {
+                    return Ok(());
+                }
+                fs.prepare();
+                let n = unsafe {
+                    littlefs_rust_core::lfs_file_write(
+                        fs.lfs(),
+                        file,
+                        data.as_ptr() as *const core::ffi::c_void,
+                        data.len() as u32,
+                    )
+                };
+                if n < 0 {
+                    return Err(map_lfs_error(n));
+                }
+                Ok(())
+            },
+        )
     }
 
     fn read_at(&mut self, path: &str, offset: u32, out: &mut [u8]) -> Result<usize, StorageError> {
         if out.is_empty() {
             return Ok(0);
         }
-        let mut file = self.open_flags(path, LFS_O_RDONLY)?;
-        self.prepare();
-        let seek = unsafe {
-            littlefs_rust_core::lfs_file_seek(
-                self.lfs(),
-                file.file.as_mut_ptr(),
-                offset as i32,
-                LFS_SEEK_SET,
-            )
-        };
-        if seek < 0 {
-            let _ = self.close_file(&mut file);
-            return Err(map_lfs_error(seek));
-        }
-        let n = unsafe {
-            littlefs_rust_core::lfs_file_read(
-                self.lfs(),
-                file.file.as_mut_ptr(),
-                out.as_mut_ptr() as *mut core::ffi::c_void,
-                out.len() as u32,
-            )
-        };
-        let _ = self.close_file(&mut file);
-        if n < 0 {
-            Err(map_lfs_error(n))
-        } else {
-            Ok(n as usize)
-        }
+        self.with_file(path, LFS_O_RDONLY, |fs, file| {
+            fs.prepare();
+            let seek = unsafe {
+                littlefs_rust_core::lfs_file_seek(fs.lfs(), file, offset as i32, LFS_SEEK_SET)
+            };
+            if seek < 0 {
+                return Err(map_lfs_error(seek));
+            }
+            let n = unsafe {
+                littlefs_rust_core::lfs_file_read(
+                    fs.lfs(),
+                    file,
+                    out.as_mut_ptr() as *mut core::ffi::c_void,
+                    out.len() as u32,
+                )
+            };
+            if n < 0 {
+                Err(map_lfs_error(n))
+            } else {
+                Ok(n as usize)
+            }
+        })
     }
 
     fn write_at(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<usize, StorageError> {
-        let mut file = self.open_flags(path, LFS_O_WRONLY | LFS_O_CREAT)?;
-        if offset > 0 {
-            self.prepare();
-            let seek = unsafe {
-                littlefs_rust_core::lfs_file_seek(
-                    self.lfs(),
-                    file.file.as_mut_ptr(),
-                    offset as i32,
-                    LFS_SEEK_SET,
+        self.with_file(path, LFS_O_WRONLY | LFS_O_CREAT, |fs, file| {
+            if offset > 0 {
+                fs.prepare();
+                let seek = unsafe {
+                    littlefs_rust_core::lfs_file_seek(fs.lfs(), file, offset as i32, LFS_SEEK_SET)
+                };
+                if seek < 0 {
+                    return Err(map_lfs_error(seek));
+                }
+            }
+            if data.is_empty() {
+                return Ok(0);
+            }
+            fs.prepare();
+            let n = unsafe {
+                littlefs_rust_core::lfs_file_write(
+                    fs.lfs(),
+                    file,
+                    data.as_ptr() as *const core::ffi::c_void,
+                    data.len() as u32,
                 )
             };
-            if seek < 0 {
-                let _ = self.close_file(&mut file);
-                return Err(map_lfs_error(seek));
+            if n < 0 {
+                Err(map_lfs_error(n))
+            } else {
+                Ok(n as usize)
             }
-        }
-        if data.is_empty() {
-            return self.close_file(&mut file).map(|()| 0);
-        }
-        self.prepare();
-        let n = unsafe {
-            littlefs_rust_core::lfs_file_write(
-                self.lfs(),
-                file.file.as_mut_ptr(),
-                data.as_ptr() as *const core::ffi::c_void,
-                data.len() as u32,
-            )
-        };
-        let close = self.close_file(&mut file);
-        if n < 0 {
-            return Err(map_lfs_error(n));
-        }
-        close?;
-        Ok(n as usize)
+        })
     }
 
     fn truncate(&mut self, path: &str, size: u32) -> Result<(), StorageError> {
-        let mut file = self.open_flags(path, LFS_O_WRONLY)?;
-        self.prepare();
-        let rc = unsafe {
-            littlefs_rust_core::lfs_file_truncate(self.lfs(), file.file.as_mut_ptr(), size)
-        };
-        let close = self.close_file(&mut file);
-        if rc < 0 {
-            return Err(map_lfs_error(rc));
-        }
-        close
+        self.with_file(path, LFS_O_WRONLY, |fs, file| {
+            fs.prepare();
+            let rc = unsafe {
+                littlefs_rust_core::lfs_file_truncate(fs.lfs(), file, size)
+            };
+            if rc < 0 { Err(map_lfs_error(rc)) } else { Ok(()) }
+        })
     }
 
     fn size(&mut self, path: &str) -> Result<u32, StorageError> {

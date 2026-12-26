@@ -32,23 +32,22 @@
   `lfs_alignup` 在 debug 构建 u32 溢出）、`lfs_file_open` → `lfs_file_opencfg` + 静态文件缓存
   （无堆时 `lfs_file_open` 返回 NOMEM）、`prepare()` 额外刷新 `Lfs` 内的 `rcache/pcache/
   lookahead` 缓冲指针（结构 move 后悬垂 → BusFault）。
-- **剩余**：`LittleFs::create()` 路径在 QEMU 上仍触发 `CFSR=0x00008282`（MMFSR DACCVIOL +
-  BFSR PRECISERR；MMFAR=0x20000000、BFAR=0xa5f10030），探测栈从 16 KiB 加到 32 KiB 仍复现 →
-  判为移植内部指针/布局问题，不是栈深度。LittleFS/VFS 行为断言仍放在可选 feature
-  `storage-selftest-nor` 后（默认不跑），行为状态 `NOT VERIFIED`。
-- 默认 selftest（`storage-all`，LittleFS 断言关闭）复跑：退出码 0、全部通过
+- **第四处缺陷（根因）**：`OpenedFile` 把 `LfsFile` 按值返回（move），而核心库已把
+  `LfsFile*` 挂进 `lfs->mlist` → 后续写/关走野指针（BusFault）。改为 `with_file()` 闭包：
+  打开→操作→关闭在同一栈帧。**KI-039 关闭（🟩 FIXED）**。
+- 现在 QEMU ARM 自测（`selftest,storage-all`，debug）**6 项存储断言全部通过**：
+  `storage.ram_nor_semantics`、`storage.littlefs_roundtrip`、`storage.vfs_roundtrip`、
+  `storage.nand_ecc`、`storage.nand_ftl`、`storage.params`
   （`docs/evidence/qemu-arm-selftest-storage-20261226.log`）。
+- `storage-selftest-nor` 开关已删除（不再需要）。
 - FAT32：`embedded-sdmmc 0.10` **没有卷格式化 API**，内存卷测试需要手造 FAT32 镜像，尚未做。
 
 ## 3. 未完成项（按优先级）
 
-1. **解 KI-039 余项**：`LittleFs::create()` 在 QEMU 上触发 `CFSR=0x00008282`
-   （DACCVIOL+PRECISERR，MMFAR=0x20000000、BFAR=0xa5f10030）。下一步可查
-   `lfs_file_opencfg_` 对 `LfsFile`/`LfsMlist` 的布局假设（`lfs_mlist_append` 把 `LfsFile*`
-   当 `LfsMlist*`）与 `LfsFileConfig` 静态指针；或换官方 C 版/自研写入器。
-   解掉后开 `--features selftest,storage-all,storage-selftest-nor` 即可跑 VFS/LittleFS 断言。
-2. **FAT32 内存卷测试**：在 `RamSectorDevice` 上造 FAT32 镜像（或用 `VolumeManager` 格式化路径）
-   后跑 `FatFs` 读写；目前 `sd.rs` 只有编译证据。
+1. **FAT32 内存卷测试**（下一项存储验证）：手造最小 FAT32 镜像/分区表（或写一个最小格式化器）
+   让 `FatFs` 在 `RamSectorDevice` 上跑创建/读写/删除。
+2. **H7 外设补齐**：`platform/stm32h743/{uart,spi,dma,exti,timer}.rs` + HAL 适配（按 RM0433 逐位核）。
+3. SPI NOR 驱动的寄存器级验证：无芯片也无 SPI 外设模型，只能等硬件或做逻辑分析。
 3. **H7 外设补齐**（Task 2 最大缺口）：`platform/stm32h743/{uart,spi,dma,exti,timer,iwdg}.rs` +
    `hal/stm32h743/{serial,spi,dma,exti,timer,clock}.rs` + `boards/XHH743` 引脚表；优先级：USART → SPI → TIM → EXTI → DMA。
 4. F4/H7 的 PWM、ADC、RTC 未实现；H7 400 MHz VOS0 未验证。

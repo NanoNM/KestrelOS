@@ -34,7 +34,7 @@ static mut PARAM_RAM: RamNor<{ 8 * 4096 }> = RamNor::new();
 /// VFS 自身占 ~1.2 KiB，放静态里避免压栈。
 static VFS: StaticCell<Vfs> = StaticCell::new();
 /// VFS 挂载的文件系统引擎（`&'static mut dyn FsEngine` 需要 `'static` 生命周期）。
-#[cfg(feature = "storage-selftest-nor")]
+#[cfg(feature = "storage-nor")]
 static VFS_ENGINE: StaticCell<
     crate::storage::littlefs::LittleFs<&'static mut RamNor<{ 8 * 4096 }>>,
 > = StaticCell::new();
@@ -62,9 +62,7 @@ extern "C" fn probe_entry() -> ! {
     if ram_nor_ok() {
         bits |= 1 << 0;
     }
-    // LittleFS / VFS 行为断言：默认跳过（KI-039：`littlefs-rust-core` 适配在 QEMU 上触发
-    // UsageFault INVPC/STKOF，尚未定位）。显式开 `storage-selftest-nor` 时才跑。
-    #[cfg(feature = "storage-selftest-nor")]
+    #[cfg(feature = "storage-nor")]
     {
         crate::kprintln!("  [probe] 2 littlefs");
         if littlefs_ok() {
@@ -128,7 +126,7 @@ pub fn run(tally: &mut Tally) {
     let bits = RESULT_BITS.load(Ordering::Acquire);
     tally.check("storage.probe_done", PROBE_DONE.load(Ordering::Acquire));
     tally.check("storage.ram_nor_semantics", bits & (1 << 0) != 0);
-    #[cfg(feature = "storage-selftest-nor")]
+    #[cfg(feature = "storage-nor")]
     {
         tally.check("storage.littlefs_roundtrip", bits & (1 << 1) != 0);
         tally.check("storage.vfs_roundtrip", bits & (1 << 2) != 0);
@@ -169,7 +167,7 @@ fn ram_nor_ok() -> bool {
 }
 
 /// LittleFS：格式化 → 写/读/目录/重命名/删除 → 重挂验证持久化。
-#[cfg(feature = "storage-selftest-nor")]
+#[cfg(feature = "storage-nor")]
 fn littlefs_ok() -> bool {
     use crate::storage::littlefs::LittleFs;
     use crate::storage::vfs::FsEngine;
@@ -238,7 +236,7 @@ fn littlefs_ok() -> bool {
 }
 
 /// VFS：挂载 → 打开/读写/定位/stat/read_dir → 关闭后句柄失效 → 卸载。
-#[cfg(feature = "storage-selftest-nor")]
+#[cfg(feature = "storage-nor")]
 fn vfs_ok() -> bool {
     use crate::storage::littlefs::LittleFs;
 
