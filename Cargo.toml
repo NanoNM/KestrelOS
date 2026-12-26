@@ -1,4 +1,4 @@
-[package]
+﻿[package]
 name = "KestrelOS"
 version = "0.1.0"
 edition = "2024"
@@ -111,7 +111,7 @@ neg-usage-fault = ["negative"]
 # 默认（QEMU ARM）与全部硬件目标的行为完全不变。选型与许可证见
 # `docs/architecture/storage-design.md` 与 `docs/dependency-selection.md`。
 #   storage          ：统一块设备抽象 + RAM NOR 模拟 + VFS + 参数存储（无文件系统）
-#   storage-nor      ：SPI NOR 驱动 + LittleFS 文件系统引擎（littlecore-littlefs-core）
+#   storage-nor      ：SPI NOR 驱动 + LittleFS 文件系统引擎（littlefs-rust-core）
 #   storage-sdcard   ：TF/SD 卡 SPI 驱动 + FAT32 文件系统引擎（embedded-sdmmc）
 #   storage-nand     ：NAND 介质抽象 + ECC + 坏块管理 + 磨损均衡（自研管理，无第三方 NAND 库）
 storage = ["dep:embedded-storage", "dep:heapless", "hal"]
@@ -122,9 +122,6 @@ storage-nand = ["storage"]
 storage-params = ["storage", "dep:postcard", "dep:serde"]
 # 一键全开（存储子系统验收用）
 storage-all = ["storage-nor", "storage-sdcard", "storage-nand", "storage-params"]
-# 存储子系统**行为自测**开关（QEMU 内存介质）。默认不启用：LittleFS 适配当前在 QEMU 上会触发
-# UsageFault（见 docs/known-issues.md KI-039），因此这组断言只在显式开启时才跑。
-storage-selftest-nor = ["storage-nor"]
 
 # ---- Task 3：critical-section 适配（让第三方 crate 用到的 critical-section 走本内核临界区）----
 cs-impl = ["dep:critical-section"]
