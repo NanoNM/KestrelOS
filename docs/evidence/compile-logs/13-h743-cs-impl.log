@@ -1,0 +1,43 @@
+﻿cargo.exe :     Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+所在位置 行:15 字符: 156
++ ... $c.n).log"; & "C:\Users\wfpri\.cargo\bin\cargo.exe" +stable check --n ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking Ke...\DSH-kestrelOS):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+warning: unused import: `code_parts`
+ --> src\hal\stm32h743\ownership.rs:4:51
+  |
+4 | pub(super) use crate::hal::ownership::{claim_pin, code_parts, key_byte, pack, pin_code, pin_of, track};
+  |                                                   ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `dt` is never read
+    --> src\selftest.rs:3546:26
+     |
+3546 |             let mut dt = 0u32;
+     |                          ^^^^ this value is reassigned later and never used
+3547 |             loop {
+3548 |                 dt = crate::kernel::time::ticks().wrapping_sub(t0);
+     |                 -------------------------------------------------- `dt` is overwritten here before the previous 
+value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `PWR_CSR1` is never used
+   --> src\platform\stm32h743\clock.rs:209:7
+    |
+209 | const PWR_CSR1: u32 = PWR_BASE + 0x004;
+    |       ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `PLLSRC_HSI` is never used
+   --> src\platform\stm32h743\clock.rs:232:7
+    |
+232 | const PLLSRC_HSI: u32 = 0;
+    |       ^^^^^^^^^^
+
+warning: `KestrelOS` (lib) generated 4 warnings (run `cargo fix --lib -p KestrelOS` to apply 1 suggestion)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1.02s

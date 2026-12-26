@@ -1,0 +1,242 @@
+﻿cargo.exe :     Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+所在位置 行:15 字符: 156
++ ... $c.n).log"; & "C:\Users\wfpri\.cargo\bin\cargo.exe" +stable check --n ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking Ke...\DSH-kestrelOS):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+warning: unused import: `PinClaim`
+  --> src\hal\stm32f4\ownership.rs:10:39
+   |
+10 | use crate::hal::pin::{PeripheralKind, PinClaim};
+   |                                       ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Releaser` and `Tracked`
+  --> src\hal\stm32f4\ownership.rs:11:27
+   |
+11 | use crate::hal::reclaim::{Releaser, Tracked};
+   |                           ^^^^^^^^  ^^^^^^^
+
+warning: unused import: `crate::hal::HalError`
+  --> src\hal\stm32f4\ownership.rs:12:5
+   |
+12 | use crate::hal::HalError;
+   |     ^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `Pin`
+  --> src\hal\stm32f4\ownership.rs:14:29
+   |
+14 | use crate::platform::{gpio, Pin};
+   |                             ^^^
+
+warning: unused imports: `AtomicBool` and `AtomicU32`
+ --> src\hal\stm32f4\serial.rs:5:26
+  |
+5 | use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+  |                          ^^^^^^^^^^  ^^^^^^^^^
+
+warning: unused import: `crate::hal::serial`
+  --> src\hal\stm32f4\serial.rs:14:5
+   |
+14 | use crate::hal::serial;
+   |     ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `self`
+  --> src\platform\stm32f4\exti.rs:24:18
+   |
+24 | use super::rcc::{self, Peripheral};
+   |                  ^^^^
+
+warning: unused import: `self`
+  --> src\platform\stm32f4\i2c.rs:25:18
+   |
+25 | use super::rcc::{self, Peripheral};
+   |                  ^^^^
+
+warning: unused import: `dma as dmadrv`
+    --> src\selftest.rs:5237:9
+     |
+5237 |         dma as dmadrv, exti as extidrv, i2c as i2cdrv, spi as spidrv, timer as timerdrv,
+     |         ^^^^^^^^^^^^^
+
+warning: unused import: `Spi`
+    --> src\selftest.rs:6081:51
+     |
+6081 |     use crate::hal::stm32f4::{DmaMem2Mem, Serial, Spi};
+     |                                                   ^^^
+
+warning: unused import: `Read as _`
+    --> src\selftest.rs:6083:23
+     |
+6083 |     use embedded_io::{Read as _, Write as _};
+     |                       ^^^^^^^^^
+
+warning: unused import: `spi as spidrv`
+    --> src\selftest.rs:6085:58
+     |
+6085 |     use crate::platform::stm32f4::{clock, dma as dmadrv, spi as spidrv, uart as uartdrv};
+     |                                                          ^^^^^^^^^^^^^
+
+warning: variable does not need to be mutable
+  --> src\hal\stm32f4\exti.rs:30:13
+   |
+30 |         let mut irq_line = IrqLine::claim_internal(irq)?;
+   |             ----^^^^^^^^
+   |             |
+   |             help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src\selftest.rs:3307:9
+     |
+3307 |     let mut got = [0u8; 4];
+     |         ----^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> src\selftest.rs:3308:9
+     |
+3308 |     let mut recv = 0usize;
+     |         ----^^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: value assigned to `dt` is never read
+    --> src\selftest.rs:3439:22
+     |
+3439 |         let mut dt = 0u32;
+     |                      ^^^^ this value is reassigned later and never used
+3440 |         loop {
+3441 |             dt = crate::kernel::time::ticks().wrapping_sub(start_tick);
+     |             ---------------------------------------------------------- `dt` is overwritten here before the previ
+ous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src\selftest.rs:5957:17
+     |
+5957 |             let mut sp = match Spi::init(
+     |                 ----^^
+     |                 |
+     |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> src\selftest.rs:5987:17
+     |
+5987 |             let mut sp = match Spi::init(
+     |                 ----^^
+     |                 |
+     |                 help: remove this `mut`
+
+warning: unused variable: `verdict`
+   --> src\iwdg_test.rs:447:17
+    |
+447 |             let verdict = if v.passed() {
+    |                 ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_verdict`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `RCC_APB1ENR` is never used
+  --> src\platform\stm32f4\i2c.rs:29:7
+   |
+29 | const RCC_APB1ENR: u32 = 0x4002_3800 + 0x40;
+   |       ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `SR1_STOPF` is never used
+  --> src\platform\stm32f4\i2c.rs:44:7
+   |
+44 | const SR1_STOPF: u32 = 1 << 4;
+   |       ^^^^^^^^^
+
+warning: constant `SR1_ERRORS` is never used
+  --> src\platform\stm32f4\i2c.rs:51:7
+   |
+51 | const SR1_ERRORS: u32 = SR1_BERR | SR1_ARLO | SR1_AF | SR1_OVR;
+   |       ^^^^^^^^^^
+
+warning: constant `SR2_MSL` is never used
+  --> src\platform\stm32f4\i2c.rs:53:7
+   |
+53 | const SR2_MSL: u32 = 1 << 0;
+   |       ^^^^^^^
+
+warning: constant `RCC_BASE` is never used
+  --> src\platform\stm32f4\spi.rs:26:7
+   |
+26 | const RCC_BASE: u32 = 0x4002_3800;
+   |       ^^^^^^^^
+
+warning: constant `RCC_APB1ENR` is never used
+  --> src\platform\stm32f4\spi.rs:27:7
+   |
+27 | const RCC_APB1ENR: u32 = RCC_BASE + 0x40;
+   |       ^^^^^^^^^^^
+
+warning: constant `RCC_APB2ENR` is never used
+  --> src\platform\stm32f4\spi.rs:28:7
+   |
+28 | const RCC_APB2ENR: u32 = RCC_BASE + 0x44;
+   |       ^^^^^^^^^^^
+
+warning: constant `CR2_DS_MASK` is never used
+  --> src\platform\stm32f4\spi.rs:46:7
+   |
+46 | const CR2_DS_MASK: u32 = 0xF << 8;
+   |       ^^^^^^^^^^^
+
+warning: field `div_log2` is never read
+   --> src\platform\stm32f4\spi.rs:182:5
+    |
+179 | pub struct Spi {
+    |            --- field in this struct
+...
+182 |     div_log2: u8,
+    |     ^^^^^^^^
+    |
+    = note: `Spi` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: constant `RCC_BASE` is never used
+  --> src\platform\stm32f4\uart.rs:29:7
+   |
+29 | const RCC_BASE: u32 = 0x4002_3800;
+   |       ^^^^^^^^
+
+warning: constant `RCC_APB1ENR` is never used
+  --> src\platform\stm32f4\uart.rs:30:7
+   |
+30 | const RCC_APB1ENR: u32 = RCC_BASE + 0x40;
+   |       ^^^^^^^^^^^
+
+warning: constant `RCC_APB2ENR` is never used
+  --> src\platform\stm32f4\uart.rs:31:7
+   |
+31 | const RCC_APB2ENR: u32 = RCC_BASE + 0x44;
+   |       ^^^^^^^^^^^
+
+warning: constant `CR1_TCIE` is never used
+  --> src\platform\stm32f4\uart.rs:45:7
+   |
+45 | const CR1_TCIE: u32 = 1 << 6;
+   |       ^^^^^^^^
+
+warning: field `brr` is never read
+   --> src\platform\stm32f4\uart.rs:130:5
+    |
+127 | pub struct Uart {
+    |            ---- field in this struct
+...
+130 |     brr: u32,
+    |     ^^^
+    |
+    = note: `Uart` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysi
+s
+
+warning: `KestrelOS` (lib) generated 33 warnings (run `cargo fix --lib -p KestrelOS` to apply 18 suggestions)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1.23s

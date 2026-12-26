@@ -11,11 +11,11 @@
 //!   （默认地址 `0x50`）：`write` 首字节设寄存器指针、其余写入；`read` 从指针处读出；地址不符 → `NoAck`；
 //!   M3-4-D 起还支持注入一次总线错误 [`MockI2c::fail_next`] 与按地址取值/写值（寄存器空间到 0x7F，
 //!   够 DPS310 的 0x00..0x28 + 18 字节校准块）；
-//! - [`MockUart`]：自研 [`super::serial::{Read, Write}`]——`echo=true` 时写出的字节进入读缓冲（环回）；
+//! - [`MockUart`]：实现 `embedded_io::{Read, Write}`——`echo=true` 时写出的字节进入读缓冲（环回）；
 //! - [`MockDelay`]：`embedded_hal::delay::DelayNs`——只累计请求的纳秒数，不真的忙等；
 //! - [`MockDma`]：自研 [`super::dma::MemCopy`]；[`MockIrq`]：自研 [`super::irq::Controller`]。
 
-use super::{HalError, serial};
+use super::HalError;
 
 // ============================ GPIO ============================
 

@@ -1,0 +1,16 @@
+﻿KestrelOS 编译验收（2026-12-26，cargo 1.99.1，--no-default-features，-j 1）
+
+01-riscv-selftest rc=0 target=riscv32imac-unknown-none-elf features=platform-qemu-virt-riscv32,selftest
+02-riscv-demo rc=0 target=riscv32imac-unknown-none-elf features=platform-qemu-virt-riscv32
+03-riscv-cs-impl rc=0 target=riscv32imac-unknown-none-elf features=platform-qemu-virt-riscv32,cs-impl
+04-qemu-arm-selftest rc=0 target=thumbv7em-none-eabihf features=platform-qemu-mps2-an386,hal,selftest,board-qemu-mock
+05-f405-app rc=0 target=thumbv7em-none-eabihf features=platform-stm32f405,hal,app,board-kestrel-f405
+06-f405-selftest rc=0 target=thumbv7em-none-eabihf features=platform-stm32f405,hal,selftest,board-kestrel-f405
+07-f407-selftest rc=0 target=thumbv7em-none-eabihf features=platform-stm32f407,hal,selftest,board-kestrel-f405
+08-h743-app rc=0 target=thumbv7em-none-eabihf features=platform-stm32h743,hal,app,board-xh-h743
+09-h743-selftest rc=0 target=thumbv7em-none-eabihf features=platform-stm32h743,hal,selftest,board-xh-h743
+10-f405-storage-all rc=0 target=thumbv7em-none-eabihf features=platform-stm32f405,hal,app,board-kestrel-f405,storage-all
+11-h743-storage-all rc=0 target=thumbv7em-none-eabihf features=platform-stm32h743,hal,app,board-xh-h743,storage-all
+12-f405-cs-impl rc=0 target=thumbv7em-none-eabihf features=platform-stm32f405,hal,board-kestrel-f405,cs-impl
+13-h743-cs-impl rc=0 target=thumbv7em-none-eabihf features=platform-stm32h743,hal,board-xh-h743,cs-impl
+14-standalone-app rc=0 manifest=examples/standalone-app/Cargo.toml

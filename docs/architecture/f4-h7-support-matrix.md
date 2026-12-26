@@ -1,0 +1,98 @@
+# STM32F4 / STM32H743 编译支持矩阵（Task 2）
+
+> 数据来源：`src/platform/**`、`src/hal/**`、`boards/**` 的模块清单与门禁（`./run.sh --check`）。
+> 状态词：**已实现（编译通过）** = 有真实寄存器级实现且本轮 `cargo check` 通过；
+> **未实现** = 无代码；**部分** = 有代码但能力受限（逐项注明）。
+> 本轮验收口径（任务书修订版）：**编译验收为主，不要求上电实证**。任何"实机已验证"都要看
+> `STATUS.md` 里的实机记录——本轮新增代码**没有**实机记录，一律 `NOT VERIFIED`。
+
+## 1. 层级与文件
+
+| 层 | STM32F4（F405/F407） | STM32H743 |
+| --- | --- | --- |
+| Platform（寄存器/PAC/时钟/RCC/中断/启动） | `platform/stm32f4.rs` + `stm32f4/{clock,rcc,pinmux,gpio,uart,spi,i2c,dma,exti,timer,iwdg}.rs` | `platform/stm32h743.rs` + `stm32h743/{clock,rcc,pinmux,gpio,i2c}.rs` |
+| HAL（trait 适配器） | `hal/stm32f4.rs`（单体）+ `hal/stm32f4/{clock,delay,dma,exti,gpio,i2c,irq,serial,spi,timer,ownership}.rs` | `hal/stm32h743.rs`（`stm32h743/{delay,gpio,i2c,ownership}.rs`） |
+| Board | `boards/kestrel_f405/`（引脚/外设/设备/配置） | `boards/XHH743/`（I2C1、BMP388 设备条目、`HAL_DELAY`=DwtDelay） |
+| 启动/链接 | `src/bin/arm.rs`、`cortex-m-rt`、`link/stm32f4{05,07}/memory.x` | `link/stm32h743/memory.x` |
+| 控制台 | RTT（`src/rtt.rs`） | RTT |
+
+## 2. 外设支持矩阵
+
+| 外设 | STM32F405/F407 | STM32H743 | 说明（证据路径） |
+| --- | --- | --- | --- |
+| RCC / 时钟树 | 已实现（编译通过） | 已实现（编译通过，**部分**） | F4：HSE/PLL/168 MHz 目标配置 + `m7.clock_tree_hse_pll` 断言（实机记录见 STATUS）。H7：HSI 64 MHz + PLL1 路径；**400 MHz（VOS0）未验证**（历史 67/68 失败记录见 `docs/hardware-validation.md`）；`PWR_CSR1`/`PLLSRC_HSI` 常量未用告警保留 |
+| GPIO（输入/输出/开漏/复用/速度） | 已实现（编译通过） | 已实现（编译通过） | `platform/*/gpio.rs`、`hal/*/gpio.rs`、`platform/gpio.rs`（通用寄存器抽象） |
+| EXTI（外部中断线） | 已实现（编译通过） | **未实现** | F4：`platform/stm32f4/exti.rs` + `hal/stm32f4/exti.rs`（`m2.irq_registry_and_exti`） |
+| USART/UART（轮询 + RX 中断环 + TX 环 + DMA 接口） | 已实现（编译通过） | **未实现** | F4：`platform/stm32f4/uart.rs` + `hal/stm32f4/serial.rs`（本轮改为 `embedded-io` trait；`m2.uart_irq_ring`、`uart-loopback-wired` 可选）；**H7 无 UART**，BIX 板控制台走 RTT |
+| SPI（主，8/16 位、LSB、DMA 接口） | 已实现（编译通过） | **未实现** | F4：`platform/stm32f4/spi.rs` + `hal/stm32f4/spi.rs`；数据面仅内部回环/管理级断言（`m2.spi_config_and_frames`）；**H7 无 SPI**（SPI NOR/TF 卡在 H7 上目前无可用 SPI 适配器） |
+| I2C（主机、重复 START、恢复） | 已实现（编译通过） | 已实现（编译通过） | F4：`m2.i2c_repeated_start_recover`、`m7.i2c_bus_probe`。H7：`m7h.i2c_config`、`m7h.i2c_transfer`（BMP388 采样实机成功，见 `docs/hardware-validation.md` 2026-12-26 07:23） |
+| DMA（流管理 + 内存到内存） | 已实现（编译通过，**数据面受限**） | **未实现** | F4：`platform/stm32f4/dma.rs` + `hal/stm32f4/dma.rs`；`m2.dma_stream_management`、`m7.dma_mem2mem`；外设方向数据面历史记录为 `Timeout`/`Err(Bus)`，**未验证**（`docs/known-issues.md`） |
+| 定时器（TIM 周期/单次、更新中断） | 已实现（编译通过） | **未实现** | F4：`platform/stm32f4/timer.rs` + `hal/stm32f4/timer.rs`（`m2.timer_oneshot_periodic`）；**无 PWM/输入捕获/输出比较** |
+| PWM | **未实现** | **未实现** | 任务书 §三 列出；当前 TIM 只有基本定时（无 CCMR/CCR/输出极性配置）。飞控 PWM 属 M11 未开工 |
+| ADC | **未实现** | **未实现** | 无寄存器模块/无 HAL trait |
+| RTC / 挂钟 | **未实现** | **未实现** | 无驱动；存储层时间戳改为相对时间（`storage::sd::KestrelTime`） |
+| 看门狗（IWDG） | 已实现（编译通过） | **未实现** | F4：`platform/stm32f4/iwdg.rs` + `src/iwdg_test.rs`（`m7.iwdg_feed`、`--iwdg-neg`）；H7 无 IWDG |
+| 低功耗/待机 | **未实现** | **未实现** | 只有 tickless idle（内核节拍重编程），无 STOP/STANDBY 序列 |
+| 中断控制器（NVIC）与 IRQ 注册表 | 已实现（编译通过） | 已实现（编译通过） | `arch/armv7m/{irq,nvic}.rs`（平台无关），F4/H7 共用 |
+| 延时（DWT 周期计数器） | 已实现（编译通过） | 已实现（编译通过） | F4：`hal/stm32f4/delay.rs`；H7：`hal/stm32h743/delay.rs`（`HAL_DELAY` 实测 64068/64000 周期，见 STATUS §6） |
+| RTT 调试传输 | 已实现（编译通过） | 已实现（编译通过） | `src/rtt.rs`（不属 platform，平台只声明 ConsoleBackend::Rtt） |
+
+## 3. HAL 接口共享性（任务书 §三.1）
+
+| 能力 | 公共 trait | F4 实现 | H7 实现 |
+| --- | --- | --- | --- |
+| GPIO 数字输入/输出 | `embedded_hal::digital::*`（`hal::pin` 资源占用） | ✅ | ✅ |
+| SPI | `embedded_hal::spi::{SpiBus,SpiDevice}` + `hal::spi::{CsSpiDevice,SharedSpiBus}` | ✅ | ✗（无 SPI 适配器） |
+| I2C | `embedded_hal::i2c::I2c` + `hal::i2c::{I2cTarget,SharedI2c}` | ✅ | ✅ |
+| 串口字节流 | `embedded_io::{Read,Write,ReadReady,WriteReady}` | ✅ | ✗ |
+| 延时 | `embedded_hal::delay::DelayNs` | ✅ | ✅ |
+| 定时器 | `hal::timer::Timer` | ✅ | ✗ |
+| DMA | `hal::dma::*`（自研：embedded-hal 无 DMA trait） | ✅（受限） | ✗ |
+| IRQ 线 | `hal::irq::*`（自研） | ✅ | ✅（平台 init 安装 `in_isr` 钩子） |
+| 时钟信息 | `hal::clock::Clock` | ✅ | ✗（`hal/stm32h743` 无 `clock.rs`） |
+
+> H7 的 `hal/stm32h743/mod.rs` 实际导出：`DwtDelay`（`DelayNs`）、`GpioInput`/`GpioOutput`
+> （`digital::*`）、`I2c`（`i2c::I2c<SevenBitAddress>`）——四个模块
+> `delay.rs gpio.rs i2c.rs ownership.rs`，无 `clock/serial/spi/timer/dma/exti/irq`。
+> 上表中 H7 的 ✗ 即来自此（模块文档自身也写明"SPI / USART / DMA / EXTI / Timer 的 H743
+> 平台驱动还不存在"）。
+
+## 4. 板级资源（Board）
+
+| 板 | 外设/设备 | 状态 |
+| --- | --- | --- |
+| `kestrel_f405` | GPIO/SPI1/I2C1/UART/USART2/TIM2/DMA 流/EXTI 线、设备表（BMP388 等）、引脚表 | 已实现（编译通过） |
+| `XHH743` | `BoardConfig`+`CLOCK`、I2C1 资源（`I2c1Resource::into_i2c_default`）、设备条目 `bmp388`@0x76、`HAL_DELAY=DwtDelay` | 已实现（编译通过）；其它外设 **未实现**（引脚表只有当 I2C1 路径） |
+| `qemu_mock` | 仅仿真板（`board-qemu-mock`），与硬件 feature 互斥（`src/lib.rs` compile_error） | 已实现 |
+
+## 5. 编译验收（本轮，2026-12-26）
+
+全部 13 组 `cargo +stable check` 组合 `rc=0`，日志在 `docs/evidence/compile-logs/`：
+
+| # | 目标 | features | 结果 |
+| --- | --- | --- | --- |
+| 01 | `riscv32imac-unknown-none-elf` | `platform-qemu-virt-riscv32,selftest` | rc=0 |
+| 02 | riscv | `platform-qemu-virt-riscv32` | rc=0 |
+| 03 | riscv | `platform-qemu-virt-riscv32,cs-impl` | rc=0 |
+| 04 | `thumbv7em-none-eabihf` | `platform-qemu-mps2-an386,hal,selftest,board-qemu-mock` | rc=0 |
+| 05 | ARM | `platform-stm32f405,hal,app,board-kestrel-f405` | rc=0 |
+| 06 | ARM | `platform-stm32f405,hal,selftest,board-kestrel-f405` | rc=0 |
+| 07 | ARM | `platform-stm32f407,hal,selftest,board-kestrel-f405` | rc=0 |
+| 08 | ARM | `platform-stm32h743,hal,app,board-xh-h743` | rc=0 |
+| 09 | ARM | `platform-stm32h743,hal,selftest,board-xh-h743` | rc=0 |
+| 10 | ARM | `platform-stm32f405,hal,app,board-kestrel-f405,storage-all` | rc=0 |
+| 11 | ARM | `platform-stm32h743,hal,app,board-xh-h743,storage-all` | rc=0 |
+| 12 | ARM | `platform-stm32f405,hal,board-kestrel-f405,cs-impl` | rc=0 |
+| 13 | ARM | `platform-stm32h743,hal,board-xh-h743,cs-impl` | rc=0 |
+| — | 独立 Cargo 应用 | `examples/standalone-app`（依赖 kestrel + H743 板 + storage-nor/nand/params） | rc=0 |
+
+## 6. 如实缺口（Task 2 未完成项）
+
+1. **H7 的 UART / SPI / DMA / EXTI / TIM / IWDG / ADC / RTC / PWM 全部未实现**（本轮没有新增这些
+   寄存器层代码）。H7 目前只到"GPIO + I2C + DWT 延时 + 时钟（HSI 64 MHz 路径）"。
+2. H7 缺 `hal::clock::Clock` 实现；缺 `hal::timer::Timer`。
+3. PWM / ADC / RTC 在 **F4 与 H7 都未实现**。
+4. F4 的外设方向 DMA 数据面历史上 `Timeout`/`Err(Bus)` 未验证；SPI/串口外部器件数据面未验证。
+5. H7 400 MHz（VOS0）未验证；当前 64 MHz HSI 路径。
+6. 存储子系统在 H7 上"可编译"，但 **NOR/TF 需要 SPI 适配器**——H7 没有 SPI 适配器，
+   所以 H7 上真正能跑的只有内存介质（`RamNor`）和 NAND 的 `RamNand` 模拟。
