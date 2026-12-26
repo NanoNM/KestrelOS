@@ -123,8 +123,13 @@ VFS 只需要内核的**同步能力**（自旋锁即可，不用 Mutex）与 `t
 - 资源（无堆）：`read_buf`/`prog_buf` 各 256 字节、`lookahead_buf` 32 字节、每次文件操作栈上
   `LfsFile`；几何固定 `block_size=4096, read_size=16, prog_size=16, block_cycles=500`。
 - `format(dev, block_count)` / `mount(dev, block_count)`；容量 ≥ 8 块（32 KiB）。
-- 指针刷新：每次进入核心库前重置 `cfg.context/read_buffer/prog_buffer/lookahead_buffer` 与
-  `Lfs.cfg`（结构被 move 后这些裸指针会失效）。**挂载后不要移动结构**（放 `StaticCell`）。
+- 指针刷新：每次进入核心库前重置 `cfg.context/read_buffer/prog_buffer/lookahead_buffer`、
+  `Lfs.cfg` 与核心库在挂载时复制进 `Lfs` 的三个缓冲指针（`rcache.buffer`/`pcache.buffer`/
+  `lookahead.buffer`）——结构被 move 后这些裸指针会失效（KI-039 的第三处缺陷）。
+- 文件缓存：`lfs_file_open` 会 `lfs_malloc`，本仓库无堆 → 用 `lfs_file_opencfg` + 静态
+  `LfsFileConfig`/缓存（`FileIo`，全卷共享，同一时刻只允许一个打开的文件 = VFS 锁语义）。
+- `block_cycles` 默认 `-1`（关闭磨损均衡）：`> 0` 会在 debug 构建触发移植版 `lfs_alignup`
+  的 u32 溢出（KI-039）；release 可用 `LittleFs::with_block_cycles` 打开。
 - 掉电：LittleFS 自带写时复制与一致性恢复（内核库不是 C 原版，见 `docs/dependency-selection.md` 的成熟度说明）。
 - 未实现：`lfs_getattr/setattr`（自定义属性）、`lfs_fs_grow`（扩容）、目录遍历批量化。
 
@@ -179,7 +184,7 @@ VFS 只需要内核的**同步能力**（自旋锁即可，不用 Mutex）与 `t
 | NAND ECC（SEC-DED 单比特纠正 / 双比特检出） | ✅ | ✅ `storage.nand_ecc` | — |
 | NAND FTL（扇区读写、位翻转纠错、坏块跳过、掉电快照重挂、擦除计数） | ✅ | ✅ `storage.nand_ftl` | NOT VERIFIED |
 | 参数存储（postcard 序列化、双槽切换、重挂取最新） | ✅ | ✅ `storage.params` | NOT VERIFIED |
-| VFS（挂载/打开/读写/seek/stat/read_dir/卸载/句柄代次/自旋锁）+ LittleFS 引擎 | ✅ | ❌ 被 KI-039 阻塞（`littlefs-rust-core` 的 `lfs_format` 在 QEMU 上 panic：`util.rs:62` u32 溢出）→ 断言放在可选 feature `storage-selftest-nor` 后，默认不跑 | NOT VERIFIED |
+| VFS（挂载/打开/读写/seek/stat/read_dir/卸载/句柄代次/自旋锁）+ LittleFS 引擎 | ✅ | ❌ 被 KI-039 阻塞：format/mount 已通过（修掉 block_cycles 溢出、静态文件缓存、内部缓冲指针刷新三处适配缺陷），**create() 路径**仍触发 CFSR=0x00008282（MMFSR DACCVIOL、BFSR PRECISERR；MMFAR=0x20000000、BFAR=0xa5f10030）。断言放在可选 feature `storage-selftest-nor` 后，默认不跑 | NOT VERIFIED |
 | SPI NOR 驱动（`nor.rs`：JEDEC/编程/擦除） | ✅ | NOT VERIFIED（无芯片，也无 SPI 外设模型） | NOT VERIFIED |
 | TF 卡 / FAT32（`sd.rs`） | ✅ | NOT VERIFIED（无卡、无 SPI/SD 模型；`RamSectorDevice` 上的 FAT32 镜像尚未构造） | NOT VERIFIED |
 
@@ -188,8 +193,9 @@ VFS 只需要内核的**同步能力**（自旋锁即可，不用 Mutex）与 `t
 - QEMU 自测：`docs/evidence/qemu-arm-selftest-storage-20261226.log`（`退出码 0`，`自测结论：全部通过`，
   存储断言 `storage.probe_done`、`storage.ram_nor_semantics`、`storage.nand_ecc`、
   `storage.nand_ftl`、`storage.params` 均通过）；
-- LittleFS 失败取证：`docs/evidence/qemu-arm-lfs-probe.log`（`[lfs] format begin` 后 panic），
-  release 构建同位置 BusFault（BFAR=0xFFFFFFFF），登记为 `docs/known-issues.md` KI-039。
+- LittleFS 失败取证：`docs/evidence/qemu-arm-selftest-storage-lfs-20261226.log`
+  （`[lfs] a format` / `[lfs] b create` 后 CFSR=0x00008282），`docs/evidence/qemu-arm-lfs-probe.log`
+  （早期 format panic），均登记为 `docs/known-issues.md` KI-039。
 
 **§6.1 仍待补**：LittleFS/VFS 行为断言（解 KI-039 后把 `storage-selftest-nor` 打开即可跑）；
 FAT32 在 `RamSectorDevice` 上的卷镜像测试（需要先造 FAT32 镜像或用 `VolumeManager` 的格式化路径）。

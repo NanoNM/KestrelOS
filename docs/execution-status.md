@@ -26,13 +26,27 @@
 - **未通过**：LittleFS/VFS 行为断言被 KI-039 阻塞（`littlefs-rust-core` 的 `lfs_format` panic），
   断言放在可选 feature `storage-selftest-nor` 后默认不跑；`docs/known-issues.md` KI-039 有取证。
 
+## 2.1 第二轮进展（2026-12-26）
+
+- KI-039 定位并修掉三处**本仓库适配**缺陷：`block_cycles` 默认 `-1`（500 会让移植版
+  `lfs_alignup` 在 debug 构建 u32 溢出）、`lfs_file_open` → `lfs_file_opencfg` + 静态文件缓存
+  （无堆时 `lfs_file_open` 返回 NOMEM）、`prepare()` 额外刷新 `Lfs` 内的 `rcache/pcache/
+  lookahead` 缓冲指针（结构 move 后悬垂 → BusFault）。
+- **剩余**：`LittleFs::create()` 路径在 QEMU 上仍触发 `CFSR=0x00008282`（MMFSR DACCVIOL +
+  BFSR PRECISERR；MMFAR=0x20000000、BFAR=0xa5f10030），探测栈从 16 KiB 加到 32 KiB 仍复现 →
+  判为移植内部指针/布局问题，不是栈深度。LittleFS/VFS 行为断言仍放在可选 feature
+  `storage-selftest-nor` 后（默认不跑），行为状态 `NOT VERIFIED`。
+- 默认 selftest（`storage-all`，LittleFS 断言关闭）复跑：退出码 0、全部通过
+  （`docs/evidence/qemu-arm-selftest-storage-20261226.log`）。
+- FAT32：`embedded-sdmmc 0.10` **没有卷格式化 API**，内存卷测试需要手造 FAT32 镜像，尚未做。
+
 ## 3. 未完成项（按优先级）
 
-1. **解 KI-039**（存储最大的未完成项）：`littlefs-rust-core` 的 `lfs_format` 在本仓库
-   （静态 `Lfs` + 调用方缓冲 + 4096 块几何）下 `util.rs:62` u32 溢出 panic。可对比其
-   `tests/common/mod.rs` 的 harness（`compact_thresh: u32::MAX`、`attr_max: 1022` 已照抄仍未解决），
-   或改用官方 C 版（需 `arm-none-eabi-gcc`）、或自研兼容写入器。解掉后开
-   `--features selftest,storage-all,storage-selftest-nor` 即可跑 VFS/LittleFS 断言。
+1. **解 KI-039 余项**：`LittleFs::create()` 在 QEMU 上触发 `CFSR=0x00008282`
+   （DACCVIOL+PRECISERR，MMFAR=0x20000000、BFAR=0xa5f10030）。下一步可查
+   `lfs_file_opencfg_` 对 `LfsFile`/`LfsMlist` 的布局假设（`lfs_mlist_append` 把 `LfsFile*`
+   当 `LfsMlist*`）与 `LfsFileConfig` 静态指针；或换官方 C 版/自研写入器。
+   解掉后开 `--features selftest,storage-all,storage-selftest-nor` 即可跑 VFS/LittleFS 断言。
 2. **FAT32 内存卷测试**：在 `RamSectorDevice` 上造 FAT32 镜像（或用 `VolumeManager` 格式化路径）
    后跑 `FatFs` 读写；目前 `sd.rs` 只有编译证据。
 3. **H7 外设补齐**（Task 2 最大缺口）：`platform/stm32h743/{uart,spi,dma,exti,timer,iwdg}.rs` +
