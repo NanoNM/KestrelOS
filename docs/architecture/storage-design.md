@@ -200,8 +200,12 @@ VFS 只需要内核的**同步能力**（自旋锁即可，不用 Mutex）与 `t
   无堆 NOMEM、`Lfs` 内缓冲指针悬垂、`LfsFile` 被 move 使 `mlist` 指向旧栈槽。取证见
   `docs/evidence/qemu-arm-selftest-storage-lfs-20261226.log`。
 
-**§6.1 仍待补**：FAT32 在 `RamSectorDevice` 上的卷镜像测试（`embedded-sdmmc 0.10` 没有卷格式化
-API，需要先手工造最小 FAT32 镜像/分区表）；`SpiNor` 驱动的寄存器级验证（无芯片/无 SPI 模型）。
+**§6.1 仍待补**：FAT32 在内存扇区设备上的卷测试。**卡点（本轮实测）**：`embedded-sdmmc 0.10`
+按簇数判 FAT 类型——`cluster_count < 4085` 直接返回 `FormatError("FAT12 is unsupported")`，
+`< 65525` 判成 FAT16；因此内存卷至少需要 4085 簇（FAT16，约 2 MiB）或 65525 簇（FAT32，约 32 MiB）。
+QEMU 自测固件的静态 RAM 放不下这么大的介质，`sdmmc` 也没有卷格式化 API。
+可行路径：写一个"稀疏扇区设备"（只存元数据 + 被写过的扇区，其余按需合成）或移植一个小型 FAT16/32
+格式化器；`SpiNor` 驱动的寄存器级验证仍等硬件（无芯片/无 SPI 模型）。
 
 ## 7. 使用示例（应用层）
 

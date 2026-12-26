@@ -99,6 +99,27 @@ pub trait SectorDevice {
     }
 }
 
+/// `&mut T` 也作为扇区设备：允许把大块 RAM 设备放在静态存储里只传引用。
+impl<T: SectorDevice> SectorDevice for &mut T {
+    type Error = T::Error;
+
+    fn sector_count(&self) -> u32 {
+        (**self).sector_count()
+    }
+
+    fn read_sector(&mut self, index: u32, buf: &mut [u8; SECTOR_SIZE]) -> Result<(), Self::Error> {
+        (**self).read_sector(index, buf)
+    }
+
+    fn write_sector(&mut self, index: u32, buf: &[u8; SECTOR_SIZE]) -> Result<(), Self::Error> {
+        (**self).write_sector(index, buf)
+    }
+
+    fn sync(&mut self) -> Result<(), Self::Error> {
+        (**self).sync()
+    }
+}
+
 /// 把 [`SectorDevice`] 适配成 `embedded-sdmmc` 的 `BlockDevice`（FAT32 引擎用）。
 ///
 /// `embedded-sdmmc` 的 `BlockDevice` 用 `&self`（内部可变），因为它的 `VolumeManager`

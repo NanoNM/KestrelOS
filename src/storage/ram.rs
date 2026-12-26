@@ -174,6 +174,11 @@ impl<const SECTORS: usize> RamSectorDevice<SECTORS> {
         &self.mem
     }
 
+    /// 可变的扇区视图（测试里用来手工构造文件系统镜像）。
+    pub fn sectors_mut(&mut self) -> &mut [[u8; SECTOR_SIZE]; SECTORS] {
+        &mut self.mem
+    }
+
     /// 已写入次数（写放大诊断）。
     pub fn write_calls(&self) -> u32 {
         self.writes

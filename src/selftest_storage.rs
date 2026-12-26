@@ -17,7 +17,7 @@
 use super::Tally;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::storage::block::SectorDevice;
-use crate::storage::ram::{RamNor, RamSectorDevice};
+use crate::storage::ram::RamNor;
 use crate::storage::vfs::{normalize, OpenFlags, SeekFrom, Vfs};
 use crate::storage::{StorageError, StaticCell};
 use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};

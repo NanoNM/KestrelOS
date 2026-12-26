@@ -40,7 +40,10 @@
   `storage.nand_ecc`、`storage.nand_ftl`、`storage.params`
   （`docs/evidence/qemu-arm-selftest-storage-20261226.log`）。
 - `storage-selftest-nor` 开关已删除（不再需要）。
-- FAT32：`embedded-sdmmc 0.10` **没有卷格式化 API**，内存卷测试需要手造 FAT32 镜像，尚未做。
+- FAT32：试过手工铺 MBR+BPB 镜像 → `FatFs::open` 返回 `Corrupt`（`embedded-sdmmc` 按簇数判
+  FAT 类型：<4085 簇报 `FAT12 is unsupported`）。内存卷至少需 4085 簇（FAT16 ≈2 MiB）或
+  65525 簇（FAT32 ≈32 MiB），QEMU 自测静态 RAM 放不下 → 需要"稀疏扇区设备"或小型格式化器。
+  测试代码已回滚（不留下失败断言），约束记在 `storage-design.md` §6.1。
 
 ## 3. 未完成项（按优先级）
 
