@@ -53,23 +53,21 @@
 
 ## 3. 未完成项（按优先级）
 
-1. **H7 DMA1/DMA2**：需要 RM0433 的「DMAMUX1 request mapping」请求号表（离线资料里没有，
-   不猜）；有了之后再做 `platform/stm32h743/dma.rs` + `hal/stm32h743/dma.rs`。
-2. **H7 的 ADC / RTC / PWM**（F4 同样缺；PWM 需 TIM 的 CCMR/CCER/CCR 通道层）。
-3. H7 串口/SPI 的**中断与 DMA**路径、H7 定时器的 NVIC/ISR（`fires()` 目前是轮询语义）；
-   H7 的 IWDG 未接入自测（`src/iwdg_test.rs` 仍 F4 专用）。
-4. SPI NOR 驱动的寄存器级验证：无芯片也无 SPI 外设模型，只能等硬件或做逻辑分析。
-5. H7 400 MHz VOS0 未验证；H7 SPI6 内核时钟选择器未建模（`Spi6` 初始化主动返回
+1. **H7 的 ADC / RTC / PWM**（F4 同样缺；PWM 需 TIM 的 CCMR/CCER/CCR 通道层）。
+2. H7 串口/SPI 的**中断与 DMA**路径（SDK 侧 `dma::Stream::start_periph` 已就绪但没接）、
+   H7 定时器的 NVIC/ISR（`fires()` 目前是轮询语义）；H7 的 IWDG/DMA 未接入自测
+   （`src/iwdg_test.rs` 仍 F4 专用；DMA 受 DTCM 不可达限制，没有可放缓冲的 AXI SRAM 段）。
+3. SPI NOR 驱动的寄存器级验证：无芯片也无 SPI 外设模型，只能等硬件或做逻辑分析。
+4. H7 400 MHz VOS0 未验证；H7 SPI6 内核时钟选择器未建模（`Spi6` 初始化主动返回
    `KernelClock`）；`RCC_RSR.RMVF` 位号按 CMSIS 头写、未读回确认。
-6. 引脚 AF 表（USART/UART/SPI，RM0433 表）本次未离线逐行核对原始 PDF；板级串口/SPI/EXTI
+5. 引脚 AF 表（USART/UART/SPI，RM0433 表）本次未离线逐行核对原始 PDF；板级串口/SPI/EXTI
    接线未知，`XHH743` Board 仍只描述 I2C1。
-7. `docs/architecture/f4-h7-support-matrix.md` §2 的"实机已验证"列需在板子接上后复测。
-8. `STATUS.md` 未更新（本轮没有新的自测数字；`status.sh --check` 依赖 `results.jsonl`，未改）。
+6. `docs/architecture/f4-h7-support-matrix.md` §2 的"实机已验证"列需在板子接上后复测。
+7. `STATUS.md` 未更新（本轮没有新的自测数字；`status.sh --check` 依赖 `results.jsonl`，未改）。
 
-已完成（2026-12-26 三批，均**未实机验证**）：H7 的 USART/UART、SPI、TIM2..TIM5、
-EXTI（线 0..15）、IWDG1、`IrqLine`/`ExtiInput`、`hal::clock::Clock`，
-见 `docs/architecture/stm32h743-peripherals-20261226.md` 与
-`docs/architecture/stm32h743-exti-iwdg-20261226.md`。
+已完成（2026-12-26 四批，均**未实机验证**）：H7 的 USART/UART、SPI、TIM2..TIM5、
+EXTI（线 0..15）、IWDG1、`IrqLine`/`ExtiInput`、DMA（仅内存到内存 + DMAMUX1）、
+`hal::clock::Clock`，见 `docs/architecture/stm32h743-{peripherals,exti-iwdg,dma}-20261226.md`。
 
 ## 4. 关键事实（恢复时别忘）
 

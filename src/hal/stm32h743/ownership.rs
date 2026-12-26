@@ -96,3 +96,23 @@ pub(super) fn release_irq(key: u32) {
     crate::arch::armv7m::irq::take_handler(irq);
     crate::hal::irq::raw_release_claim(irq);
 }
+
+/// 释放内存到内存 DMA stream：关流、清标志、归还 `hal::dma` 占用。
+/// 键的第 0/1 字节 = 控制器号（0=DMA1，1=DMA2）/ stream 号。
+pub(super) fn release_mem_dma(key: u32) {
+    use crate::platform::stm32h743::dma;
+    let ci = key_byte(key, 0);
+    let index = key_byte(key, 1);
+    let ctrl = match ci {
+        0 => dma::Controller::Dma1,
+        1 => dma::Controller::Dma2,
+        _ => return,
+    };
+    if index <= 7 {
+        if let Ok(stream) = dma::Stream::new(ctrl, index) {
+            let _ = stream.disable();
+            stream.clear_flags();
+        }
+        crate::hal::dma::raw_release_stream(ci, index);
+    }
+}

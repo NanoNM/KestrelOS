@@ -19,7 +19,8 @@
 //! # 当前范围（最小路径，不虚构）
 //!
 //! 有驱动的是 **GPIO**、**I2C**（阶段一/阶段二）与 **USART/UART 轮询**（2026-12-26 新增，
-//! **未实机验证**）。SPI / DMA / EXTI / Timer 的 H743 平台驱动还不存在，因此这里没有对应适配器。
+//! **未实机验证**）。外设驱动现已覆盖 GPIO、I2C、USART/UART、SPI、TIM2..TIM5、EXTI、IWDG1、
+//! DMA（仅内存到内存）与 Clock；ADC / RTC / PWM 仍未实现。新增外设**全部未实机验证**。
 //!
 //! # 所有权
 //!
@@ -27,6 +28,7 @@
 //! `Drop` 时释放占用；运行期重复占用会撞上 HAL 的注册表（`hal::pin`）得到 `Err(HalError::Config)`。
 
 mod delay;
+mod dma;
 mod gpio;
 mod i2c;
 mod irq;
@@ -36,6 +38,7 @@ mod spi;
 mod timer;
 
 pub use delay::DwtDelay;
+pub use dma::DmaMem2Mem;
 pub use gpio::{GpioInput, GpioOutput};
 pub use i2c::I2c;
 pub use irq::{exti_clear_pending, ExtiInput, IrqLine};

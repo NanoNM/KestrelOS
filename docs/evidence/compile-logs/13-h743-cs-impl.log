@@ -26,5 +26,5 @@ warning: constant `PLLSRC_HSI` is never used
     |       ^^^^^^^^^^
 System.Management.Automation.RemoteException
 warning: `KestrelOS` (lib) generated 3 warnings
-    Finished `dev` profile [optimized + debuginfo] target(s) in 1.86s
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1.95s
 exit_code=0

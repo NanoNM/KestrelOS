@@ -26,7 +26,7 @@
 | USART/UART（轮询 + RX 中断环 + TX 环 + DMA 接口） | 已实现（编译通过） | 已实现（编译通过，**仅轮询**，NOT VERIFIED） | F4：`platform/stm32f4/uart.rs` + `hal/stm32f4/serial.rs`（本轮改为 `embedded-io` trait；`m2.uart_irq_ring`、`uart-loopback-wired` 可选）。H7（2026-12-26 新增）：`platform/stm32h743/uart.rs` + `hal/stm32h743/serial.rs`（USART1/2/3/6、UART4/5/7/8；`embedded_io::{Read,Write,ReadReady,WriteReady}`；**无中断、无 DMA、无环形缓冲**；详见 `docs/architecture/stm32h743-peripherals-20261226.md`） |
 | SPI（主，8/16 位、LSB、DMA 接口） | 已实现（编译通过） | 已实现（编译通过，**仅轮询**，NOT VERIFIED） | F4：`platform/stm32f4/spi.rs` + `hal/stm32f4/spi.rs`；数据面仅内部回环/管理级断言（`m2.spi_config_and_frames`）。H7（2026-12-26 新增）：`platform/stm32h743/spi.rs` + `hal/stm32h743/spi.rs`（SPI v2 的 CFG1/CFG2/SR/IFCR/TXDR/RXDR；`SpiBus<u8/u16>`；`SpiDeviceCs`；**无 DMA/中断/回环**；**SPI6 主动拒绝**（`D3CCIPR.SPI6SEL` 未建模 → `KernelClock`）） |
 | I2C（主机、重复 START、恢复） | 已实现（编译通过） | 已实现（编译通过） | F4：`m2.i2c_repeated_start_recover`、`m7.i2c_bus_probe`。H7：`m7h.i2c_config`、`m7h.i2c_transfer`（BMP388 采样实机成功，见 `docs/hardware-validation.md` 2026-12-26 07:23） |
-| DMA（流管理 + 内存到内存） | 已实现（编译通过，**数据面受限**） | **未实现** | F4：`platform/stm32f4/dma.rs` + `hal/stm32f4/dma.rs`；`m2.dma_stream_management`、`m7.dma_mem2mem`；外设方向数据面历史记录为 `Timeout`/`Err(Bus)`，**未验证**（`docs/known-issues.md`） |
+| DMA（流管理 + 内存到内存） | 已实现（编译通过，**数据面受限**） | 已实现（编译通过，**仅内存到内存**，NOT VERIFIED） | F4：`platform/stm32f4/dma.rs` + `hal/stm32f4/dma.rs`；`m2.dma_stream_management`、`m7.dma_mem2mem`；外设方向数据面历史记录为 `Timeout`/`Err(Bus)`，**未验证**（`docs/known-issues.md`）。H7（2026-12-26 新增）：`platform/stm32h743/dma.rs` + `hal/stm32h743/dma.rs`（DMA1/DMA2 stream + **DMAMUX1**；`SxCR` 无 `CHSEL`；请求号表取自 ST HAL `stm32h7xx_hal_dma.h`）；**DTCM 不可达**（本仓库主 RAM 在 DTCM，`mem2mem` 先查 `in_dtcm` 拒绝）；无中断/无双缓冲/无外设 DMA；详见 `docs/architecture/stm32h743-dma-20261226.md` |
 | 定时器（TIM 周期/单次、更新中断） | 已实现（编译通过） | 已实现（编译通过，**仅时基 + 轮询计数**，NOT VERIFIED） | F4：`platform/stm32f4/timer.rs` + `hal/stm32f4/timer.rs`（`m2.timer_oneshot_periodic`，IRQ 计数）。H7（2026-12-26 新增）：`platform/stm32h743/timer.rs` + `hal/stm32h743/timer.rs`（TIM2..TIM5，1 µs 时基，`PSC` 由 `D2CFGR` 运行时换算；**无 NVIC/ISR**，`fires()` 为轮询语义，`enable_interrupt()/set_callback()` 在 H7 上不存在）；**无 PWM/输入捕获/输出比较** |
 | PWM | **未实现** | **未实现** | 任务书 §三 列出；当前 TIM 只有基本定时（无 CCMR/CCR/输出极性配置）。飞控 PWM 属 M11 未开工 |
 | ADC | **未实现** | **未实现** | 无寄存器模块/无 HAL trait |
@@ -47,7 +47,7 @@
 | 串口字节流 | `embedded_io::{Read,Write,ReadReady,WriteReady}` | ✅ | ✅（轮询；无中断/DMA） |
 | 延时 | `embedded_hal::delay::DelayNs` | ✅ | ✅ |
 | 定时器 | `hal::timer::Timer` | ✅ | ✅（轮询计数语义，`fires()` 需 `poll_update()`；无 ISR） |
-| DMA | `hal::dma::*`（自研：embedded-hal 无 DMA trait） | ✅（受限） | ✗（缺 DMAMUX1 请求号表，不猜） |
+| DMA | `hal::dma::*`（自研：embedded-hal 无 DMA trait） | ✅（受限） | ✅（仅内存到内存；DTCM 不可达） |
 | IRQ 线 | `hal::irq::*`（自研） | ✅ | ✅（2026-12-26 增 `hal/stm32h743/irq.rs`：`IrqLine`/`ExtiInput`） |
 | 时钟信息 | `hal::clock::Clock` | ✅ | ✅（`Stm32h743Clock`：`clock::info()` + `timer_clocks()` 运行时读回） |
 
@@ -91,13 +91,13 @@
 
 ## 6. 如实缺口（Task 2 未完成项）
 
-1. **H7 的 DMA / ADC / RTC / PWM 仍未实现**（DMA 缺 RM0433 的 DMAMUX1 请求号表，本次离线资料
-   没有，选择不猜）。H7 现有：GPIO、I2C、USART/UART（轮询）、SPI（轮询，SPI6 除外）、
-   TIM2..TIM5（时基 + 轮询计数）、EXTI（线 0..15）、IWDG1、`IrqLine`/`ExtiInput`、DWT 延时、
+1. **H7 的 ADC / RTC / PWM 仍未实现**（F4 同样缺）。H7 现有：GPIO、I2C、USART/UART（轮询）、
+   SPI（轮询，SPI6 除外）、TIM2..TIM5（时基 + 轮询计数）、EXTI（线 0..15）、IWDG1、
+   `IrqLine`/`ExtiInput`、DMA（仅内存到内存 + DMAMUX1 路由）、DWT 延时、
    时钟（HSI 64 MHz / PLL1 64 MHz）。
 2. H7 的**串口/SPI 没有中断与 DMA 路径**；H7 的 `timers` 没有 NVIC/ISR（`fires()` 需调用方
-   `poll_update()`）；H7 的 `Serial` 无环形缓冲（F4 有）。H7 的 IWDG 没有自测（`iwdg_test` 是
-   F4 专用）。
+   `poll_update()`）；H7 的 `Serial` 无环形缓冲（F4 有）。H7 的 IWDG/DMA 没有自测（`iwdg_test`
+   是 F4 专用；DMA 受 DTCM 不可达限制，连 mem2mem 自测都没有缓冲可用）。
 3. PWM / ADC / RTC 在 **F4 与 H7 都未实现**。
 4. F4 的外设方向 DMA 数据面历史上 `Timeout`/`Err(Bus)` 未验证；SPI/串口外部器件数据面未验证。
 5. H7 400 MHz（VOS0）未验证；当前 64 MHz 路径。

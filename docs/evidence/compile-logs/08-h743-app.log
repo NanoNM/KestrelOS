@@ -1,4 +1,5 @@
 ﻿== cargo check --no-default-features --features platform-stm32h743,hal,app,board-xh-h743 --target thumbv7em-none-eabihf -j 1
+    Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
 warning: unused import: `I2c1Resource`
   --> src\..\applications\examples\xhh7app.rs:12:37
    |
@@ -55,5 +56,5 @@ warning: constant `SAMPLE_PERIOD_MS` is never used
    |       ^^^^^^^^^^^^^^^^
 System.Management.Automation.RemoteException
 warning: `KestrelOS` (lib) generated 7 warnings (run `cargo fix --lib -p KestrelOS` to apply 2 suggestions)
-    Finished `dev` profile [optimized + debuginfo] target(s) in 0.10s
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1.07s
 exit_code=0

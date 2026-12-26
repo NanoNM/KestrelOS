@@ -20,4 +20,5 @@ H7 外设第二批（USART/SPI/TIM/Clock，2026-12-26）：08/09/11/13/14 重跑
 H7 新外设全部 NOT VERIFIED（无器件/无探针）；限制见 docs/architecture/stm32h743-peripherals-20261226.md。
 H7 外设第三批（EXTI/IWDG1/IrqLine，2026-12-26）：05/06/08/09/11/13/14 重跑 rc=0（同名日志覆盖）。
 H7 新外设仍全部 NOT VERIFIED；H7 DMA 未实现（缺 DMAMUX1 请求号表）。
+H7 DMA（DMA1/DMA2 + DMAMUX1，2026-12-26）：08/09/11/13/14 重跑 rc=0（同名日志覆盖）；数据面 NOT VERIFIED（DTCM 不可达）。
 
