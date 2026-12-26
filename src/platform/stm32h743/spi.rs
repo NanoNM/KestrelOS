@@ -123,6 +123,11 @@ const RXDR: u32 = 0x30;
 
 /// `CR1.SPE`（bit0）：SPI 使能。
 const CR1_SPE: u32 = 1 << 0;
+/// `CR1.SSI`：软件 NSS 模式下作为「内部 NSS 输入电平」。**必须为 1**（主模式）。
+/// 实机证据：2026-12-26 首次接 W25N01GV 时读回 `CR1=0`、`CFG2` 里的 `MASTER` 位丢失 ——
+/// 因为 `SSM=1` 且 `SSI=0` 等效于 NSS 被拉低，主模式被硬件自动清掉（MODF 行为），
+/// 于是随后的每个字节都等 `TXP/RXP` 超时。加上 `SSI=1` 后 SPI3 正常收发。
+const CR1_SSI: u32 = 1 << 12;
 /// `CR1.CSTART`（bit9）：主机传输开始。
 const CR1_CSTART: u32 = 1 << 9;
 
@@ -362,7 +367,8 @@ pub fn init(
     if cfg.data_bits != 8 && cfg.data_bits != 16 {
         return Err(SpiError::Frame);
     }
-    let af = pinmux::af_for_spi(inst.pinmux(), sck, miso, mosi).ok_or(SpiError::Pin)?;
+    let (sck_af, miso_af, mosi_af) =
+        pinmux::af_for_spi(inst.pinmux(), sck, miso, mosi).ok_or(SpiError::Pin)?;
     // 内核时钟：先写选择器，再读回换算（见模块文档）。
     match inst {
         Instance::Spi1 | Instance::Spi2 | Instance::Spi3 => set_sel(SPI123SEL_SHIFT, SPI123SEL_CLKP),
@@ -376,19 +382,19 @@ pub fn init(
     }
     if !gpio::init_alt(
         sck,
-        af,
+        sck_af,
         gpio::AltDrive::PushPull,
         gpio::Pull::None,
         gpio::OutputSpeed::VeryHigh,
     ) || !gpio::init_alt(
         miso,
-        af,
+        miso_af,
         gpio::AltDrive::PushPull,
         gpio::Pull::Up,
         gpio::OutputSpeed::VeryHigh,
     ) || !gpio::init_alt(
         mosi,
-        af,
+        mosi_af,
         gpio::AltDrive::PushPull,
         gpio::Pull::None,
         gpio::OutputSpeed::VeryHigh,
@@ -411,12 +417,12 @@ pub fn init(
     if cfg.bit_order == BitOrder::LsbFirst {
         cfg2 |= CFG2_LSBFRST;
     }
-    wr(base + CR1, 0); // 配置前先关外设
+    wr(base + CR1, CR1_SSI); // 配置前先关外设，同时把内部 NSS 输入置高（主模式必需）
     wr(base + CFG1, cfg1);
     wr(base + CFG2, cfg2);
     wr(base + CR2, 0); // TSIZE = 0（传输时才写）
     wr(base + IFCR, IFCR_ALL);
-    wr(base + CR1, CR1_SPE);
+    wr(base + CR1, CR1_SPE | CR1_SSI);
     Ok(Spi {
         inst,
         base,

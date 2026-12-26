@@ -203,7 +203,10 @@ pub fn spi_pins(spi: Spi, sck: Pin, miso: Pin, mosi: Pin) -> bool {
         Spi::Spi3 => (
             is(sck, Port::B, 3) || is(sck, Port::C, 10),
             is(miso, Port::B, 4) || is(miso, Port::C, 11),
-            is(mosi, Port::B, 5) || is(mosi, Port::C, 12),
+            // PB2 也是 SPI3_MOSI（AF6）：由 ST STM32_open_pin_data 的
+            // `mcu/STM32H743IITx.xml` 核对（该 XML 的 PB2 只列出 SPI3_MOSI 一个 SPI 信号），
+            // 2026-12-26 板上 W25N01GV 就接在 PB2，实机读 JEDEC ID 通过。
+            is(mosi, Port::B, 2) || is(mosi, Port::B, 5) || is(mosi, Port::C, 12),
         ),
         Spi::Spi4 => (
             is(sck, Port::E, 2) || is(sck, Port::E, 12),
@@ -224,14 +227,41 @@ pub fn spi_pins(spi: Spi, sck: Pin, miso: Pin, mosi: Pin) -> bool {
     sck_ok && miso_ok && mosi_ok
 }
 
-/// SPI 的复用功能号：SPI1/SPI2/SPI4/SPI5/SPI6 是 **AF5**；SPI3 是 **AF6**。
+/// SPI 的复用功能号 —— **每个引脚单独给**（`(sck, miso, mosi)`）。
+///
+/// # 为什么不是「每个实例一个 AF」
+///
+/// 2026-12-26 接 W25N01GV（SPI3：PC10/PC11/PB2）时实测：三个引脚**不是同一个 AF**。
+/// 依据 ST 的 `STM32H743` 数据手册复用表（AF0..AF15 每行 16 列）与 ST HAL
+/// `stm32h7xx_hal_gpio_ex.h`（该头同时定义 `GPIO_AF5_SPI3` / `GPIO_AF6_SPI3` / `GPIO_AF7_SPI3`）：
+///
+/// | SPI3 信号 | 引脚 | AF |
+/// | --- | --- | --- |
+/// | SCK | PB3 / PC10 | 6 |
+/// | MISO | PB4 / PC11 | 6 |
+/// | MOSI | **PB2 / PB5** | **7** |
+/// | MOSI | PC12 | 6 |
+///
+/// 实机证据：按 AF6 配 PB2 时芯片完全不应答（JEDEC ID 读回 `FF FF FF`）；把 PB2 改成 AF7 后
+/// 立刻读到 `EF AA 21`。所以对 SPI3 的 MOSI **必须按引脚区分**。SPI1/2/4/5/6 目前仍按 AF5
+/// 处理（没有实机验证过其它实例，标 `NOT VERIFIED`）。
+///
 /// `(sck, miso, mosi)` 不属于该实例 → `None`。
-pub fn af_for_spi(spi: Spi, sck: Pin, miso: Pin, mosi: Pin) -> Option<u8> {
+pub fn af_for_spi(spi: Spi, sck: Pin, miso: Pin, mosi: Pin) -> Option<(u8, u8, u8)> {
     if !spi_pins(spi, sck, miso, mosi) {
         return None;
     }
     Some(match spi {
-        Spi::Spi3 => 6,
-        _ => 5,
+        Spi::Spi3 => {
+            let sck_af = 6;
+            let miso_af = 6;
+            let mosi_af = if is(mosi, Port::B, 2) || is(mosi, Port::B, 5) {
+                7
+            } else {
+                6
+            };
+            (sck_af, miso_af, mosi_af)
+        }
+        _ => (5, 5, 5),
     })
 }
