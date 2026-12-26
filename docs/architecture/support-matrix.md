@@ -132,3 +132,8 @@
 5. F407 release selftest 最近一次实机记录为 FAIL（`e4bc1d5`）——本轮为 1.0 编译验收阶段，不做实机，问题留在
    `docs/known-issues.md` 与 `docs/evidence/` 记录里（不在此宣称已修）。
 6. 引脚 AF 表（H7 USART/SPI）来自 RM0433 表但未离线逐行核对，且板级接线未知（Board 未声明）。
+
+> **2026-12-26 增补（实机证据）**：H743 的 SPI 在本轮首次上实机——修掉两个平台 bug（`CR1.SSI` 未置导致
+> 主模式被清；SPI 复用功能号按实例给而不是按引脚给——SPI3 的 MOSI(PB2/PB5)=AF7 而 SCK/MISO=AF6）。
+> 修复后 W25N01GV（SPI3：PC10/PC11/PB2 + CS=PA15）读 ID/擦/写/读回通过（8 MHz、500 kHz），
+> 见 `docs/evidence/h743-nand-w25n01gv-rw-8mhz-20261226-192501.log`。**H7 SPI 其它实例（SPI1/2/4/5/6）仍为 NOT VERIFIED**。

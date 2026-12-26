@@ -42,6 +42,7 @@
 | F405 release selftest | 89/89 | `eaef34a` | `docs/evidence/f405-selftest-d3-round3.log` |
 | F405 release app / iwdg 负向 | ran / PASS | `eaef34a` | `docs/evidence/f405-app-dps310-2026-12-23.log`、`f405-iwdg-neg-d-2026-12-23.log` |
 | F407 release selftest | **FAIL** | `e4bc1d5` | `docs/evidence/f407-release-selftest-20261226-074120.log`（**未修复，如实保留**） |
+| H743 W25N01GV SPI NAND（`--app`/`app-nand`） | **PASS**（ID EF AA 21、擦/写/读回 CRC 一致、ECC Clean；500 kHz 与 8 MHz 两档） | 本工作树（未提交前） | `docs/evidence/h743-nand-w25n01gv-rw-8mhz-20261226-192501.log` |
 
 > 1.0 阶段不要求实机运行，上表只用于说明"曾经验到什么程度"。未列出的组合与模式一律 `NOT VERIFIED`。
 
@@ -84,6 +85,9 @@
 - **Driver**：`jedec_id`、`dps310`、`bmp388`（用户自写，保留原样）。
 - **Storage**：SPI NOR + LittleFS、TF/SD + FAT32、NAND FTL（SEC-DED + 坏块 + 磨损均衡）、参数存储、VFS 全部实现，
   QEMU 内存介质行为自测通过；真实器件 `NOT VERIFIED`。
+  **例外（2026-12-26 实机）**：`storage::spi_nand::W25n01gv`（W25N01GV，H743 SPI3：PC10/PC11/PB2 + CS PA15）
+  复位/读 ID/开 ECC/擦块/写文件记录/读回校验在 H743 实机通过（8 MHz 与 500 kHz）。这是**单文件记录**演示，
+  不是通用文件系统；`storage::nand` 的 FTL 仍写死 512 B 页 / 32 页每块，未接这颗芯片。
 
 ## 6. 已取消 / 历史降级项
 

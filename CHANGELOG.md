@@ -9,6 +9,17 @@
 
 ## [Unreleased]
 
+- **W25N01GV（SPI NAND）驱动 + 实机读写（2026-12-26，分支 `release/1.0-completion`，**H743 实机 PASS**）**：
+  - 新增 `src/storage/spi_nand.rs`（`storage-nand` feature）：Winbond W25N01GV 真实器件驱动。几何 2048 B 页 + 64 B spare / 64 页每块 / 1024 块（128 MiB）、片上 ECC；命令字与寄存器号对齐 Linux `spi-nand`（`winbond.c` + `spinand.h`）：`0x9F` READ ID、`0x0F/0x1F` GET/SET FEATURE（0xB0 配置、0xC0 状态）、`0x06` 写使能、`0x13` 页读入 cache、`0x03` 从 cache 读、`0x02/0x84` 编程装载、`0x10` 编程执行、`0xD8` 块擦除；状态位 BUSY/WEL/ERASE_FAIL/PROGRAM_FAIL/ECC(bit5:4)→`EccStatus`；`is_bad_block` 只作提示。
+  - 板级 `boards/XHH743`：按用户确认的板级资源登记 SPI3 —— `SPI_SCK=PC10`、`SPI_SDI(MISO)=PC11`、`SPI_SDO(MOSI)=PB2`、`FLASH_CS=PA15`（软件片选，低有效）；新增 `Spi3Resource`（`into_bus/into_parts/into_device/into_device_default`），默认模式 0 / 8 MHz、片选初始高。
+  - 新增 `applications/examples/nand_file_app.rs`（`app` + `app-nand` + `board-xh-h743` + `storage-nand`）：复位 → 读 JEDEC ID → 读配置/状态 → 找块 → 擦块 → 写一条自描述「文件记录」（magic + `hello.txt` + 长度 + CRC32 + 正文，页内 512 B，spare 标记写在 spare 第 0 组 2..6 字节（ECC 可用区））→ 读回校验并打印正文。
+  - **实机结果（RTT）**：`JEDEC ID = EF AA 21`、`0xB0=18`（ECC 使能）、擦/编程后 `0xC0=00`、读回 `ECC 状态 = Clean`、`CRC32=2015CDE5` 一致、正文回读逐字节一致 → 在 **500 kHz** 与 **8 MHz** 两档都 `RESULT: PASS`。日志 `docs/evidence/h743-nand-w25n01gv-rw-8mhz-20261226-192501.log`、`...-rw-20261226-192427.log`。
+  - **顺带修掉两个平台层真 bug（影响所有 H7 SPI，不只这颗芯片）**：
+    1. `src/platform/stm32h743/spi.rs`：软件 NSS 主模式下没有置 `CR1.SSI`（内部 NSS 电平），硬件把 NSS 当被拉低后自动清掉 `CFG2.MASTER`，导致每帧等 `TXP/RXP` 超时（实机表现为 SPI 完全不通、`CR1=0`）。修后 `CR1=0x1001`、`CFG2=0x04400000`。
+    2. `src/platform/stm32h743/pinmux.rs`：原来把 SPI 复用功能号当成「每实例一个 AF」。实际**按引脚不同**：SPI3 的 SCK(PC10)/MISO(PC11)=AF6，而 **MOSI(PB2/PB5)=AF7**、MOSI(PC12)=AF6。`af_for_spi` 改为返回每引脚 `(sck_af, miso_af, mosi_af)`；同时补登记此前漏掉的 `PB2 = SPI3_MOSI`（依据 ST `STM32_open_pin_data` 的 `STM32H743IITx.xml` 与 H743 数据手册复用表）。实机证据：PB2 按 AF6 时芯片完全不应答，改 AF7 后立刻读到 `EF AA 21`。
+  - **芯片行为细节（写进驱动文档，避免踩坑）**：片上 ECC 打开后 spare 的每 16 字节组第 0..2 字节（ECC 状态）与第 8..16 字节（ECC 校验码）被芯片占用（Linux `w25m02gv_ooblayout`：free = 每组 offset 2 / 长度 6）。最初把元数据写在 spare 末尾，读回是 `00 00 00 00`；改写到 `spare[2..6]` 后正确读回 `4B 46 31 30`。
+  - **如实限制**：这条「文件」是**单文件记录**，不是通用文件系统（VFS/LittleFS/FAT32 需要先把 `storage::nand` 的 FTL 做成几何可参数化，现在写死 512 B 页 / 32 页每块）；未验证更高 SPI 频率、Quad 模式、全片坏块扫描、掉电一致性。
+
   - **P2 外设补齐（PWM / ADC / RTC）**：F4/H7 的 `platform/*/timer.rs` 增 `Channel` + PWM 模式 1（`configure_pwm/set_duty_permille`），HAL 增 `PwmChannel`（`embedded_hal::pwm::SetDutyCycle`，千分比）；新增 `platform/stm32f{4,743}/adc.rs`（F4 ADC v1 与 H7 新 ADC 同步时钟）+ HAL `Adc1`；新增 `platform/stm32f{4,743}/rtc.rs`（RTC v2 BCD 日历，LSI/LSE，`PRER` 32768 分频）+ HAL `Rtc`；`hal::pin::PeripheralKind` 增 `Adc`/`Rtc`（位图 4→6 类）、`HalError` 实现 `embedded_hal::pwm::Error`；F4 rcc 增 `Adc1/2/3`、H7 rcc 增 `Adc1/Adc2`。全部 **COMPILE PASS + NOT VERIFIED**，限制见 `docs/architecture/stm32-peripherals-p2-20261226.md`。
 
 - **KestrelOS 1.0 收尾工程（2026-12-26，分支 `release/1.0-completion`）**：按《KestrelOS 1.0 最终完善工程任务书》分阶段推进。
