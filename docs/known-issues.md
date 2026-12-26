@@ -381,8 +381,8 @@
   增加超时唤醒路径，并处理"超时与定向移交同时发生"的仲裁 —— 这是当前不直接提供超时锁的主因）；
   或在 `recompute_effective_priorities` 的等待链里检测环并停机打印。**未实现前不得宣称"防死锁"。**
 
-### KI-003
-- **状态**：🟥 **未修复（OPEN）** ｜ 严重度：高（正确性，**仅 release 构建**） ｜ 登记：2026-12-18 第三轮（本轮代码审计发现）
+### KI-003（历史记录：已修复，现行条目见 §2）
+- **状态**：🟩 **已修复（FIXED，见 §2；2026-12-26 复核确认代码已是始终生效的 `fail_fast`）** ｜ 严重度：高（正确性，**仅 release 构建**） ｜ 登记：2026-12-18 第三轮（本轮代码审计发现）
 - **goto**：`src/kernel/sync.rs:265`（`try_lock` 的 `owner == me` 分支）、`src/kernel/sync.rs:289`（`lock` 同分支）
 - **问题**：非递归锁用 `debug_assert!(false, ASSERT_MUTEX_NOT_RECURSIVE)` 拦截重复加锁。
   debug 构建会 panic 并打印停机；**release 构建把该断言整体编译掉**，`try_lock`/`lock` 直接返回成功。

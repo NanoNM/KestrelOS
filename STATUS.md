@@ -25,7 +25,7 @@
 | --- | --- |
 | 项目版本 | `0.1.0`（无 git tag；变更累积在 `CHANGELOG.md` 的 `[Unreleased]`） |
 | 当前分支 | `release/1.0-completion`（由 `main@0d454f2` 切出） |
-| 被测源码（本文件更新时的 HEAD） | `0d454f2`（P0 的文档/配置提交见 `git log`；其后 docs-only 提交不改变被测源码） |
+| 被测源码（本文件更新时的 HEAD） | `0d454f2`（P0/P1 的文档与配置提交见 `git log`；docs-only 提交不改变被测源码） |
 | 远端 | `https://github.com/NanoNM/KestrelOS.git`；本地 `main` 领先 `origin/main` 20 个提交（尚未推送，见 §9） |
 | 工具链 | cargo/rustc `1.99.1`；目标 `thumbv7em-none-eabihf`、`riscv32imac-unknown-none-elf` |
 | 探针 | **无探针**（`probe-rs list` 为空，2026-12-26 复核）→ 本轮一切实机项 `NOT VERIFIED` |
@@ -65,7 +65,7 @@
 | 阶段 | 内容 | 状态 | 交付物 |
 | --- | --- | --- | --- |
 | P0 | 仓库状态与架构审计 | **完成** | `docs/architecture/audit.md`、`docs/architecture/support-matrix.md`、本文件 |
-| P1 | Kernel 1.0 完整性收尾（K1–K12 与 KI 逐项定级） | 见 `kernel-1.0-report.md` | 报告 |
+| P1 | Kernel 1.0 完整性收尾（K1–K12 与 KI 逐项定级） | **完成** | `docs/architecture/kernel-1.0-report.md` |
 | P2 | F4/H7 Platform/HAL/Board/Driver 完善 | 进行中（PWM/ADC/RTC 缺口在补） | `f4-h7-support-matrix.md` + `support-matrix.md` §2–§3 |
 | P3 | 成熟组件整合 + embedded-io 改造 | 改造已完成（`6038282`）；组件复核见报告 | `embedded-io-report.md`、`dependency-selection.md` |
 | P4 | TF/NOR/NAND/VFS 架构 | 实现已完成、有 QEMU 行为自测；文档在补 | `storage-design.md`、`vfs-usage.md` |
