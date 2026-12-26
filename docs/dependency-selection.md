@@ -70,3 +70,29 @@ cargo +stable check --no-default-features --features platform-stm32h743,hal,cs-i
 
 结果：全部 `rc=0`（日志见 `docs/evidence/compile-logs/10-f405-storage-all.log`、
 `11-h743-storage-all.log`、`12-f405-cs-impl.log`、`13-h743-cs-impl.log`）。
+
+## 6. 1.0 P3 复核（任务书 §五 组件表）
+
+> 复核时间：2026-12-26（分支 `release/1.0-completion`）。结论按任务书要求的四项检查：
+> 维护状态、许可证、`no_std`/目标兼容性、依赖树与体积，以及"是否值得替换现有自研实现"。
+
+| 组件 | 维护状态 | 许可证 | `no_std`/目标 | 依赖树/体积 | 是否采用 | 结论 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `embedded-hal` 1.0 | rust-embedded 维护，1.0 稳定接口 | MIT OR Apache-2.0 | `no_std`；thumbv7em / riscv32 均可用 | 无传递依赖，体积可忽略（纯 trait） | **已采用** | GPIO/SPI/I2C/Delay/PWM 标准 trait；`impl embedded_hal::pwm::Error for HalError` |
+| `embedded-io` 0.7 | rust-embedded 维护 | MIT OR Apache-2.0 | `no_std`；已验证编译 | 无传递依赖 | **已采用** | 串口 `Read/Write/ReadReady/WriteReady`；自建串口 I/O trait 已删除（`docs/architecture/embedded-io-report.md`） |
+| `embedded-io-async` | rust-embedded 维护 | MIT OR Apache-2.0 | `no_std`（需 async executor） | 会引入 future 轮询模型 | **未采用** | 任务书明确不要求新异步执行器；本项目无 async runtime。见 `embedded-io-report.md` §4 |
+| `embedded-storage` 0.3 | rust-embedded-community 维护 | MIT OR Apache-2.0 | `no_std` | 无传递依赖 | **已采用** | `ReadNorFlash`/`NorFlash`；扇区设备用自研 `SectorDevice`（`embedded-storage` 无块设备 trait） |
+| `critical-section` 1.2 | rust-embedded 维护 | MIT OR Apache-2.0 | `no_std`；`restore-state-u32` | 无传递依赖 | **已采用（`cs-impl`）** | 第三方 crate 的临界区落到内核关中断原语 |
+| `heapless` 0.9 | rust-embedded 维护 | MIT OR Apache-2.0 | `no_std` | 少量传递依赖（`hash32` 等） | **已采用（`storage`）** | VFS 路径/名字容器 |
+| `bbqueue` | jamesmunns 维护 | MIT OR Apache-2.0 | `no_std` | 无堆、体积小 | **未采用** | 已有 `hal::serial::RingBuffer`（ISR 生产/任务消费，经验证）；无已验证的 DMA 数据面可替换。预留接口（`dependency-selection.md` §2 原条目） |
+| `defmt` | knurling 维护 | MIT OR Apache-2.0 | `no_std` | 需链接段 + 全局 logger | **未采用** | 已有 RTT 控制台（`src/rtt.rs`）+ 本地化文本（`src/text/`）；引入会增加链接复杂度而不增加能力 |
+| `postcard` 1.1 | jamesmunns 维护 | MIT OR Apache-2.0 | `no_std`（`default-features=false`） | 依赖 `serde`（derive 需 `serde_derive`） | **已采用（`storage-params`）** | 无堆参数序列化 |
+| `bitflags` 2.x | rust-lang 维护 | MIT OR Apache-2.0 | `no_std` | 无堆、体积小 | **未采用** | 内核/HAL 当前用 `pub const` 位掩码常量（如 `CR1_SPE`），改成 `bitflags!` 只换写法不增加能力；若将来要"可打印/可迭代的位集合"再引入 |
+| `static_cell` 2.x | rust-embedded 维护 | MIT OR Apache-2.0 | `no_std` | 无堆 | **未采用（自写 `storage::StaticCell`，约 20 行）** | 不为一处 20 行逻辑引入 crate；语义等价（一次性 `init` + 只读 `get`） |
+
+补充说明：
+
+- **Kernel 核心机制**（调度、IPC、时间、上下文切换）**不**会被任何第三方组件替换（任务书 §五.6）。
+- 未引入 `alloc`：所有采用的 crate 都在 `--no-default-features` 下无 `alloc` 编译通过（15 组组合 rc=0）。
+- 版本以 `Cargo.lock` 为准；许可证以各 crate `LICENSE` 文件为准（与 §3 兼容性结论一致：MIT / Apache-2.0 /
+  BSD-3-Clause 与 AGPL-3.0-only 并存，保留版权与许可声明）。
