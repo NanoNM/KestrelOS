@@ -57,6 +57,12 @@ pub mod spi;
 /// H743 定时器（TIM2..TIM5）—— 1 µs 时基（**未实机验证**）。
 pub mod timer;
 
+/// H743 EXTI（外部中断线 0..15）—— 边沿/屏蔽/挂起/软件触发（**未实机验证**）。
+pub mod exti;
+
+/// H743 独立看门狗（IWDG1）与复位原因（**未实机验证**）。
+pub mod iwdg;
+
 /// 复位后的 SYSCLK 频率：HSI = 64 MHz（STM32H743 内部 RC 振荡器，固定频率）。
 /// 切到 HSE→PLL1 后目标频率仍为 64 MHz（见 [`clock`]），因此该常量继续可用。
 pub const CORE_CLOCK_HZ: u32 = 64_000_000;

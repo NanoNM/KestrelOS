@@ -262,5 +262,5 @@ warning: constant `SAMPLE_PERIOD_MS` is never used
    |       ^^^^^^^^^^^^^^^^
 System.Management.Automation.RemoteException
 warning: `KestrelOS` (lib) generated 37 warnings (run `cargo fix --lib -p KestrelOS` to apply 8 suggestions)
-    Finished `dev` profile [optimized + debuginfo] target(s) in 2.70s
+    Finished `dev` profile [optimized + debuginfo] target(s) in 2.53s
 exit_code=0

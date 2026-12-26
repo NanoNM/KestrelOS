@@ -1,4 +1,4 @@
-# 全部目标编译验收记录（任务书 §四.5）
+﻿# 全部目标编译验收记录（任务书 §四.5）
 
 > 时间：2026-12-26；工具链 `cargo 1.99.1 / rustc 1.99.1`（`+stable`）；平台 Windows + Git Bash。
 > 命令模板：`cargo +stable check --no-default-features --features <F> --target <T>`（`-j 1`，
@@ -9,7 +9,7 @@
 
 13 组组合 + 1 个独立 Cargo 应用全部 `rc=0`（无 error）。
 
-> **2026-12-26 追加（H7 外设第二批 USART/SPI/TIM/Clock 之后）**：组合 08/09/11/13/14 已**重跑**
+> **2026-12-26 追加（H7 外设第二批 USART/SPI/TIM/Clock 之后；第三批 EXTI/IWDG 之后组合 05/06/08/09/11/13/14 再次重跑 rc=0）**：组合 08/09/11/13/14 已**重跑**
 > `rc=0`，日志同名覆盖；F4 侧代码本轮未改动，05/06/07/10/12 沿用同日记录。
 > H7 新增外设全部 `NOT VERIFIED`（无器件、无探针），限制清单见
 > `docs/architecture/stm32h743-peripherals-20261226.md`。
@@ -68,3 +68,4 @@
 ## 5. 存储行为断言（QEMU ARM，debug，`selftest,storage-all`）
 
 `storage.probe_done`、`storage.ram_nor_semantics`、`storage.littlefs_roundtrip`、`storage.vfs_roundtrip`、`storage.nand_ecc`、`storage.nand_ftl`、`storage.params`、`storage.fat32_roundtrip`、`storage.spi_nor` 全部通过；日志 `docs/evidence/qemu-arm-selftest-storage-20261226.log`（退出码 0）。
+

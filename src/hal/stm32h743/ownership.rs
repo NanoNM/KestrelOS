@@ -85,3 +85,14 @@ pub(super) fn release_timer(key: u32) {
     periph.disable();
     crate::hal::pin::raw_release_peripheral(crate::hal::pin::PeripheralKind::Timer, idx);
 }
+
+/// 释放一条 IRQ 线：关 NVIC、清挂起、卸 handler、归还 `hal::irq` 占用。
+/// 键的第 0/1 字节 = IRQ 号低/高字节。
+pub(super) fn release_irq(key: u32) {
+    use crate::arch::armv7m::nvic;
+    let irq = (key_byte(key, 0) as u16) | ((key_byte(key, 1) as u16) << 8);
+    nvic::disable(irq);
+    nvic::clear_pending(irq);
+    crate::arch::armv7m::irq::take_handler(irq);
+    crate::hal::irq::raw_release_claim(irq);
+}

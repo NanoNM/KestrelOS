@@ -1,5 +1,5 @@
 ﻿== cargo check --no-default-features --features platform-stm32h743,hal,board-xh-h743,cs-impl --target thumbv7em-none-eabihf -j 1
-   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+    Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
 warning: value assigned to `dt` is never read
     --> src\selftest.rs:3553:26
      |
@@ -26,5 +26,5 @@ warning: constant `PLLSRC_HSI` is never used
     |       ^^^^^^^^^^
 System.Management.Automation.RemoteException
 warning: `KestrelOS` (lib) generated 3 warnings
-    Finished `dev` profile [optimized + debuginfo] target(s) in 2.70s
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1.86s
 exit_code=0

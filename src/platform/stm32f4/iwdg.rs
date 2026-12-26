@@ -63,7 +63,7 @@ impl Prescaler {
     pub fn divisor(self) -> u32 {
         match self {
             Prescaler::Div4 => 4,
-            Prescaler::Div8 => 2,
+            Prescaler::Div8 => 8,
             Prescaler::Div16 => 16,
             Prescaler::Div32 => 32,
             Prescaler::Div64 => 64,

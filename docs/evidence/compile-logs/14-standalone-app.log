@@ -1,8 +1,5 @@
 ﻿== cargo check --manifest-path examples/standalone-app/Cargo.toml --target thumbv7em-none-eabihf -j 1
-   Compiling serde v1.0.230
-   Compiling serde_derive v1.0.230
-   Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
-    Checking postcard v1.2.0
+    Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
 warning: unused import: `NandMedia`
     --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\selftest_storage.rs:361:41
      |
@@ -225,5 +222,5 @@ warning: constant `PLLSRC_HSI` is never used
 System.Management.Automation.RemoteException
 warning: `KestrelOS` (lib) generated 31 warnings (run `cargo fix --lib -p KestrelOS` to apply 4 suggestions)
     Checking kestrel-standalone-app v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS\examples\standalone-app)
-    Finished `dev` profile [optimized + debuginfo] target(s) in 11.37s
+    Finished `dev` profile [optimized + debuginfo] target(s) in 2.38s
 exit_code=0

@@ -29,6 +29,7 @@
 mod delay;
 mod gpio;
 mod i2c;
+mod irq;
 mod ownership;
 mod serial;
 mod spi;
@@ -37,6 +38,7 @@ mod timer;
 pub use delay::DwtDelay;
 pub use gpio::{GpioInput, GpioOutput};
 pub use i2c::I2c;
+pub use irq::{exti_clear_pending, ExtiInput, IrqLine};
 pub use serial::Serial;
 pub use spi::{spi_device, Spi, SpiDeviceCs};
 pub use timer::{HardwareTimer, Stm32h743Clock};
