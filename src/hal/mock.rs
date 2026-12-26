@@ -387,11 +387,11 @@ impl MockUart {
     }
 }
 
-impl serial::ErrorType for MockUart {
+impl embedded_io::ErrorType for MockUart {
     type Error = HalError;
 }
 
-impl serial::Write for MockUart {
+impl embedded_io::Write for MockUart {
     fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         let n = buf.len().min(16);
         self.tx[..n].copy_from_slice(&buf[..n]);
@@ -410,7 +410,7 @@ impl serial::Write for MockUart {
     }
 }
 
-impl serial::Read for MockUart {
+impl embedded_io::Read for MockUart {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         let n = buf.len().min(self.rx_len);
         buf[..n].copy_from_slice(&self.rx[..n]);
@@ -523,5 +523,17 @@ impl super::irq::Controller for MockIrq {
     fn is_pending(&self, irq: u16) -> Result<bool, Self::Error> {
         let (w, b) = Self::locate(irq)?;
         Ok(self.pending[w] & b != 0)
+    }
+}
+
+impl embedded_io::ReadReady for MockUart {
+    fn read_ready(&mut self) -> Result<bool, Self::Error> {
+        Ok(self.rx_len > 0)
+    }
+}
+
+impl embedded_io::WriteReady for MockUart {
+    fn write_ready(&mut self) -> Result<bool, Self::Error> {
+        Ok(true)
     }
 }

@@ -1,17 +1,28 @@
-//! 同步串口 trait（HAL 自研门面）。
+//! 串口**字节流接口**（Task 3：已移除自建的 `Read`/`Write` trait，改用 `embedded-io`）。
 //!
-//! `embedded-hal` 1.0 已不再提供 `serial` 模块（0.2 的 `Read`/`Write` 被移除，方向改为
-//! `embedded-io` 的非阻塞 `Read`/`Write`）。本项目环境无 `embedded-io` crate 可用，因此按同样的
-//! 形状自研最小同步串口 trait：`Read::read` / `Write::write` / `Write::flush`，返回实际字节数，
-//! 超时或帧错误通过 [`Error`] 报告。平台实现见 [`super::stm32f4::Serial`]（USART 轮询），
-//! mock 见 [`super::mock::MockUart`]。
+//! # 接口归属
 //!
-//! # 等待语义（M3-3，如实）
+//! | 层 | 接口 | 位置 |
+//! | --- | --- | --- |
+//! | 应用/驱动用的字节流 | `embedded_io::Read` / `Write` / `ReadReady` / `WriteReady` | 平台适配器实现（[`super::stm32f4::Serial`]、[`super::mock::MockUart`]） |
+//! | 错误类型 | `crate::hal::HalError`（实现 `embedded_io::Error`） | [`super::HalError`] |
+//! | 本模块保留 | [`RingBuffer`]（ISR→任务的 SPSC 环）、[`SerialPort`]（平台内部收发原语）、[`IoState`]（每实例中断状态）、[`SerialFault`]（错误分类） | 本文件 |
 //!
-//! 这两个 trait 的调用**是有界自旋**（`spin_limit` 次轮询内没有进展就返回 `ErrorKind::Timeout`），
-//! **不是任务阻塞**：它不会让出 CPU、也不会唤醒其它任务。真正让出 CPU 的任务级阻塞等待见
+//! 自研的 `serial::Read`/`serial::Write`/`serial::Error`/`serial::ErrorType` **已删除**：
+//! 任何需要"读一段字节/写一段字节"的代码都用 `embedded_io` 的标准 trait，
+//! 这样第三方驱动（`embedded-sdmmc`、`embedded-io` 生态、`defmt` 输出等）可以与本 HAL 直接对接。
+//!
+//! # 等待语义（如实，M3-3 起一直保持）
+//!
+//! `embedded_io::Read::read` 在这里是**有界自旋**：先在 `spin_limit` 次轮询内等第一个字节，
+//! 拿不到返回 [`crate::hal::HalError::Timeout`]（`ErrorKind::TimedOut`）；有数据时把当前已就绪的
+//! 字节一次取走，返回实际字节数。**它不是任务阻塞**，不会让出 CPU。真正让出 CPU 的任务级等待见
 //! [`crate::hal::block`]（`WaitMode::Block`）与平台实现的 `Serial::read_block`/`tx_flush_block`。
-//! 之前的注释把自旋写成"阻塞读/阻塞写"，M3-3 已改正（见 `docs/architecture/m3-hal-audit.md`）。
+//!
+//! 因此 `read` 返回 `Ok(0)` 的语义是"对端此刻没有数据（且未超时前的缓冲已空）"，
+//! 与 `embedded-io` 文档里"阻塞式 read 直到至少 1 字节或 EOF"的**契约不同**：
+//! 调用方应先查 [`embedded_io::ReadReady::read_ready`]（已实现），再决定是否调用 `read`。
+//! 这条差异写进了 `docs/architecture/storage-design.md` §3.2 与 `docs/hal-landscape-chibios-freertos.md`。
 
 /// 串口错误类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,46 +55,33 @@ impl core::fmt::Display for ErrorKind {
     }
 }
 
-/// 串口错误 trait。
-pub trait Error: core::fmt::Debug {
-    /// 转成通用错误类别。
-    fn kind(&self) -> ErrorKind;
+/// 串口错误类别（仅作诊断分类；对外错误类型是 [`crate::hal::HalError`]，
+/// 它实现 `embedded_io::Error`，见模块文档）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SerialFault {
+    /// 超时（读等待超过自旋上限）。
+    Timeout,
+    /// 帧错误（FE）。
+    Framing,
+    /// 噪声（NE）。
+    Noise,
+    /// 溢出（ORE）。
+    Overrun,
+    /// 校验错误（PE）。
+    Parity,
 }
 
-impl Error for ErrorKind {
-    fn kind(&self) -> ErrorKind {
-        *self
+impl SerialFault {
+    /// 转成 `embedded-io` 的错误类别。
+    pub fn to_io_kind(self) -> embedded_io::ErrorKind {
+        match self {
+            SerialFault::Timeout => embedded_io::ErrorKind::TimedOut,
+            SerialFault::Framing | SerialFault::Noise | SerialFault::Parity => {
+                embedded_io::ErrorKind::InvalidData
+            }
+            SerialFault::Overrun => embedded_io::ErrorKind::Other,
+        }
     }
-}
-
-impl Error for core::convert::Infallible {
-    fn kind(&self) -> ErrorKind {
-        match *self {}
-    }
-}
-
-/// 只声明错误类型。
-pub trait ErrorType {
-    /// 错误类型。
-    type Error: Error;
-}
-
-impl<T: ErrorType> ErrorType for &mut T {
-    type Error = T::Error;
-}
-
-/// 串口读（**有界自旋**，不是任务阻塞；见模块文档的等待语义说明）。
-pub trait Read: ErrorType {
-    /// 读取若干字节到 `buf`，返回实际读到的字节数（`Ok(0)` 表示对端已无数据/端口关闭）。
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error>;
-}
-
-/// 串口写（**有界自旋**，不是任务阻塞；见模块文档的等待语义说明）。
-pub trait Write: ErrorType {
-    /// 写出一段字节，返回实际写出的字节数。
-    fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error>;
-    /// 等最后一个字节移位完成（USART TC）。
-    fn flush(&mut self) -> Result<(), Self::Error>;
 }
 
 // ---------------------------------------------------------------------------

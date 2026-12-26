@@ -58,7 +58,7 @@ uart-loopback-wired = []
 # ---- HAL 门面（选型 A：embedded-hal 1.0 trait + 平台实现 + QEMU/主机 mock）----
 # 打开后编译 `src/hal/`（门面 + 平台实现 + mock）以及自测断言 `hal.*` / `m7.hal_stm32f4`。
 # `src/kernel/`、`src/arch/` 不依赖它（./run.sh --check 检查）。
-hal = ["dep:embedded-hal"]
+hal = ["dep:embedded-hal", "dep:embedded-io"]
 
 # ---- Board（选板；一次构建恰好一个；M1.1 起互斥/合法性由 src/lib.rs compile_error! 强制）----
 # 板级只描述硬件资源（引脚/外设实例/能力声明），不写寄存器；一个 board 可服务多个 platform。
@@ -122,9 +122,6 @@ storage-nand = ["storage"]
 storage-params = ["storage", "dep:postcard", "dep:serde"]
 # 一键全开（存储子系统验收用）
 storage-all = ["storage-nor", "storage-sdcard", "storage-nand", "storage-params"]
-
-# ---- Task 3：串口字节流接口改用 embedded-io（取代自建 hal::serial::Read/Write）----
-io = ["dep:embedded-io", "hal"]
 
 # ---- Task 3：critical-section 适配（让第三方 crate 用到的 critical-section 走本内核临界区）----
 cs-impl = ["dep:critical-section"]

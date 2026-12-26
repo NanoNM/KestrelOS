@@ -78,7 +78,7 @@ static USART_IRQ_HANDLERS: [crate::arch::armv7m::irq::Handler; 3] = [usart0_irq,
 ///
 /// # 三种用法（可混合）
 ///
-/// 1. **阻塞轮询**：`serial::Read/Write` trait（`write`/`read`/`flush`）；无中断、无缓冲。
+/// 1. **有界自旋**：`embedded_io::Read`/`embedded_io::Write` trait（`write`/`read`/`flush`）；无中断、无缓冲。
 /// 2. **中断驱动**（M2-03）：`enable_rx_interrupt()` 安装 USART IRQ handler（经 `IrqLine` 占用该线），
 ///    RX 字节由 ISR 写入每实例的 SPSC `RingBuffer<128>`；`queue_write()` 把字节放入 TX 环并由
 ///    TXE 中断逐字节发出；`try_read/available/rx_overruns/rx_errors/tx_pending/tx_flush`。
@@ -333,7 +333,7 @@ impl Serial {
     /// M3-3：**任务级阻塞读**（中断环模式）：环里没数据时任务进入内核阻塞，由 USART ISR
     /// 置位 [`RX_EVENTS`] 唤醒（事件驱动，不是自旋）；超时按系统节拍计。
     ///
-    /// 与 [`serial::Read::read`] 的区别：`read` 是**有界自旋**（不让出 CPU），本函数让出 CPU。
+    /// 与 [`embedded_io::Read::read`] 的区别：`read` 是**有界自旋**（不让出 CPU），本函数让出 CPU。
     /// 需要先 `enable_rx_interrupt()`（没有中断源就没有唤醒途径 → `Err(HalError::Config)`）。
     /// 返回已取到的字节数（≥1）；无数据且超时返回 `Err(HalError::Timeout)`。
     pub fn read_block(
@@ -736,11 +736,11 @@ impl crate::hal::reclaim::TrackedResource for Serial {
     }
 }
 
-impl serial::ErrorType for Serial {
+impl embedded_io::ErrorType for Serial {
     type Error = HalError;
 }
 
-impl serial::Write for Serial {
+impl embedded_io::Write for Serial {
     fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         // 有中断驱动的 TX 在途：先冲刷，避免轮询写与 ISR 同时写 DR。
         if STATE.tx_active[self.idx()].load(Ordering::Acquire) || !STATE.tx_rings[self.idx()].is_empty() {
@@ -760,7 +760,7 @@ impl serial::Write for Serial {
     }
 }
 
-impl serial::Read for Serial {
+impl embedded_io::Read for Serial {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         if buf.is_empty() {
             return Ok(0);
@@ -804,5 +804,27 @@ impl serial::Read for Serial {
             }
         }
         Ok(n)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Task 3：`embedded-io` 就绪查询（标准 trait，替代自建串口 trait）
+// ---------------------------------------------------------------------------
+
+impl embedded_io::ReadReady for Serial {
+    /// 是否已有可读字节（中断模式看环形缓冲，轮询模式看 USART RXNE）。
+    fn read_ready(&mut self) -> Result<bool, Self::Error> {
+        let idx = self.idx();
+        if STATE.rx_irq_on[idx].load(Ordering::Acquire) {
+            return Ok(!STATE.rx_rings[idx].is_empty());
+        }
+        Ok(self.uart.rx_ready())
+    }
+}
+
+impl embedded_io::WriteReady for Serial {
+    /// 发送寄存器是否可写（TXE）。
+    fn write_ready(&mut self) -> Result<bool, Self::Error> {
+        Ok(self.uart.tx_ready())
     }
 }

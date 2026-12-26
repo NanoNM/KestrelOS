@@ -2275,7 +2275,7 @@ fn check_hal_mock(tally: &mut Tally) {
     use crate::hal::dma::MemCopy;
     use crate::hal::irq::Controller;
     use crate::hal::mock::{MockDma, MockIrq, MockSpiBus};
-    use crate::hal::serial::{Read as _, Write as _};
+    use embedded_io::{Read as _, Write as _};
     use crate::hal::{
         self, DelayNs, I2c as _, InputPin, OutputPin, SpiBus as _, SpiDevice as _, StatefulOutputPin,
     };
@@ -2582,7 +2582,7 @@ fn check_hal_mock(tally: &mut Tally) {
 ))]
 fn check_hal_stm32f4(tally: &mut Tally) {
     use crate::hal::dma::MemCopy as _;
-    use crate::hal::serial::{Read as _, Write as _};
+    use embedded_io::{Read as _, Write as _};
     use crate::hal::stm32f4::{DmaMem2Mem, DwtDelay, GpioInput, GpioOutput, I2c, IrqLine, Serial, Spi};
     use crate::hal::{
         self, DelayNs, HalError, I2c as _, InputPin as _, OutputPin as _, SharedI2c,
@@ -5222,7 +5222,7 @@ pub fn start() -> ! {
 ))]
 mod m2 {
     use super::Tally;
-    use crate::hal::serial::{Read as _, Write as _};
+    use embedded_io::{Read as _, Write as _};
     use crate::hal::SharedSpiBus;
     use crate::hal::stm32f4::{
         DmaMem2Mem, DwtDelay, ExtiInput, GpioInput, GpioOutput, HardwareTimer, I2c, IrqLine, Serial,
@@ -6080,7 +6080,7 @@ mod m3 {
     use super::Tally;
     use crate::hal::stm32f4::{DmaMem2Mem, Serial, Spi};
     use crate::hal::HalError;
-    use crate::hal::serial::{Read as _, Write as _};
+    use embedded_io::{Read as _, Write as _};
     use crate::kernel::ipc::Timeout;
     use crate::platform::stm32f4::{clock, dma as dmadrv, spi as spidrv, uart as uartdrv};
     use crate::platform::{Pin, Port};

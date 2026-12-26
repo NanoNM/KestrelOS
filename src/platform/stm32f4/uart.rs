@@ -301,6 +301,14 @@ impl Uart {
     pub fn status(&self) -> u32 {
         rd(self.base)
     }
+    /// 接收寄存器是否就绪（SR.RXNE）——`embedded_io::ReadReady` 适配用。
+    pub fn rx_ready(&self) -> bool {
+        self.status() & SR_RXNE != 0
+    }
+    /// 发送寄存器是否可写（SR.TXE）——`embedded_io::WriteReady` 适配用。
+    pub fn tx_ready(&self) -> bool {
+        self.status() & SR_TXE != 0
+    }
     /// 读回 `CR1`。
     pub fn cr1(&self) -> u32 {
         rd(self.base + 0x0C)
