@@ -445,10 +445,40 @@ pub fn info() -> ClockInfo {
     }
 }
 
+/// APB1/APB2 定时器计数时钟（RM0433 §8.5：APB 预分频 ≠ 1 时定时器时钟 = 2×PCLK）。
+///
+/// 运行时读 `D2CFGR` 的 APB1/APB2 预分频位与 `info()` 的 PCLK 值换算，不查常量表。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TimerClocks {
+    /// APB1 定时器计数时钟（TIM2..TIM7、TIM12..TIM14）。
+    pub apb1_timer_hz: u32,
+    /// APB2 定时器计数时钟（TIM1/TIM8/TIM15..17）。
+    pub apb2_timer_hz: u32,
+}
+
+/// 读回 APB1/APB2 定时器计数时钟。
+pub fn timer_clocks() -> TimerClocks {
+    let d2 = rd(RCC_D2CFGR);
+    let info = info();
+    let p1 = apb_presc((d2 >> 4) & 0x7);
+    let p2 = apb_presc((d2 >> 8) & 0x7);
+    TimerClocks {
+        apb1_timer_hz: if p1 == 1 {
+            info.pclk1_hz
+        } else {
+            info.pclk1_hz * 2
+        },
+        apb2_timer_hz: if p2 == 1 {
+            info.pclk2_hz
+        } else {
+            info.pclk2_hz * 2
+        },
+    }
+}
+
 /// I2C 外设实例。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum I2cClockInstance {
-    I2c1,
+pub enum I2cClockInstance {    I2c1,
     I2c2,
     I2c3,
     I2c4,

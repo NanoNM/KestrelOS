@@ -53,15 +53,17 @@
 
 ## 3. 未完成项（按优先级）
 
-1. **FAT32 内存卷测试**（下一项存储验证）：手造最小 FAT32 镜像/分区表（或写一个最小格式化器）
-   让 `FatFs` 在 `RamSectorDevice` 上跑创建/读写/删除。
-2. **H7 外设补齐**：`platform/stm32h743/{uart,spi,dma,exti,timer}.rs` + HAL 适配（按 RM0433 逐位核）。
+1. **H7 外设第二批**：DMA / EXTI / IWDG（`platform/stm32h743/{dma,exti,iwdg}.rs` + HAL 适配）。
+   H7 的 USART/UART、SPI、TIM2..TIM5、`hal::clock::Clock` 已于 2026-12-26 补齐
+   （`docs/architecture/stm32h743-peripherals-20261226.md`，**全部 NOT VERIFIED**）。
+2. H7 串口/SPI 的**中断与 DMA**路径、H7 定时器的 NVIC/ISR（`fires()` 目前是轮询语义）。
 3. SPI NOR 驱动的寄存器级验证：无芯片也无 SPI 外设模型，只能等硬件或做逻辑分析。
-3. **H7 外设补齐**（Task 2 最大缺口）：`platform/stm32h743/{uart,spi,dma,exti,timer,iwdg}.rs` +
-   `hal/stm32h743/{serial,spi,dma,exti,timer,clock}.rs` + `boards/XHH743` 引脚表；优先级：USART → SPI → TIM → EXTI → DMA。
-4. F4/H7 的 PWM、ADC、RTC 未实现；H7 400 MHz VOS0 未验证。
-5. `docs/architecture/f4-h7-support-matrix.md` §2 的"实机已验证"列需在板子接上后复测（H7 UART/SPI 一旦实现）。
-6. 清理：`hal/stm32h743/ownership.rs` 未用导入、`platform/stm32h743/clock.rs` 预留常量等告警（任务书允许保留）。
+4. F4/H7 的 PWM、ADC、RTC 未实现；H7 400 MHz VOS0 未验证；H7 SPI6 内核时钟选择器未建模
+   （`Spi6` 初始化主动返回 `KernelClock`）。
+5. 引脚 AF 表（USART/UART/SPI，RM0433 表）本次未离线逐行核对原始 PDF；板级串口/SPI 接线未知，
+   `XHH743` Board 仍只描述 I2C1。
+6. `docs/architecture/f4-h7-support-matrix.md` §2 的"实机已验证"列需在板子接上后复测
+   （H7 UART/SPI/TIM 一旦有接线/探针）。
 7. `STATUS.md` 未更新（本轮没有新的自测数字；`status.sh --check` 依赖 `results.jsonl`，未改）。
 
 ## 4. 关键事实（恢复时别忘）

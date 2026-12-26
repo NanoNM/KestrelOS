@@ -1,7 +1,7 @@
 //! STM32H743 HAL 的所有权簿记（key 打包 / 引脚编码 / 释放表）。
 
 
-pub(super) use crate::hal::ownership::{claim_pin, code_parts, key_byte, pack, pin_code, pin_of, track};
+pub(super) use crate::hal::ownership::{claim_pin, key_byte, pack, pin_code, pin_of, track};
 
 /// 释放引脚：恢复为高阻数字输入（无上下拉）。
 pub(super) fn release_pin_key(key: u32) {
@@ -27,4 +27,61 @@ pub(super) fn release_i2c(key: u32) {
     };
     periph.disable();
     crate::hal::pin::raw_release_peripheral(crate::hal::pin::PeripheralKind::I2c, idx.saturating_sub(1));
+}
+
+/// 释放 USART/UART 实例：关时钟门控 + 归还 HAL 注册表占用（序号 1..=8）。
+pub(super) fn release_usart(key: u32) {
+    use crate::platform::stm32h743::rcc::Peripheral;
+    let idx = key_byte(key, 0);
+    let periph = match idx {
+        1 => Peripheral::Usart1,
+        2 => Peripheral::Usart2,
+        3 => Peripheral::Usart3,
+        4 => Peripheral::Uart4,
+        5 => Peripheral::Uart5,
+        6 => Peripheral::Usart6,
+        7 => Peripheral::Uart7,
+        8 => Peripheral::Uart8,
+        _ => return,
+    };
+    periph.disable();
+    crate::hal::pin::raw_release_peripheral(
+        crate::hal::pin::PeripheralKind::Usart,
+        idx.saturating_sub(1),
+    );
+}
+
+/// 释放 SPI 实例：关时钟门控 + 归还 HAL 注册表占用（序号 1..=6）。
+pub(super) fn release_spi(key: u32) {
+    use crate::platform::stm32h743::rcc::Peripheral;
+    let idx = key_byte(key, 0);
+    let periph = match idx {
+        1 => Peripheral::Spi1,
+        2 => Peripheral::Spi2,
+        3 => Peripheral::Spi3,
+        4 => Peripheral::Spi4,
+        5 => Peripheral::Spi5,
+        6 => Peripheral::Spi6,
+        _ => return,
+    };
+    periph.disable();
+    crate::hal::pin::raw_release_peripheral(
+        crate::hal::pin::PeripheralKind::Spi,
+        idx.saturating_sub(1),
+    );
+}
+
+/// 释放 TIM 实例：关时钟门控 + 归还 HAL 注册表占用（key 的第 1 字节 = 序号 0..=3）。
+pub(super) fn release_timer(key: u32) {
+    use crate::platform::stm32h743::rcc::Peripheral;
+    let idx = key_byte(key, 0);
+    let periph = match idx {
+        0 => Peripheral::Tim2,
+        1 => Peripheral::Tim3,
+        2 => Peripheral::Tim4,
+        3 => Peripheral::Tim5,
+        _ => return,
+    };
+    periph.disable();
+    crate::hal::pin::raw_release_peripheral(crate::hal::pin::PeripheralKind::Timer, idx);
 }

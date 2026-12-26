@@ -42,11 +42,20 @@ pub mod rcc;
 /// H743 GPIO 引脚配置（AF / 开漏 / 上拉 / 速度）。
 pub mod gpio;
 
-/// H743 引脚复用（AF）表（目前 I2C）。
+/// H743 引脚复用（AF）表（I2C + USART/UART）。
 pub mod pinmux;
 
 /// H743 I2C（I2C v2 外设）—— 阶段一：初始化 + 时序 + 回读校验。
 pub mod i2c;
+
+/// H743 USART/UART（USART v2 外设）—— 轮询 8N1/可配帧（**未实机验证**）。
+pub mod uart;
+
+/// H743 SPI（SPI v2 外设）—— 主机轮询全双工（**未实机验证**）。
+pub mod spi;
+
+/// H743 定时器（TIM2..TIM5）—— 1 µs 时基（**未实机验证**）。
+pub mod timer;
 
 /// 复位后的 SYSCLK 频率：HSI = 64 MHz（STM32H743 内部 RC 振荡器，固定频率）。
 /// 切到 HSE→PLL1 后目标频率仍为 64 MHz（见 [`clock`]），因此该常量继续可用。

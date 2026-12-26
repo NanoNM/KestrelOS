@@ -1,12 +1,16 @@
-//! STM32H743 引脚复用（AF）表 —— 目前只含 I2C（阶段一）；UART/SPI 后续按需补。
+//! STM32H743 引脚复用（AF）表 —— I2C（阶段一）+ USART/UART（2026-12-26 补）。
 //!
-//! writer NanoNM（人类）2026-12-25 留的占位；2026-12-26 补齐 I2C 部分。
+//! writer NanoNM（人类）2026-12-25 留的占位；2026-12-26 补齐 I2C 部分，同日补 USART/UART。
 //!
 //! # 依据
 //!
 //! RM0433 数据手册「Alternate function mapping」表：H743 上 **I2C1/I2C2/I2C3/I2C4 的
-//! SCL/SDA 都在 AF4**（除 I2C4 借用 PB6/PB7 时是 AF6）。本文件只列已核实的常见引脚对；
-//! [`i2c_pins`] 只做「这组引脚能不能当该实例的 SCL/SDA」的**校验**，不决定用哪一组。
+//! SCL/SDA 都在 AF4**（除 I2C4 借用 PB6/PB7 时是 AF6）。USART1/2/3/6、UART7 的 TX/RX 是
+//! **AF7**（USART1 的 PB14/PB15 例外，是 AF4）；UART4/5/8 是 **AF8**。
+//! 本文件只列已核实的常见引脚对；[`i2c_pins`]/[`usart_pins`] 只做「这组引脚能不能当该实例的
+//! SCL/SDA（TX/RX）」的**校验**，不决定用哪一组。
+//!
+//! **未实机验证**：AF 号来自 RM0433 表（不是实测）；实机能否收发取决于板级接线。
 
 use crate::platform::{Pin, Port};
 
@@ -78,4 +82,156 @@ pub fn af_for_pins(i2c: I2c, scl: Pin, sda: Pin) -> Option<u8> {
 /// 这组引脚能否作为该实例的 SCL/SDA。
 pub fn i2c_pins(i2c: I2c, scl: Pin, sda: Pin) -> bool {
     af_for_pins(i2c, scl, sda).is_some()
+}
+
+// ---------------------------------------------------------------------------
+// USART / UART（异步模式，TX/RX 两根线）
+// ---------------------------------------------------------------------------
+
+/// 串口实例（与 `platform::stm32h743::uart::Instance` 对应）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Usart {
+    /// USART1（TX ∈ PA9/PB14，RX ∈ PA10/PB15）。
+    Usart1,
+    /// USART2（TX ∈ PA2/PD5，RX ∈ PA3/PD6）。
+    Usart2,
+    /// USART3（TX ∈ PB10/PD8/PC10，RX ∈ PB11/PD9/PC11）。
+    Usart3,
+    /// UART4（TX ∈ PA0/PC10，RX ∈ PA1/PC11）—— AF8。
+    Uart4,
+    /// UART5（TX = PC12，RX = PD2）—— AF8。
+    Uart5,
+    /// USART6（TX ∈ PC6/PG14，RX ∈ PC7/PG9）。
+    Usart6,
+    /// UART7（TX ∈ PE8/PF7，RX ∈ PE7/PF6）。
+    Uart7,
+    /// UART8（TX ∈ PE1，RX ∈ PE0）—— AF8。
+    Uart8,
+}
+
+#[inline]
+fn is(pin: Pin, port: Port, number: u8) -> bool {
+    pin.port == port && pin.number == number
+}
+
+/// `(tx, rx)` 是否是该实例的合法 TX/RX 复用引脚（RM0433 AF 表）。
+pub fn usart_pins(usart: Usart, tx: Pin, rx: Pin) -> bool {
+    let (tx_ok, rx_ok) = match usart {
+        Usart::Usart1 => (
+            is(tx, Port::A, 9) || is(tx, Port::B, 14),
+            is(rx, Port::A, 10) || is(rx, Port::B, 15),
+        ),
+        Usart::Usart2 => (
+            is(tx, Port::A, 2) || is(tx, Port::D, 5),
+            is(rx, Port::A, 3) || is(rx, Port::D, 6),
+        ),
+        Usart::Usart3 => (
+            is(tx, Port::B, 10) || is(tx, Port::D, 8) || is(tx, Port::C, 10),
+            is(rx, Port::B, 11) || is(rx, Port::D, 9) || is(rx, Port::C, 11),
+        ),
+        Usart::Uart4 => (
+            is(tx, Port::A, 0) || is(tx, Port::C, 10),
+            is(rx, Port::A, 1) || is(rx, Port::C, 11),
+        ),
+        Usart::Uart5 => (is(tx, Port::C, 12), is(rx, Port::D, 2)),
+        Usart::Usart6 => (
+            is(tx, Port::C, 6) || is(tx, Port::G, 14),
+            is(rx, Port::C, 7) || is(rx, Port::G, 9),
+        ),
+        Usart::Uart7 => (
+            is(tx, Port::E, 8) || is(tx, Port::F, 7),
+            is(rx, Port::E, 7) || is(rx, Port::F, 6),
+        ),
+        Usart::Uart8 => (is(tx, Port::E, 1), is(rx, Port::E, 0)),
+    };
+    tx_ok && rx_ok
+}
+
+/// USART/UART 的复用功能号：USART1 的 PB14/PB15 是 **AF4**（其余 USART1 引脚 AF7）；
+/// USART2/3/6 与 UART7 为 AF7；UART4/5/8 为 AF8。引脚不属于该实例 → `None`。
+pub fn af_for_usart(usart: Usart, tx: Pin, rx: Pin) -> Option<u8> {
+    if !usart_pins(usart, tx, rx) {
+        return None;
+    }
+    Some(match usart {
+        Usart::Usart1 => {
+            if is(tx, Port::B, 14) || is(rx, Port::B, 15) {
+                4
+            } else {
+                7
+            }
+        }
+        Usart::Usart2 | Usart::Usart3 | Usart::Usart6 | Usart::Uart7 => 7,
+        Usart::Uart4 | Usart::Uart5 | Usart::Uart8 => 8,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// SPI（主机，模式 0–3）
+// ---------------------------------------------------------------------------
+
+/// SPI 实例（与 `platform::stm32h743::spi::Instance` 对应）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Spi {
+    Spi1,
+    Spi2,
+    Spi3,
+    /// SPI4（SCK ∈ PE2/PE12，MISO ∈ PE5/PE13，MOSI ∈ PE6/PE14）—— AF5。
+    Spi4,
+    /// SPI5（SCK ∈ PF7/PH6，MISO ∈ PF8/PH7，MOSI ∈ PF9）—— AF5。
+    Spi5,
+    /// SPI6（SCK = PG13，MISO = PG12，MOSI = PG14）—— AF5。
+    Spi6,
+}
+
+/// `(sck, miso, mosi)` 是否是该 SPI 实例的合法复用引脚（RM0433 AF 表）。
+///
+/// `miso` 必须是 MISO 或 `sck`/`mosi` 中的某个引脚？——**不支持**半双工/单线组合：
+/// 三个引脚都必须属于该实例的合法集合（收不到数据的 SPI 无法用于 NOR 读回）。
+pub fn spi_pins(spi: Spi, sck: Pin, miso: Pin, mosi: Pin) -> bool {
+    let (sck_ok, miso_ok, mosi_ok) = match spi {
+        Spi::Spi1 => (
+            is(sck, Port::A, 5) || is(sck, Port::B, 3),
+            is(miso, Port::A, 6) || is(miso, Port::B, 4),
+            is(mosi, Port::A, 7) || is(mosi, Port::B, 5),
+        ),
+        Spi::Spi2 => (
+            is(sck, Port::B, 13) || is(sck, Port::B, 10),
+            is(miso, Port::B, 14) || is(miso, Port::C, 2),
+            is(mosi, Port::B, 15) || is(mosi, Port::C, 3),
+        ),
+        Spi::Spi3 => (
+            is(sck, Port::B, 3) || is(sck, Port::C, 10),
+            is(miso, Port::B, 4) || is(miso, Port::C, 11),
+            is(mosi, Port::B, 5) || is(mosi, Port::C, 12),
+        ),
+        Spi::Spi4 => (
+            is(sck, Port::E, 2) || is(sck, Port::E, 12),
+            is(miso, Port::E, 5) || is(miso, Port::E, 13),
+            is(mosi, Port::E, 6) || is(mosi, Port::E, 14),
+        ),
+        Spi::Spi5 => (
+            is(sck, Port::F, 7) || is(sck, Port::H, 6),
+            is(miso, Port::F, 8) || is(miso, Port::H, 7),
+            is(mosi, Port::F, 9),
+        ),
+        Spi::Spi6 => (
+            is(sck, Port::G, 13),
+            is(miso, Port::G, 12),
+            is(mosi, Port::G, 14),
+        ),
+    };
+    sck_ok && miso_ok && mosi_ok
+}
+
+/// SPI 的复用功能号：SPI1/SPI2/SPI4/SPI5/SPI6 是 **AF5**；SPI3 是 **AF6**。
+/// `(sck, miso, mosi)` 不属于该实例 → `None`。
+pub fn af_for_spi(spi: Spi, sck: Pin, miso: Pin, mosi: Pin) -> Option<u8> {
+    if !spi_pins(spi, sck, miso, mosi) {
+        return None;
+    }
+    Some(match spi {
+        Spi::Spi3 => 6,
+        _ => 5,
+    })
 }

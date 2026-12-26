@@ -9,6 +9,11 @@
 
 13 组组合 + 1 个独立 Cargo 应用全部 `rc=0`（无 error）。
 
+> **2026-12-26 追加（H7 外设第二批 USART/SPI/TIM/Clock 之后）**：组合 08/09/11/13/14 已**重跑**
+> `rc=0`，日志同名覆盖；F4 侧代码本轮未改动，05/06/07/10/12 沿用同日记录。
+> H7 新增外设全部 `NOT VERIFIED`（无器件、无探针），限制清单见
+> `docs/architecture/stm32h743-peripherals-20261226.md`。
+
 | 编号 | 目标三元组 | features | 对应验收项 | 结果 |
 | --- | --- | --- | --- | --- |
 | 01 | `riscv32imac-unknown-none-elf` | `platform-qemu-virt-riscv32,selftest` | Kernel + RISC-V 端口（第二 ISA） | rc=0 |

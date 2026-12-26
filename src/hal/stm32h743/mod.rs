@@ -13,12 +13,13 @@
 //! | [`GpioOutput`] | `digital::{OutputPin, StatefulOutputPin}` | [`crate::platform::gpio`]（占用 1 个引脚） |
 //! | [`GpioInput`] | `digital::InputPin` | [`crate::platform::gpio`]（占用 1 个引脚） |
 //! | [`I2c`] | `i2c::I2c<SevenBitAddress>` | [`crate::platform::stm32h743::i2c`]（占用 SCL/SDA 两个引脚） |
+//! | [`Serial`] | `embedded_io::{Read, Write, ReadReady, WriteReady}` | [`crate::platform::stm32h743::uart`]（占用 TX/RX 两个引脚） |
 //! | [`DwtDelay`] | `delay::DelayNs` | `platform::cycles()`（DWT） |
 //!
 //! # 当前范围（最小路径，不虚构）
 //!
-//! 只做了 H743 已经有驱动 + 有实机证据的外设：**GPIO** 与 **I2C**（阶段一/阶段二）。
-//! SPI / USART / DMA / EXTI / Timer 的 H743 平台驱动还不存在，因此这里没有对应适配器。
+//! 有驱动的是 **GPIO**、**I2C**（阶段一/阶段二）与 **USART/UART 轮询**（2026-12-26 新增，
+//! **未实机验证**）。SPI / DMA / EXTI / Timer 的 H743 平台驱动还不存在，因此这里没有对应适配器。
 //!
 //! # 所有权
 //!
@@ -29,10 +30,16 @@ mod delay;
 mod gpio;
 mod i2c;
 mod ownership;
+mod serial;
+mod spi;
+mod timer;
 
 pub use delay::DwtDelay;
 pub use gpio::{GpioInput, GpioOutput};
 pub use i2c::I2c;
+pub use serial::Serial;
+pub use spi::{spi_device, Spi, SpiDeviceCs};
+pub use timer::{HardwareTimer, Stm32h743Clock};
 
 use super::HalError;
 
@@ -44,6 +51,15 @@ fn map_i2c_error(e: crate::platform::stm32h743::i2c::I2cError) -> HalError {
         E::Timeout => HalError::Timeout,
         E::NoAck => HalError::NoAck,
         E::Bus => HalError::Bus,
+    }
+}
+
+/// 串口平台错误 → [`HalError`]：引脚/帧格式/波特率/回执都归 `Config`（配置不成立），
+/// 没有超时类错误（`TEACK/REACK` 未回执同样说明配置/时钟没生效）。
+fn map_uart_error(e: crate::platform::stm32h743::uart::UartError) -> HalError {
+    use crate::platform::stm32h743::uart::UartError as E;
+    match e {
+        E::Pin | E::Baud | E::Frame | E::Ack => HalError::Config,
     }
 }
 
