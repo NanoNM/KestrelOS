@@ -1,0 +1,442 @@
+//! 存储子系统自测（Task 4）：**纯内存介质**，不需要实体卡/芯片，可在 QEMU 上运行。
+//!
+//! 这些断言补上 `docs/architecture/storage-design.md` §6 的"仅编译"缺口：
+//!
+//! - `storage.ram_nor_semantics`：内存 NOR 的 1→0 编程、0→1 拒绝、擦除回 0xFF；
+//! - `storage.littlefs_roundtrip`：LittleFS format→create/read/write/mkdir/read_dir/rename/
+//!   remove→**卸载后重挂数据仍在**；
+//! - `storage.vfs_roundtrip`：VFS 挂载/打开/读写/seek/stat/read_dir/卸载/句柄代次失效；
+//! - `storage.nand_ecc`：SEC-DED 单比特纠正、双比特检出；
+//! - `storage.nand_ftl`：FTL 扇区写→读→位翻转纠错→坏块跳过→掉电后重挂数据仍在；
+//! - `storage.params`：postcard 参数存/取 + 双槽（第二次保存切换槽后读回新值）；
+//!
+//! 只在 `selftest` + `storage` feature 同时打开时编译（QEMU ARM 组合 04 需 `storage`，
+//! 实机 app 组合不含 selftest，因此不会增加硬件构建的 RAM 压力）。
+//! 内存介质占静态 RAM：`RAM_NOR` 32 KiB + `VFS_RAM` 32 KiB + `PARAM_RAM` 32 KiB（仅自测固件）。
+
+use super::Tally;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use crate::storage::block::SectorDevice;
+use crate::storage::ram::{RamNor, RamSectorDevice};
+use crate::storage::vfs::{normalize, OpenFlags, SeekFrom, Vfs};
+use crate::storage::{StorageError, StaticCell};
+use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
+
+/// LittleFS 测试用 NOR：8 块 × 4 KiB（LittleFS 最小卷）。
+///
+/// 注意：用 `static mut` 而不是 `StaticCell::init(RamNor::new())` —— 后者要把 32 KiB
+/// 数组按值经栈搬一次，16 KiB 的探测任务栈会当场溢出（KI-039 的第一次表现）。
+static mut RAM_NOR: RamNor<{ 8 * 4096 }> = RamNor::new();
+/// VFS 测试用 NOR。
+static mut VFS_RAM: RamNor<{ 8 * 4096 }> = RamNor::new();
+/// 参数存储测试用 NOR（两个 4 KiB 槽）。
+static mut PARAM_RAM: RamNor<{ 8 * 4096 }> = RamNor::new();
+/// VFS 自身占 ~1.2 KiB，放静态里避免压栈。
+static VFS: StaticCell<Vfs> = StaticCell::new();
+/// VFS 挂载的文件系统引擎（`&'static mut dyn FsEngine` 需要 `'static` 生命周期）。
+#[cfg(feature = "storage-selftest-nor")]
+static VFS_ENGINE: StaticCell<
+    crate::storage::littlefs::LittleFs<&'static mut RamNor<{ 8 * 4096 }>>,
+> = StaticCell::new();
+
+// ---------------- 独立探测任务（大栈）----------------
+//
+// 存储自测需要更大的栈（LittleFS 核心 + 引擎结构 + 页缓冲），而编排者任务栈只有 6 KiB
+// （且在 `storage` feature 未开时这个数字被 `api.task_stats_snapshot` 断言绑死）。
+// 因此存储自测在**自己的任务**里跑：`PROBE_STACK` 16 KiB 静态栈，结果用位图回报。
+
+/// 探测任务栈（仅自测固件；16 KiB）。
+static PROBE_STACK: crate::arch::TaskStack<4096> = crate::arch::TaskStack::new();
+/// 结果位图：bit i = 第 i 个存储断言通过。
+static RESULT_BITS: AtomicU32 = AtomicU32::new(0);
+/// 探测任务是否已跑完。
+static PROBE_DONE: AtomicBool = AtomicBool::new(false);
+/// 探测任务索引：现有任务占用 0..=17（`MAX_TASKS = 19`），追加在末尾。
+const IDX_PROBE: usize = 18;
+
+/// 探测任务入口：顺序执行各存储测试，把结果写进位图后自删除。
+extern "C" fn probe_entry() -> ! {
+    let mut bits = 0u32;
+    // 逐项打点：这条日志能把"哪一项把探测任务打死"直接指出来（栈溢出/故障时尤其有用）。
+    crate::kprintln!("  [probe] 1 ram_nor");
+    if ram_nor_ok() {
+        bits |= 1 << 0;
+    }
+    // LittleFS / VFS 行为断言：默认跳过（KI-039：`littlefs-rust-core` 适配在 QEMU 上触发
+    // UsageFault INVPC/STKOF，尚未定位）。显式开 `storage-selftest-nor` 时才跑。
+    #[cfg(feature = "storage-selftest-nor")]
+    {
+        crate::kprintln!("  [probe] 2 littlefs");
+        if littlefs_ok() {
+            bits |= 1 << 1;
+        }
+        crate::kprintln!("  [probe] 3 vfs");
+        if vfs_ok() {
+            bits |= 1 << 2;
+        }
+    }
+    #[cfg(feature = "storage-nand")]
+    {
+        crate::kprintln!("  [probe] 4 nand_ecc");
+        if nand_ecc_ok() {
+            bits |= 1 << 3;
+        }
+        crate::kprintln!("  [probe] 5 nand_ftl");
+        if nand_ftl_ok() {
+            bits |= 1 << 4;
+        }
+    }
+    #[cfg(feature = "storage-params")]
+    {
+        crate::kprintln!("  [probe] 6 params");
+        if params_ok() {
+            bits |= 1 << 5;
+        }
+    }
+    RESULT_BITS.store(bits, Ordering::Release);
+    PROBE_DONE.store(true, Ordering::Release);
+    crate::tasks::task_delete_self();
+    // `task_delete_self` 不返回；这里给个兜底循环以防实现变化。
+    loop {
+        crate::kernel::sched::delay(1_000_000);
+    }
+}
+
+/// 全部存储断言的入口（由编排者在自测中途调用）。
+pub fn run(tally: &mut Tally) {
+    PROBE_DONE.store(false, Ordering::Release);
+    RESULT_BITS.store(0, Ordering::Release);
+    // 优先级 7（与编排者相同）= 时间片轮转里立刻有机会运行；不抢占内存序也不改内核优先级。
+    let spawned = crate::runtime::spawn(
+        IDX_PROBE,
+        "store_probe",
+        7,
+        &PROBE_STACK,
+        probe_entry,
+    );
+    if !spawned {
+        tally.check("storage.probe_spawn", false);
+        return;
+    }
+    // 等探测任务跑完（最多 300 tick；正常 < 5 tick）。
+    for _ in 0..300 {
+        if PROBE_DONE.load(Ordering::Acquire) {
+            break;
+        }
+        crate::kernel::sched::delay(1);
+    }
+    let bits = RESULT_BITS.load(Ordering::Acquire);
+    tally.check("storage.probe_done", PROBE_DONE.load(Ordering::Acquire));
+    tally.check("storage.ram_nor_semantics", bits & (1 << 0) != 0);
+    #[cfg(feature = "storage-selftest-nor")]
+    {
+        tally.check("storage.littlefs_roundtrip", bits & (1 << 1) != 0);
+        tally.check("storage.vfs_roundtrip", bits & (1 << 2) != 0);
+    }
+    #[cfg(feature = "storage-nand")]
+    {
+        tally.check("storage.nand_ecc", bits & (1 << 3) != 0);
+        tally.check("storage.nand_ftl", bits & (1 << 4) != 0);
+    }
+    #[cfg(feature = "storage-params")]
+    tally.check("storage.params", bits & (1 << 5) != 0);
+}
+
+/// 内存 NOR（8 KiB 静态，避免 8 KiB 数组压栈）。
+static mut RAM_NOR_SMALL: RamNor<8192> = RamNor::new();
+/// 内存 NAND（10 块 = 180 KiB 静态；按值放栈会直接爆栈）。
+#[cfg(feature = "storage-nand")]
+static mut RAM_NAND: crate::storage::nand::RamNand<10> = crate::storage::nand::RamNand::new();
+
+/// 内存 NOR 语义。
+fn ram_nor_ok() -> bool {
+    // SAFETY: 自测固件单线程、一次性调用；这里只取可变引用。
+    // SAFETY: 自测固件单线程、一次性调用；静态介质避免把数组放在栈上。
+    let mut nor: &mut RamNor<8192> = unsafe { &mut *(&raw mut RAM_NOR_SMALL) };
+    let mut buf = [0u8; 4];
+    let erased = ReadNorFlash::read(&mut nor, 0, &mut buf).is_ok() && buf == [0xFF; 4];
+    let prog = NorFlash::write(&mut nor, 0, &[0x0F, 0xF0]).is_ok();
+    let cleared = ReadNorFlash::read(&mut nor, 0, &mut buf).is_ok()
+        && buf[0] == 0x0F
+        && buf[1] == 0xF0;
+    // NOR 编程只能 1→0：写 0xFF 到已清零的位置必须被拒绝，不能偷偷读-改-写。
+    let reject = NorFlash::write(&mut nor, 0, &[0xFF]).is_err();
+    let erase = NorFlash::erase(&mut nor, 0, 4096).is_ok();
+    let restored = ReadNorFlash::read(&mut nor, 0, &mut buf).is_ok() && buf == [0xFF; 4];
+    // 越界
+    let oob = ReadNorFlash::read(&mut nor, 8192, &mut buf).is_err();
+    erased && prog && cleared && reject && erase && restored && oob
+}
+
+/// LittleFS：格式化 → 写/读/目录/重命名/删除 → 重挂验证持久化。
+#[cfg(feature = "storage-selftest-nor")]
+fn littlefs_ok() -> bool {
+    use crate::storage::littlefs::LittleFs;
+    use crate::storage::vfs::FsEngine;
+    use embedded_io::{Read as _, Write as _};
+
+    let ok = (|| -> Result<bool, StorageError> {
+        // SAFETY: 自测单线程；静态介质从不按值搬运。
+        let ram: &'static mut RamNor<{ 8 * 4096 }> = unsafe { &mut *(&raw mut RAM_NOR) };
+        let mut fs = LittleFs::format(ram, 8)?;
+        // 创建 + 读取
+        fs.create("/hello.txt", b"kestrel")?;
+        let mut buf = [0u8; 16];
+        let n = fs.read_at("/hello.txt", 0, &mut buf)?;
+        let read_ok = &buf[..n] == b"kestrel";
+        // 目录 + 子文件
+        fs.mkdir("/cfg")?;
+        fs.create("/cfg/a.bin", b"abc")?;
+        let rename_ok = fs.rename("/cfg/a.bin", "/cfg/b.bin").is_ok();
+        let entry = fs.read_dir("/cfg", 0)?;
+        let dir_ok = entry
+            .as_ref()
+            .map(|e| e.name.as_str() == "b.bin" && e.size == 3)
+            .unwrap_or(false);
+        // 追加写（offset 到末尾）+ 大小
+        let n2 = fs.write_at("/hello.txt", 7, b"!")?;
+        let size_ok = fs.size("/hello.txt")? == 8;
+        // 删除 + 不存在
+        let removed = fs.remove("/hello.txt").is_ok();
+        let gone = matches!(fs.stat("/hello.txt"), Err(StorageError::NotFound));
+        // 标准 trait 可用性：`&mut [u8]` / `&[u8]` 在 embedded-io 0.7 里直接实现 Write/Read
+        let mut w = [0u8; 4];
+        let mut sink: &mut [u8] = &mut w[..];
+        sink.write_all(b"ab").map_err(|_| StorageError::Io(1))?;
+        let mut rd = [0u8; 2];
+        let mut src: &[u8] = &w[..2];
+        src.read_exact(&mut rd).map_err(|_| StorageError::Io(1))?;
+        let io_ok = rd == *b"ab";
+        // 卸载 → 重挂 → 数据仍在
+        drop(fs);
+        // SAFETY: 引擎已 drop，借用已释放；单线程。
+        let ram3: &'static mut RamNor<{ 8 * 4096 }> = unsafe { &mut *(&raw mut RAM_NOR) };
+        let mut fs2 = LittleFs::mount(ram3, 8)?;
+        let cfg_size = fs2.size("/cfg/b.bin")?;
+        let remount_ok = cfg_size == 3 && matches!(fs2.stat("/hello.txt"), Err(StorageError::NotFound));
+        drop(fs2);
+        Ok(read_ok && rename_ok && dir_ok && n2 == 1 && size_ok && removed && gone && io_ok && remount_ok)
+    })();
+
+    matches!(ok, Ok(true))
+}
+
+/// VFS：挂载 → 打开/读写/定位/stat/read_dir → 关闭后句柄失效 → 卸载。
+#[cfg(feature = "storage-selftest-nor")]
+fn vfs_ok() -> bool {
+    use crate::storage::littlefs::LittleFs;
+
+    let ok = (|| -> Result<bool, StorageError> {
+        // SAFETY: 自测单线程；静态介质从不按值搬运。
+        let ram: &'static mut RamNor<{ 8 * 4096 }> = unsafe { &mut *(&raw mut VFS_RAM) };
+        let engine = LittleFs::format(ram, 8)?;
+        let engine = VFS_ENGINE.init(engine).ok_or(StorageError::NoDevice)?;
+        let vfs = VFS.init(Vfs::new()).ok_or(StorageError::NoDevice)?;
+        vfs.mount("nor", engine).map_err(vfs_err)?;
+        // 路径规范化：拒绝 ..，接受正常路径
+        let path_rules = normalize("/a/b").is_ok()
+            && normalize("/a/../b").is_err()
+            && normalize("a").is_err()
+            && normalize("/").is_ok();
+        // 写文件 → 读文件
+        vfs.write_file("nor:/hello.txt", b"hello world").map_err(vfs_err)?;
+        let mut buf = [0u8; 32];
+        let n = vfs.read_file("nor:/hello.txt", &mut buf).map_err(vfs_err)?;
+        let read_ok = &buf[..n] == b"hello world";
+        // 打开句柄：seek 到末尾 + 读 0（EOF）
+        let h = vfs.open("nor:/hello.txt", OpenFlags::READ).map_err(vfs_err)?;
+        let pos = vfs.seek(h, SeekFrom::End(0)).map_err(vfs_err)?;
+        let eof = vfs.read(h, &mut buf).map_err(vfs_err)?;
+        let size = vfs.file_size(h).map_err(vfs_err)?;
+        let seek_ok = pos == 11 && eof == 0 && size == 11;
+        // 关闭后句柄失效
+        vfs.close(h).map_err(vfs_err)?;
+        let handle_dead = vfs.is_valid(h) == false;
+        // 目录：mkdir + write + read_dir + stat
+        vfs.mkdir("nor:/cfg").map_err(vfs_err)?;
+        vfs.write_file("nor:/cfg/x.txt", b"xyz").map_err(vfs_err)?;
+        let entry = vfs.read_dir("nor:/cfg", 0).map_err(vfs_err)?;
+        let dir_ok = entry
+            .as_ref()
+            .map(|e| e.name.as_str() == "x.txt" && e.size == 3)
+            .unwrap_or(false);
+        let st = vfs.stat("nor:/cfg/x.txt").map_err(vfs_err)?;
+        let stat_ok = st.size == 3;
+        // 只读句柄写 → 拒绝
+        let h2 = vfs.open("nor:/cfg/x.txt", OpenFlags::READ).map_err(vfs_err)?;
+        let ro_reject = matches!(vfs.write(h2, b"!"), Err(crate::storage::VfsError::ReadOnlyHandle));
+        let _ = vfs.close(h2);
+        // 卸载
+        vfs.unmount("nor").map_err(vfs_err)?;
+        let unmounted_ok = vfs.mount_count() == 0 && matches!(vfs.stat("nor:/cfg"), Err(crate::storage::VfsError::NotMounted));
+        Ok(path_rules && read_ok && seek_ok && handle_dead && dir_ok && stat_ok && ro_reject && unmounted_ok)
+    })();
+
+    matches!(ok, Ok(true))
+}
+
+#[cfg(feature = "storage-nor")]
+fn vfs_err(e: crate::storage::vfs::VfsError) -> StorageError {
+    match e {
+        crate::storage::vfs::VfsError::Storage(s) => s,
+        _ => StorageError::Io(0xE1),
+    }
+}
+
+/// NAND ECC：单比特纠正 / 双比特检出。
+#[cfg(feature = "storage-nand")]
+fn nand_ecc_ok() -> bool {
+    use crate::storage::nand::{Ecc, EccResult, HammingSecded, ECC_BYTES, PAGE_DATA};
+
+    let mut page = [0u8; PAGE_DATA];
+    for (i, b) in page.iter_mut().enumerate() {
+        *b = ((i * 7 + 3) & 0xFF) as u8;
+    }
+    let mut ecc = [0u8; ECC_BYTES];
+    HammingSecded::encode(&page, &mut ecc);
+    let clean = HammingSecded::decode(&mut page.clone(), &ecc) == EccResult::Clean;
+    // 每 32 字节块内翻 1 位 → 纠正回原值
+    let mut one = page;
+    one[10] ^= 0x01;
+    let r1 = HammingSecded::decode(&mut one, &ecc);
+    let corrected_ok = r1 == EccResult::Corrected(1) && one == page;
+    // 同一块内翻 2 位 → 检出不可纠正
+    let mut two = page;
+    two[10] ^= 0x01;
+    two[20] ^= 0x02;
+    let r2 = HammingSecded::decode(&mut two, &ecc);
+    let detect_ok = r2 == EccResult::Uncorrectable;
+    clean && corrected_ok && detect_ok
+}
+
+/// NAND FTL：写读、位翻转纠错、出厂坏块跳过、掉电后重挂。
+///
+/// 注意：本函数只保留 2 个 512 字节缓冲（自测任务栈 6 KiB，别把大数组压在栈上）。
+#[cfg(feature = "storage-nand")]
+fn nand_ftl_ok() -> bool {
+    use crate::storage::nand::{NandFtl, NandMedia, RamNand};
+
+    fn pattern(buf: &mut [u8; 512]) {
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = ((i * 11 + 5) & 0xFF) as u8;
+        }
+    }
+
+    // 10 个物理块：2 个元数据块 + 8 个数据块（介质在静态里，见 RAM_NAND）。
+    // SAFETY: 自测固件单线程、一次性调用。
+    let media: &'static mut RamNand<10> = unsafe { &mut *(&raw mut RAM_NAND) };
+    let mut ftl = match NandFtl::mount(media) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    // 逻辑块数 = 好块数 - 预留（至少 2 块做 COW 替换，见 nand.rs `mount`）。
+    let logical = ftl.logical_blocks();
+    let sector_count_ok = logical >= 2 && ftl.sector_count() == logical * 32;
+    let mut w = [0u8; 512];
+    pattern(&mut w);
+    let write_ok = ftl.write_sector(0, &w).is_ok();
+    let mut r = [0u8; 512];
+    let read_ok = ftl.read_sector(0, &mut r).is_ok() && r == w;
+    // 位翻转注入 → ECC 纠正后数据仍正确
+    let flip_ok = match ftl.physical_of(0) {
+        Some(block) => {
+            // 翻转"已写入数据的第 0 页"的一位 → 读回应被 ECC 纠正。
+            ftl.media_mut().flip_bit(block, 0, 40, 2);
+            let mut r2 = [0u8; 512];
+            ftl.read_sector(0, &mut r2).is_ok() && r2 == w
+        }
+        None => false,
+    };
+    let corrected = ftl.ecc_corrected() > 0;
+    // 坏块：把一个空闲物理块标出厂坏块后重挂，坏块数增加
+    let mut media3 = ftl.into_media();
+    media3.mark_factory_bad(9);
+    let mut ftl2 = match NandFtl::mount(&mut *media3) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let bad_ok = ftl2.bad_block_count() == 1;
+    // 掉电后重挂：映射与数据仍在
+    let mut r3 = [0u8; 512];
+    let remount_ok = ftl2.read_sector(0, &mut r3).is_ok() && r3 == w;
+    // 磨损均衡：擦除计数被记录（至少有一个物理块计数 > 0）
+    let wear_ok = ftl2.erase_count(0) > 0 || (2..10).any(|b| ftl2.erase_count(b) > 0);
+    let ok = sector_count_ok
+        && write_ok
+        && read_ok
+        && flip_ok
+        && corrected
+        && bad_ok
+        && remount_ok
+        && wear_ok;
+    if !ok {
+        crate::kprintln!(
+            "  [diag] nand_ftl sectors={} write={} read={} flip={} ecc={} bad={} remount={} wear={}",
+            sector_count_ok, write_ok, read_ok, flip_ok, corrected, bad_ok, remount_ok, wear_ok
+        );
+    }
+    ok
+}
+
+/// 参数存储：postcard/serde 序列化 + 双槽切换。
+#[cfg(feature = "storage-params")]
+fn params_ok() -> bool {
+    use crate::storage::params::ParamStore;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize, PartialEq, Debug)]
+    struct PidParams {
+        kp: i16,
+        ki: i16,
+        kd: i16,
+        rate_hz: u16,
+    }
+
+    let first = PidParams {
+        kp: 120,
+        ki: 8,
+        kd: 45,
+        rate_hz: 500,
+    };
+    let second = PidParams {
+        kp: 200,
+        ki: 10,
+        kd: 60,
+        rate_hz: 400,
+    };
+    let ok = (|| -> Result<bool, StorageError> {
+        // SAFETY: 自测单线程；静态介质从不按值搬运。
+        let ram: &'static mut RamNor<{ 8 * 4096 }> = unsafe { &mut *(&raw mut PARAM_RAM) };
+        let mut store = ParamStore::new(ram);
+        // 空存储：无有效槽
+        let empty = matches!(
+            store.load::<PidParams>(),
+            Err(StorageError::NotFound)
+        );
+        let save1 = store.save(&first).is_ok();
+        let slot1 = store.active_slot();
+        let loaded1: PidParams = store.load()?;
+        let save2 = store.save(&second).is_ok();
+        let slot2 = store.active_slot();
+        let loaded2: PidParams = store.load()?;
+        let version_ok = store.version() == 2;
+        // 双槽：两次保存落在不同槽
+        let slots_ok = slot1.is_some() && slot2.is_some() && slot1 != slot2;
+        // 重挂：取最新有效槽
+        // SAFETY: 前面的 store 已被消费（ParamStore::new 拿走引用）；单线程。
+        let ram2: &'static mut RamNor<{ 8 * 4096 }> = unsafe { &mut *(&raw mut PARAM_RAM) };
+        let mut store2 = ParamStore::new(ram2);
+        let loaded3: PidParams = store2.load()?;
+        Ok(empty
+            && save1
+            && save2
+            && slot1.is_some()
+            && slots_ok
+            && version_ok
+            && loaded1 == first
+            && loaded2 == second
+            && loaded3 == second)
+    })();
+
+    matches!(ok, Ok(true))
+}

@@ -25,6 +25,7 @@
 | 12 | ARM | `platform-stm32f405,hal,board-kestrel-f405,cs-impl` | `critical-section` 适配（ARM） | rc=0 |
 | 13 | ARM | `platform-stm32h743,hal,board-xh-h743,cs-impl` | `critical-section` 适配（ARM/H7） | rc=0 |
 | 14 | ARM | `--manifest-path examples/standalone-app/Cargo.toml` | 独立 Cargo 应用接入 | rc=0 |
+| 15 | ARM | `platform-qemu-mps2-an386,hal,selftest,board-qemu-mock,storage-all` | 存储子系统（QEMU 自测固件） | rc=0 |
 
 ## 2. 与任务书验收清单的对应
 

@@ -14,3 +14,5 @@
 12-f405-cs-impl rc=0 target=thumbv7em-none-eabihf features=platform-stm32f405,hal,board-kestrel-f405,cs-impl
 13-h743-cs-impl rc=0 target=thumbv7em-none-eabihf features=platform-stm32h743,hal,board-xh-h743,cs-impl
 14-standalone-app rc=0 manifest=examples/standalone-app/Cargo.toml
+15-qemu-arm-selftest-storage rc=0 target=thumbv7em-none-eabihf features=platform-qemu-mps2-an386,hal,selftest,board-qemu-mock,storage-all
+QEMU ARM 自测（storage-all，含存储断言）: docs/evidence/qemu-arm-selftest-storage-20261226.log （rc=0，全部通过；storage.* 4 项通过，LittleFS/VFS 断言按 KI-039 默认跳过）

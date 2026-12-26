@@ -1,8 +1,8 @@
-﻿cargo.exe :     Checking KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
-所在位置 行:15 字符: 156
+﻿cargo.exe :    Compiling KestrelOS v0.1.0 (C:\Users\wfpri\Documents\projects\DSH-kestrelOS)
+所在位置 行:5 字符: 74
 + ... $c.n).log"; & "C:\Users\wfpri\.cargo\bin\cargo.exe" +stable check --n ...
 +                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (    Checking Ke...\DSH-kestrelOS):String) [], RemoteException
+    + CategoryInfo          : NotSpecified: (   Compiling Ke...\DSH-kestrelOS):String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
 warning: unused import: `code_parts`
@@ -25,6 +25,42 @@ warning: unused import: `MAX_PATH`
 30 | use super::vfs::{DirEntry, EntryKind, FsEngine, Metadata, MAX_NAME, MAX_PATH};
    |                                                                     ^^^^^^^^
 
+warning: unused import: `RamSectorDevice`
+    --> src\selftest_storage.rs:20:35
+     |
+  20 | use crate::storage::ram::{RamNor, RamSectorDevice};
+     |                                   ^^^^^^^^^^^^^^^
+     |
+help: if this is a test module, consider adding a `#[cfg(test)]` to the containing module
+    --> src\selftest.rs:1077:1
+     |
+1077 | mod storage_tests;
+     | ^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `OpenFlags`, `SeekFrom`, and `normalize`
+    --> src\selftest_storage.rs:21:27
+     |
+  21 | use crate::storage::vfs::{normalize, OpenFlags, SeekFrom, Vfs};
+     |                           ^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^
+     |
+help: if this is a test module, consider adding a `#[cfg(test)]` to the containing module
+    --> src\selftest.rs:1077:1
+     |
+1077 | mod storage_tests;
+     | ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `NandMedia`
+    --> src\selftest_storage.rs:317:41
+     |
+ 317 |     use crate::storage::nand::{NandFtl, NandMedia, RamNand};
+     |                                         ^^^^^^^^^
+     |
+help: if this is a test module, consider adding a `#[cfg(test)]` to the containing module
+    --> src\selftest.rs:1077:1
+     |
+1077 | mod storage_tests;
+     | ^^^^^^^^^^^^^^^^^^
+
 warning: unused import: `I2c1Resource`
   --> src\..\applications\examples\xhh7app.rs:12:37
    |
@@ -36,6 +72,19 @@ warning: unused import: `Error as BMPError`
    |
 13 | use crate::drivers::official::bmp388::{Config,Bmp388,Error as BMPError};
    |                                                      ^^^^^^^^^^^^^^^^^
+
+warning: unreachable expression
+   --> src\selftest_storage.rs:100:5
+    |
+ 98 |       crate::tasks::task_delete_self();
+    |       -------------------------------- any code following this expression is unreachable
+ 99 |       // `task_delete_self` 不返回；这里给个兜底循环以防实现变化。
+100 | /     loop {
+101 | |         crate::kernel::sched::delay(1_000_000);
+102 | |     }
+    | |_____^ unreachable expression
+    |
+    = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
 
 warning: unnecessary `unsafe` block
    --> src\storage\littlefs.rs:269:18
@@ -177,13 +226,21 @@ warning: unnecessary `unsafe` block
 644 |         let rc = unsafe { littlefs_rust_core::lfs_unmount(self.lfs()) };
     |                  ^^^^^^ unnecessary `unsafe` block
 
+warning: variable does not need to be mutable
+   --> src\selftest_storage.rs:352:9
+    |
+352 |     let mut media3 = ftl.into_media();
+    |         ----^^^^^^
+    |         |
+    |         help: remove this `mut`
+
 warning: value assigned to `dt` is never read
-    --> src\selftest.rs:3546:26
+    --> src\selftest.rs:3553:26
      |
-3546 |             let mut dt = 0u32;
+3553 |             let mut dt = 0u32;
      |                          ^^^^ this value is reassigned later and never used
-3547 |             loop {
-3548 |                 dt = crate::kernel::time::ticks().wrapping_sub(t0);
+3554 |             loop {
+3555 |                 dt = crate::kernel::time::ticks().wrapping_sub(t0);
      |                 -------------------------------------------------- `dt` is overwritten here before the previous 
 value is read
      |
@@ -234,11 +291,35 @@ warning: constant `PLLSRC_HSI` is never used
 232 | const PLLSRC_HSI: u32 = 0;
     |       ^^^^^^^^^^
 
+warning: static `RAM_NOR` is never used
+  --> src\selftest_storage.rs:29:12
+   |
+29 | static mut RAM_NOR: RamNor<{ 8 * 4096 }> = RamNor::new();
+   |            ^^^^^^^
+
+warning: static `VFS_RAM` is never used
+  --> src\selftest_storage.rs:31:12
+   |
+31 | static mut VFS_RAM: RamNor<{ 8 * 4096 }> = RamNor::new();
+   |            ^^^^^^^
+
+warning: static `VFS` is never used
+  --> src\selftest_storage.rs:35:8
+   |
+35 | static VFS: StaticCell<Vfs> = StaticCell::new();
+   |        ^^^
+
+warning: function `vfs_err` is never used
+   --> src\selftest_storage.rs:279:4
+    |
+279 | fn vfs_err(e: crate::storage::vfs::VfsError) -> StorageError {
+    |    ^^^^^^^
+
 warning: constant `SAMPLE_PERIOD_MS` is never used
   --> src\..\applications\examples\xhh7app.rs:24:7
    |
 24 | const SAMPLE_PERIOD_MS: u32 = 200;
    |       ^^^^^^^^^^^^^^^^
 
-warning: `KestrelOS` (lib) generated 35 warnings (run `cargo fix --lib -p KestrelOS` to apply 7 suggestions)
-    Finished `dev` profile [optimized + debuginfo] target(s) in 1.21s
+warning: `KestrelOS` (lib) generated 44 warnings (run `cargo fix --lib -p KestrelOS` to apply 11 suggestions)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.58s

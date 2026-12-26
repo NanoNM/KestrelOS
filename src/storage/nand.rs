@@ -235,6 +235,38 @@ pub trait NandMedia {
     fn is_factory_bad(&mut self, block: u32) -> bool;
 }
 
+/// `&mut M` 也作为介质：允许把大块 NAND 模拟放在静态存储里，只传引用进来
+/// （`RamNand<10>` 是 180 KiB，绝不能按值放在任务栈上）。
+impl<M: NandMedia> NandMedia for &mut M {
+    fn block_count(&self) -> u32 {
+        (**self).block_count()
+    }
+    fn read_page(
+        &mut self,
+        block: u32,
+        page: u32,
+        data: &mut [u8; PAGE_DATA],
+        oob: &mut [u8; PAGE_OOB],
+    ) -> Result<(), StorageError> {
+        (**self).read_page(block, page, data, oob)
+    }
+    fn program_page(
+        &mut self,
+        block: u32,
+        page: u32,
+        data: &[u8; PAGE_DATA],
+        oob: &[u8; PAGE_OOB],
+    ) -> Result<(), StorageError> {
+        (**self).program_page(block, page, data, oob)
+    }
+    fn erase_block(&mut self, block: u32) -> Result<(), StorageError> {
+        (**self).erase_block(block)
+    }
+    fn is_factory_bad(&mut self, block: u32) -> bool {
+        (**self).is_factory_bad(block)
+    }
+}
+
 /// 内存 NAND 模拟（用于 QEMU 自测）。
 ///
 /// `BLOCKS` 个物理块；支持：
@@ -395,6 +427,8 @@ struct Meta {
 /// 静态上限：逻辑块数 / 物理块数（由 `NandFtl<const BLOCKS>` 实例化约束）。
 const MAX_LOGICAL: usize = 64;
 const MAX_PHYSICAL: usize = 68;
+/// 元数据 payload 上限：逻辑映射 4B×64 + 擦除计数 4B×68 + 坏块位图 9B + 余量。
+const META_PAYLOAD_MAX: usize = MAX_LOGICAL * 4 + MAX_PHYSICAL * 4 + 16;
 
 impl Meta {
     const fn empty() -> Self {
@@ -447,20 +481,26 @@ impl<M: NandMedia> NandFtl<M> {
         match loaded {
             Some(m) => meta = m,
             None => {
-                // 未格式化：建立初始快照（恒等映射，绕过元数据块与出厂坏块）。
-                meta.logical_count = physical - META_BLOCKS;
-                let mut logical = 0u32;
+                // 未格式化：建立初始快照。
+                //
+                // **必须留出空闲块**：本 FTL 是块级 COW（换块写），没有空闲块就写不了任何扇区。
+                // 预留量 = max(2, 好块数/8)（小容量至少 2 块：一块做替换、一块做余量）。
+                let mut good = [0u32; MAX_PHYSICAL];
+                let mut count = 0usize;
                 for phys in META_BLOCKS..physical {
                     if media.is_factory_bad(phys) {
                         meta.set_bad(phys);
-                        continue;
-                    }
-                    if (logical as usize) < MAX_LOGICAL {
-                        meta.map[logical as usize] = phys;
-                        logical += 1;
+                    } else if count < MAX_PHYSICAL {
+                        good[count] = phys;
+                        count += 1;
                     }
                 }
-                meta.logical_count = logical;
+                let reserve = core::cmp::max(2usize, count / 8);
+                let logical = count.saturating_sub(reserve).min(MAX_LOGICAL);
+                for i in 0..logical {
+                    meta.map[i] = good[i];
+                }
+                meta.logical_count = logical as u32;
                 meta.generation = 1;
             }
         }
@@ -508,11 +548,11 @@ impl<M: NandMedia> NandFtl<M> {
         let logical_count = u32::from_le_bytes([data[12], data[13], data[14], data[15]]);
         let stored_crc = u32::from_le_bytes([data[16], data[17], data[18], data[19]]);
         let payload_len = u32::from_le_bytes([data[20], data[21], data[22], data[23]]);
-        if payload_len as usize > PAGE_DATA * 4 || logical_count as usize > MAX_LOGICAL {
+        if payload_len as usize > META_PAYLOAD_MAX || logical_count as usize > MAX_LOGICAL {
             return None;
         }
         // 拼出 payload（跨页）。
-        let mut payload = [0u8; PAGE_DATA * 4];
+        let mut payload = [0u8; META_PAYLOAD_MAX];
         let mut filled = 0usize;
         let mut page = 0u32;
         let mut body = [0u8; PAGE_DATA];
@@ -534,12 +574,13 @@ impl<M: NandMedia> NandFtl<M> {
             filled += n;
             page += 1;
         }
-        // CRC 覆盖"头（crc 字段清零）+ payload"。
-        let mut crc_input = [0u8; META_HEADER + PAGE_DATA * 4];
-        crc_input[..META_HEADER].copy_from_slice(&data[..META_HEADER]);
-        crc_input[16..20].fill(0);
-        crc_input[META_HEADER..META_HEADER + filled].copy_from_slice(&payload[..filled]);
-        if crc32(&crc_input[..META_HEADER + filled]) != stored_crc {
+        // CRC 覆盖"头（crc 字段清零）+ payload"（增量计算，不在栈上拼大缓冲）。
+        let mut header_zeroed = [0u8; META_HEADER];
+        header_zeroed.copy_from_slice(&data[..META_HEADER]);
+        header_zeroed[16..20].fill(0);
+        let mut crc = crc32_update(0xFFFF_FFFF, &header_zeroed);
+        crc = crc32_update(crc, &payload[..filled]);
+        if !crc != stored_crc {
             return None;
         }
         // 解析 payload：map(logical u32) + erase_counts(physical u32) + bad bitmap。
@@ -584,7 +625,7 @@ impl<M: NandMedia> NandFtl<M> {
         let target = if self.meta.generation % 2 == 0 { 0 } else { 1 };
         let next_gen = self.meta.generation.wrapping_add(1).max(1);
         // 序列化 payload。
-        let mut payload = [0u8; PAGE_DATA * 4];
+        let mut payload = [0u8; META_PAYLOAD_MAX];
         let mut off = 0usize;
         for i in 0..(self.meta.logical_count as usize).min(MAX_LOGICAL) {
             payload[off..off + 4].copy_from_slice(&self.meta.map[i].to_le_bytes());
@@ -605,11 +646,9 @@ impl<M: NandMedia> NandFtl<M> {
         header[8..12].copy_from_slice(&next_gen.to_le_bytes());
         header[12..16].copy_from_slice(&self.meta.logical_count.to_le_bytes());
         header[20..24].copy_from_slice(&(payload_len as u32).to_le_bytes());
-        let mut crc_input = [0u8; META_HEADER + PAGE_DATA * 4];
-        crc_input[..META_HEADER].copy_from_slice(&header);
-        crc_input[META_HEADER..META_HEADER + payload_len].copy_from_slice(&payload[..payload_len]);
-        let crc = crc32(&crc_input[..META_HEADER + payload_len]);
-        crc_input[16..20].copy_from_slice(&crc.to_le_bytes());
+        let mut crc = crc32_update(0xFFFF_FFFF, &header);
+        crc = crc32_update(crc, &payload[..payload_len]);
+        let crc = !crc;
         header[16..20].copy_from_slice(&crc.to_le_bytes());
 
         // 写目标元数据块：擦 → 页 0（头 + payload 首段）→ 后续页。
@@ -653,10 +692,13 @@ impl<M: NandMedia> NandFtl<M> {
     }
 
     /// 选一个空闲物理块（擦除计数最低 → 动态磨损均衡）。
-    fn alloc_block(&self) -> Option<u32> {
+    ///
+    /// `exclude`：必须排除的物理块（正在被替换的旧块本身——它仍是映射目标，
+    /// 若选到自己会导致"写入自己再擦自己"的灾难）。
+    fn alloc_block_excluding(&self, exclude: u32) -> Option<u32> {
         let mut best: Option<(u32, u32)> = None;
         for phys in META_BLOCKS..self.physical_blocks {
-            if !self.is_free(phys) {
+            if !self.is_free(phys) || phys == exclude {
                 continue;
             }
             let count = self.meta.erase_counts[phys as usize];
@@ -714,7 +756,7 @@ impl<M: NandMedia> NandFtl<M> {
         let mut attempts = 0;
         loop {
             attempts += 1;
-            let Some(new_phys) = self.alloc_block() else {
+            let Some(new_phys) = self.alloc_block_excluding(old_phys) else {
                 return Err(StorageError::NoSpace);
             };
             // 复制旧块到新块（目标页换成新数据），逐页带 ECC 编码。
@@ -767,6 +809,26 @@ impl<M: NandMedia> NandFtl<M> {
         }
     }
 
+    /// 逻辑块当前映射到的物理块（诊断/自测算）。
+    pub fn physical_of(&self, logical: u32) -> Option<u32> {
+        let i = logical as usize;
+        if i >= self.meta.logical_count as usize {
+            return None;
+        }
+        let phys = self.meta.map[i];
+        if phys == u32::MAX { None } else { Some(phys) }
+    }
+
+    /// 取回底层介质（重新挂载/故障注入测试用）。
+    pub fn into_media(self) -> M {
+        self.media
+    }
+
+    /// 直接访问介质（故障注入：位翻转/坏块标记）。
+    pub fn media_mut(&mut self) -> &mut M {
+        &mut self.media
+    }
+
     /// 已纠正的位数统计。
     pub fn ecc_corrected(&self) -> u32 {
         self.ecc_corrected.get()
@@ -814,7 +876,7 @@ impl<M: NandMedia> NandFtl<M> {
     ///
     /// 由调用方在空闲时调用（不常驻后台任务）；返回是否发生了搬运。
     pub fn rebalance_step(&mut self) -> Result<bool, StorageError> {
-        if self.alloc_block().is_none() {
+        if self.alloc_block_excluding(u32::MAX).is_none() {
             return Ok(false);
         }
         // 找擦除计数最高的已映射块。
@@ -833,7 +895,7 @@ impl<M: NandMedia> NandFtl<M> {
             return Ok(false);
         };
         let old_phys = self.meta.map[logical as usize];
-        let Some(new_phys) = self.alloc_block() else {
+        let Some(new_phys) = self.alloc_block_excluding(old_phys) else {
             return Ok(false);
         };
         // 搬运整块。
@@ -890,7 +952,11 @@ impl<M: NandMedia> SectorDevice for NandFtl<M> {
 ///
 /// 元数据快照用；也供其它存储模块复用。
 pub fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
+    !crc32_update(0xFFFF_FFFF, data)
+}
+
+/// 增量 CRC32：从给定状态继续累加（状态初值 `0xFFFF_FFFF`，最终结果取反）。
+pub fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     for &byte in data {
         crc ^= u32::from(byte);
         for _ in 0..8 {
@@ -898,5 +964,5 @@ pub fn crc32(data: &[u8]) -> u32 {
             crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
         }
     }
-    !crc
+    crc
 }

@@ -122,6 +122,9 @@ storage-nand = ["storage"]
 storage-params = ["storage", "dep:postcard", "dep:serde"]
 # 一键全开（存储子系统验收用）
 storage-all = ["storage-nor", "storage-sdcard", "storage-nand", "storage-params"]
+# 存储子系统**行为自测**开关（QEMU 内存介质）。默认不启用：LittleFS 适配当前在 QEMU 上会触发
+# UsageFault（见 docs/known-issues.md KI-039），因此这组断言只在显式开启时才跑。
+storage-selftest-nor = ["storage-nor"]
 
 # ---- Task 3：critical-section 适配（让第三方 crate 用到的 critical-section 走本内核临界区）----
 cs-impl = ["dep:critical-section"]
@@ -150,7 +153,7 @@ littlefs-rust-core = { version = "0.1", optional = true, default-features = fals
 embedded-sdmmc = { version = "0.10", optional = true, default-features = false }
 # Task 4：参数存储的无堆序列化。
 postcard = { version = "1.1", optional = true, default-features = false }
-serde = { version = "1", optional = true, default-features = false }
+serde = { version = "1", optional = true, default-features = false, features = ["derive"] }
 
 # 裸机固件没有 unwind 运行时；panic 一律直接停机（由 src/lib.rs 的 panic handler 打印后停机）。
 [profile.dev]

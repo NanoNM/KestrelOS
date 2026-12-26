@@ -171,23 +171,28 @@ VFS 只需要内核的**同步能力**（自旋锁即可，不用 Mutex）与 `t
   写入顺序 body → 描述符 → 魔数（提交点）；`load()` 反序列化（`postcard::from_bytes`）。
 - 负载上限 `PARAM_MAX=512`；超出返回 `OutOfRange`。
 
-## 6. 验证矩阵（如实）
+## 6. 验证矩阵（如实，2026-12-26 更新）
 
-| 项 | 编译 | 行为验证 | 实机 |
+| 项 | 编译 | 行为验证（QEMU ARM，内存介质） | 实机 |
 | --- | --- | --- | --- |
-| `storage` 核心（错误/几何/RamNor/RamSectorDevice/VFS） | ✅ 13 组组合 rc=0 | ⚠️ 仅编译与代码审阅（见 §6.1 待补自测） | NOT VERIFIED |
-| SPI NOR 驱动（`nor.rs`） | ✅ | NOT VERIFIED（无芯片，无 QEMU 外设模型） | NOT VERIFIED |
-| LittleFS 引擎（`littlefs.rs`） | ✅ | ⚠️ 仅编译；`RamNor` 上的 format/mount/文件操作自测未接入 | NOT VERIFIED |
-| TF 卡 FAT32（`sd.rs`） | ✅ | ⚠️ 仅编译 | NOT VERIFIED |
-| NAND FTL（ECC/坏块/磨损/快照） | ✅ | ⚠️ 仅编译 | NOT VERIFIED |
-| 参数存储（`params.rs`） | ✅ | ⚠️ 仅编译 | NOT VERIFIED |
-| VFS 并发（锁/Busy/代次） | ✅ | ⚠️ 仅编译 | NOT VERIFIED |
+| 内存 NOR 语义（`RamNor`：1→0 编程、0→1 拒绝、擦除回 0xFF、越界） | ✅ | ✅ `storage.ram_nor_semantics` | — |
+| NAND ECC（SEC-DED 单比特纠正 / 双比特检出） | ✅ | ✅ `storage.nand_ecc` | — |
+| NAND FTL（扇区读写、位翻转纠错、坏块跳过、掉电快照重挂、擦除计数） | ✅ | ✅ `storage.nand_ftl` | NOT VERIFIED |
+| 参数存储（postcard 序列化、双槽切换、重挂取最新） | ✅ | ✅ `storage.params` | NOT VERIFIED |
+| VFS（挂载/打开/读写/seek/stat/read_dir/卸载/句柄代次/自旋锁）+ LittleFS 引擎 | ✅ | ❌ 被 KI-039 阻塞（`littlefs-rust-core` 的 `lfs_format` 在 QEMU 上 panic：`util.rs:62` u32 溢出）→ 断言放在可选 feature `storage-selftest-nor` 后，默认不跑 | NOT VERIFIED |
+| SPI NOR 驱动（`nor.rs`：JEDEC/编程/擦除） | ✅ | NOT VERIFIED（无芯片，也无 SPI 外设模型） | NOT VERIFIED |
+| TF 卡 / FAT32（`sd.rs`） | ✅ | NOT VERIFIED（无卡、无 SPI/SD 模型；`RamSectorDevice` 上的 FAT32 镜像尚未构造） | NOT VERIFIED |
 
-**§6.1 待补（下一轮）**：把 QEMU 自测断言接入 `src/selftest.rs`（或独立 `storagetest` 模块），
-在 `RamNor`/`RamSectorDevice`/`RamNand` 上跑：LittleFS format→mkdir→write→read→remove→rename；
-VFS 挂载/打开/读写/seek/stat/read_dir/卸载；ECC 单比特纠错/双比特检出；NAND 坏块跳过与
-掉电快照（擦除后重挂）；FAT32 在内存扇区设备上（需要先造一个 FAT32 镜像，或改用
-`VolumeManager` 的格式化接口）。这些是**纯内存**测试，可在 QEMU ARM 上跑，不需要硬件。
+证据：
+- 编译：`docs/evidence/compile-logs/`（组合 10/11/15 等 `rc=0`）；
+- QEMU 自测：`docs/evidence/qemu-arm-selftest-storage-20261226.log`（`退出码 0`，`自测结论：全部通过`，
+  存储断言 `storage.probe_done`、`storage.ram_nor_semantics`、`storage.nand_ecc`、
+  `storage.nand_ftl`、`storage.params` 均通过）；
+- LittleFS 失败取证：`docs/evidence/qemu-arm-lfs-probe.log`（`[lfs] format begin` 后 panic），
+  release 构建同位置 BusFault（BFAR=0xFFFFFFFF），登记为 `docs/known-issues.md` KI-039。
+
+**§6.1 仍待补**：LittleFS/VFS 行为断言（解 KI-039 后把 `storage-selftest-nor` 打开即可跑）；
+FAT32 在 `RamSectorDevice` 上的卷镜像测试（需要先造 FAT32 镜像或用 `VolumeManager` 的格式化路径）。
 
 ## 7. 使用示例（应用层）
 

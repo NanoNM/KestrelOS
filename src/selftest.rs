@@ -1070,6 +1070,13 @@ extern "C" fn chain_mid_entry() -> ! {
 }
 
 // ---------------------------------------------------------------------------
+// 存储子系统自测（Task 4，纯内存介质；见 src/selftest_storage.rs）
+// ---------------------------------------------------------------------------
+#[cfg(feature = "storage")]
+#[path = "selftest_storage.rs"]
+mod storage_tests;
+
+// ---------------------------------------------------------------------------
 // 编排者
 // ---------------------------------------------------------------------------
 
@@ -5003,6 +5010,9 @@ extern "C" fn orch_entry() -> ! {
     // HAL 门面（阶段 2）：mock 上的驱动无关代码（双 ISA；`embedded-hal` 1.0 trait + 自研串口/DMA/IRQ trait）。
     #[cfg(feature = "hal")]
     check_hal_mock(&mut tally);
+    // 存储子系统（Task 4）：纯内存介质（RamNor / RamSectorDevice / RamNand）上的行为自测。
+    #[cfg(feature = "storage")]
+    storage_tests::run(&mut tally);
     // H1/H2/H3（仅 STM32F4 实机平台）：时钟树 / 回退 / DWT 校准。
     #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
     check_clock_tree(&mut tally);
