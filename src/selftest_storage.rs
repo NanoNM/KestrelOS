@@ -98,6 +98,13 @@ extern "C" fn probe_entry() -> ! {
             bits |= 1 << 6;
         }
     }
+    #[cfg(feature = "storage-nor")]
+    {
+        crate::kprintln!("  [probe] 8 spi_nor");
+        if spi_nor_ok() {
+            bits |= 1 << 7;
+        }
+    }
     RESULT_BITS.store(bits, Ordering::Release);
     PROBE_DONE.store(true, Ordering::Release);
     crate::tasks::task_delete_self();
@@ -147,6 +154,8 @@ pub fn run(tally: &mut Tally) {
     tally.check("storage.params", bits & (1 << 5) != 0);
     #[cfg(feature = "storage-sdcard")]
     tally.check("storage.fat32_roundtrip", bits & (1 << 6) != 0);
+    #[cfg(feature = "storage-nor")]
+    tally.check("storage.spi_nor", bits & (1 << 7) != 0);
 }
 
 /// 内存 NOR（8 KiB 静态，避免 8 KiB 数组压栈）。
@@ -627,6 +636,227 @@ fn fat32_ok() -> bool {
             removed,
             gone,
             create.as_ref().err()
+        );
+    }
+    ok
+}
+
+// ---------------- SPI NOR 驱动（模拟芯片）----------------
+//
+// 用一个 `SpiDevice` 模拟 JEDEC NOR 芯片（RDID/RDSR/WREN/READ/PAGE PROGRAM/SECTOR ERASE），
+// 验证 `storage::nor::SpiNor` 的命令编码、页边界切分、擦除对齐，而不是只证明它编译通过。
+
+/// 模拟 NOR 芯片（64 KiB 存储 + 命令状态机）。
+#[cfg(feature = "storage-nor")]
+struct NorChip {
+    mem: [u8; 64 * 1024],
+    wel: bool,
+    mode: u8, // 0 = idle, 1 = read, 2 = program, 3 = status
+    addr: u32,
+    handled: u32,
+}
+
+#[cfg(feature = "storage-nor")]
+static mut NOR_CHIP: NorChip = NorChip {
+    mem: [0xFF; 64 * 1024],
+    wel: false,
+    mode: 0,
+    addr: 0,
+    handled: 0,
+};
+
+#[cfg(feature = "storage-nor")]
+impl embedded_hal::spi::ErrorType for NorChip {
+    type Error = crate::hal::HalError;
+}
+
+#[cfg(feature = "storage-nor")]
+impl NorChip {
+    /// 处理一段主机写入的字节。
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if self.mode == 2 {
+            // 继续写页数据
+            for &b in bytes {
+                if (self.addr as usize) < self.mem.len() {
+                    self.mem[self.addr as usize] &= b;
+                    self.addr = self.addr.wrapping_add(1);
+                }
+            }
+            return;
+        }
+        let opcode = bytes[0];
+        let addr = if bytes.len() >= 4 {
+            (u32::from(bytes[1]) << 16) | (u32::from(bytes[2]) << 8) | u32::from(bytes[3])
+        } else {
+            0
+        };
+        match opcode {
+            crate::storage::nor::cmd::WREN => {
+                self.wel = true;
+                self.mode = 0;
+            }
+            crate::storage::nor::cmd::WRDI => {
+                self.wel = false;
+                self.mode = 0;
+            }
+            crate::storage::nor::cmd::RDSR1 => {
+                self.mode = 3;
+            }
+            crate::storage::nor::cmd::RDID => {
+                self.mode = 4;
+            }
+            crate::storage::nor::cmd::READ => {
+                self.addr = addr;
+                self.mode = 1;
+            }
+            crate::storage::nor::cmd::PAGE_PROGRAM => {
+                if !self.wel {
+                    return;
+                }
+                self.addr = addr;
+                self.mode = 2;
+                for &b in &bytes[4..] {
+                    if (self.addr as usize) < self.mem.len() {
+                        self.mem[self.addr as usize] &= b;
+                        self.addr = self.addr.wrapping_add(1);
+                    }
+                }
+            }
+            crate::storage::nor::cmd::SECTOR_ERASE => {
+                if !self.wel {
+                    return;
+                }
+                let start = addr as usize;
+                if start + 4096 <= self.mem.len() {
+                    self.mem[start..start + 4096].fill(0xFF);
+                }
+                self.wel = false;
+                self.mode = 0;
+            }
+            _ => {
+                self.mode = 0;
+            }
+        }
+        self.handled = self.handled.wrapping_add(1);
+    }
+
+    /// 处理一段主机读取的字节。
+    fn read_bytes(&mut self, buf: &mut [u8]) {
+        for b in buf.iter_mut() {
+            *b = match self.mode {
+                1 => {
+                    let v = self
+                        .mem
+                        .get(self.addr as usize)
+                        .copied()
+                        .unwrap_or(0xFF);
+                    self.addr = self.addr.wrapping_add(1);
+                    v
+                }
+                3 => {
+                    // SR1：WIP=0，WEL=bit1
+                    self.mode = 0;
+                    if self.wel { 0x02 } else { 0x00 }
+                }
+                4 => {
+                    // RDID：Winbond 0xEF 0x40 0x15（2 MiB 容量码）
+                    let id = [0xEFu8, 0x40, 0x15];
+                    let byte = id[(self.addr as usize).min(2)];
+                    self.addr = self.addr.wrapping_add(1);
+                    byte
+                }
+                _ => 0xFF,
+            };
+        }
+    }
+}
+
+#[cfg(feature = "storage-nor")]
+impl embedded_hal::spi::SpiDevice<u8> for NorChip {
+    fn transaction(
+        &mut self,
+        operations: &mut [embedded_hal::spi::Operation<'_, u8>],
+    ) -> Result<(), Self::Error> {
+        use embedded_hal::spi::Operation as Op;
+        // 片选在事务边界撤销：芯片命令状态机随之复位（同一事务内的多个 Write 仍是同一条命令）。
+        self.mode = 0;
+        self.addr = 0;
+        for op in operations.iter_mut() {
+            match op {
+                Op::Write(bytes) => self.write_bytes(bytes),
+                Op::Read(buf) => self.read_bytes(buf),
+                Op::TransferInPlace(buf) => {
+                    // 少见路径：先按写处理，再把读结果写回（本驱动的命令集不用它）
+                    self.write_bytes(buf);
+                    self.read_bytes(buf);
+                }
+                Op::Transfer(read, write) => {
+                    self.write_bytes(write);
+                    self.read_bytes(read);
+                }
+                Op::DelayNs(_) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// SPI NOR 驱动：JEDEC ID、擦除、页编程（含跨页切分）、回读。
+#[cfg(feature = "storage-nor")]
+fn spi_nor_ok() -> bool {
+    use crate::storage::nor::{SpiNor, SECTOR_SIZE};
+    use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
+
+    // SAFETY: 自测单线程；模拟芯片放静态避免 64 KiB 压栈。
+    let chip: &'static mut NorChip = unsafe { &mut *(&raw mut NOR_CHIP) };
+    let delay = crate::hal::mock::MockDelay::default();
+    let mut nor = match SpiNor::new(chip, delay, Some(64 * 1024)) {
+        Ok(n) => n,
+        Err(e) => {
+            crate::kprintln!("  [diag] spi_nor new err={:?}", e);
+            return false;
+        }
+    };
+    let id_ok = nor.jedec_id().manufacturer == 0xEF
+        && nor.jedec_id().memory_type == 0x40
+        && nor.jedec_id().capacity_code == 0x15
+        && nor.capacity_bytes() == 64 * 1024;
+    // 擦除一个扇区 → 全 0xFF
+    let mut buf = [0u8; 16];
+    let erase_ok = NorFlash::erase(&mut nor, 0, SECTOR_SIZE).is_ok();
+    let erased_ok = ReadNorFlash::read(&mut nor, 0, &mut buf).is_ok() && buf == [0xFF; 16];
+    // 对齐写 + 回读
+    let write_ok = NorFlash::write(&mut nor, 0, &[0xAA; 16]).is_ok();
+    let read_ok = ReadNorFlash::read(&mut nor, 0, &mut buf).is_ok() && buf == [0xAA; 16];
+    // 跨页编程：从 250 写 32 字节（页边界 256）必须被驱动切成两段
+    let mut data = [0u8; 32];
+    for (i, b) in data.iter_mut().enumerate() {
+        *b = (i as u8) | 0x01;
+    }
+    let prog_ok = nor.program(250, &data).is_ok();
+    let mut got = [0u8; 32];
+    let cross_ok = ReadNorFlash::read(&mut nor, 250, &mut got).is_ok() && got == data;
+    // 未对齐的 NorFlash::write 必须被拒绝（WRITE_SIZE = 16）
+    let unaligned_reject = NorFlash::write(&mut nor, 1, &[0u8; 16]).is_err();
+    // 越界读被拒绝
+    let oob_reject = ReadNorFlash::read(&mut nor, 64 * 1024, &mut buf).is_err();
+
+    let ok = id_ok
+        && erase_ok
+        && erased_ok
+        && write_ok
+        && read_ok
+        && prog_ok
+        && cross_ok
+        && unaligned_reject
+        && oob_reject;
+    if !ok {
+        crate::kprintln!(
+            "  [diag] spi_nor id={} erase={} erased={} write={} read={} prog={} cross={} unaligned={} oob={}",
+            id_ok, erase_ok, erased_ok, write_ok, read_ok, prog_ok, cross_ok, unaligned_reject, oob_reject
         );
     }
     ok

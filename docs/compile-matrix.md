@@ -62,4 +62,4 @@
 
 ## 5. 存储行为断言（QEMU ARM，debug，`selftest,storage-all`）
 
-`storage.probe_done`、`storage.ram_nor_semantics`、`storage.littlefs_roundtrip`、`storage.vfs_roundtrip`、`storage.nand_ecc`、`storage.nand_ftl`、`storage.params`、`storage.fat32_roundtrip` 全部通过；日志 `docs/evidence/qemu-arm-selftest-storage-20261226.log`（退出码 0）。
+`storage.probe_done`、`storage.ram_nor_semantics`、`storage.littlefs_roundtrip`、`storage.vfs_roundtrip`、`storage.nand_ecc`、`storage.nand_ftl`、`storage.params`、`storage.fat32_roundtrip`、`storage.spi_nor` 全部通过；日志 `docs/evidence/qemu-arm-selftest-storage-20261226.log`（退出码 0）。

@@ -188,11 +188,14 @@ VFS 只需要内核的**同步能力**（自旋锁即可，不用 Mutex）与 `t
 | 参数存储（postcard 序列化、双槽切换、重挂取最新） | ✅ | ✅ `storage.params` | NOT VERIFIED |
 | LittleFS 引擎（format/create/read/write/mkdir/read_dir/rename/remove/重挂） | ✅ | ✅ `storage.littlefs_roundtrip`（KI-039 四缺陷修复后） | NOT VERIFIED |
 | VFS（挂载/打开/读写/seek/stat/read_dir/卸载/句柄代次/自旋锁） | ✅ | ✅ `storage.vfs_roundtrip` | NOT VERIFIED |
-| SPI NOR 驱动（`nor.rs`：JEDEC/编程/擦除） | ✅ | NOT VERIFIED（无芯片，也无 SPI 外设模型） | NOT VERIFIED |
+| SPI NOR 驱动（`nor.rs`） | ✅ | ✅ `storage.spi_nor`（模拟 JEDEC 芯片：RDID/擦除/对齐写/跨页编程切分/未对齐拒绝/越界拒绝） | NOT VERIFIED（无实体芯片） |
 | FAT32 引擎（`sd.rs`，`embedded-sdmmc`） | ✅ | ✅ `storage.fat32_roundtrip`（稀疏 32 MiB 卷：create/read/size/read_dir/remove/stat） | NOT VERIFIED（无实体 TF 卡） |
 | TF 卡 SPI 卡协议（`SdCardDevice`） | ✅ | NOT VERIFIED（无卡、无 SPI/SD 模型） | NOT VERIFIED |
 
-证据：
+证据（QEMU ARM，debug，`selftest,storage-all`，退出码 0、`自测结论：全部通过`）：
+8 项存储断言 = `storage.probe_done`、`ram_nor_semantics`、`littlefs_roundtrip`、`vfs_roundtrip`、
+`nand_ecc`、`nand_ftl`、`params`、`fat32_roundtrip`、`spi_nor`；
+
 - 编译：`docs/evidence/compile-logs/`（组合 10/11/15 等 `rc=0`）；
 - QEMU 自测：`docs/evidence/qemu-arm-selftest-storage-20261226.log`（`退出码 0`，`自测结论：全部通过`，
   存储断言 `storage.probe_done`、`storage.ram_nor_semantics`、`storage.nand_ecc`、
@@ -207,8 +210,9 @@ VFS 只需要内核的**同步能力**（自旋锁即可，不用 Mutex）与 `t
 [`super::ram::SparseSectorDevice`]（`ram.rs`）：卷"看起来"有 67088 扇区，只保存被写过的扇区
 （128 槽 = 64 KiB）。测试侧 `build_fat32_volume()` 铺 MBR/BPB/FSInfo/备份引导/FAT 头/根目录簇。
 
-**§6.2 仍待补**：`SpiNor` 驱动的寄存器级验证——需要一个"模拟 NOR 芯片"的 `SpiDevice`
-（应答 RDID/RDSR/READ/PAGE PROGRAM/ERASE）才能跑；目前只有编译证据。
+**§6.2 仍待补**：实体器件层面的验证（真实 SPI NOR 时序/写保护/4 字节地址模式、真实 TF 卡、
+真实 NAND）——这些需要硬件；模拟芯片（`NorChip`）只证明**命令编码与页边界/对齐规则**正确，
+不等于芯片时序正确。
 
 ## 7. 使用示例（应用层）
 

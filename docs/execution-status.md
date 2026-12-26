@@ -44,8 +44,12 @@
   `build_fat32_volume()`（MBR/BPB/FSInfo/备份引导/FAT 头/根目录簇，67088 扇区 / 66000 簇 FAT32）
   → QEMU 自测 `storage.fat32_roundtrip` 通过（create/read/size/read_dir/remove/stat），
   现在 7 项存储断言全部通过。
-- 仍 `NOT VERIFIED`：TF 卡 SPI 卡协议（`SdCardDevice`，无卡/无 SD 模型）、SPI NOR 驱动寄存器级
-  （需要模拟 NOR 芯片的 `SpiDevice`）、所有实机项。
+- **SPI NOR 驱动行为验证已落地**（第四轮续）：用 `NorChip`（模拟 JEDEC 芯片，`SpiDevice` 实现）
+  跑 `storage.spi_nor`：RDID 0xEF/0x40/0x15、扇区擦除回 0xFF、16 字节对齐写回读、**跨页编程
+  （250 起 32 字节）被驱动切成两段**、未对齐 `NorFlash::write` 被拒、越界读被拒 → 通过。
+  现在 **8 项存储断言全部通过**。
+- 仍 `NOT VERIFIED`：TF 卡 SPI 卡协议（`SdCardDevice`，无卡/无 SD 模型）、实体芯片/卡的所有时序与
+  写保护行为、所有实机项。
 
 ## 3. 未完成项（按优先级）
 
