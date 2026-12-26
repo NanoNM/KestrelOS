@@ -2474,7 +2474,7 @@ fn check_hal_mock(tally: &mut Tally) {
                 // 板载器件表必须就是"用户确认的 1 条"：BMP388 @0x76。
                 let link_ok =
                     devs.len() == 1 && matches!(devs[0].link, DeviceLink::I2c { addr7: 0x76, .. });
-                let crate::board::BoardResources { i2c1 } = board.split();
+                let crate::board::BoardResources { i2c1, .. } = board.split();
                 let bus_ok = match i2c1.into_i2c_default() {
                     Ok(dev) => {
                         let r = dev.probe(0x76);

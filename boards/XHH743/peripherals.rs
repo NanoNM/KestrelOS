@@ -10,6 +10,7 @@ use super::pins;
 use crate::platform::Pin;
 use crate::platform::config::{I2cConfig, DEFAULT_I2C_HZ};
 use crate::platform::stm32h743::i2c;
+use crate::platform::stm32h743::spi;
 
 /// 一组 I2C 引脚 + 默认配置。
 #[derive(Clone, Copy)]
@@ -24,11 +25,30 @@ pub struct I2cPins {
     pub default_cfg: I2cConfig,
 }
 
-/// 本板可用外设集合（最小路径：只有 I2C1）。
+/// 一组 SPI 引脚 + 片选 + 默认配置。
+#[derive(Clone, Copy)]
+pub struct SpiPins {
+    /// 使用的 SPI 实例。
+    pub instance: spi::Instance,
+    /// SCK。
+    pub sck: Pin,
+    /// MISO。
+    pub miso: Pin,
+    /// MOSI。
+    pub mosi: Pin,
+    /// 软件片选（GPIO 输出，低有效）。
+    pub cs: Pin,
+    /// 板级默认配置（应用可覆盖）。
+    pub default_cfg: spi::Config,
+}
+
+/// 本板可用外设集合。
 #[derive(Clone, Copy)]
 pub struct BoardPeripherals {
     /// I2C1（PB6/PB7；BMP388 气压计 @0x76 挂在这条总线上，见 `devices.rs`）。
     pub i2c1: I2cPins,
+    /// SPI3（PC10/PC11/PB2 + 片选 PA15；W25N01GV 1 Gbit SPI NAND 挂在这条总线上）。
+    pub spi3: SpiPins,
 }
 
 /// 板级外设表（实例 + 引脚 + 默认配置的唯一事实来源）。
@@ -38,5 +58,16 @@ pub const BOARD_PERIPHERALS: BoardPeripherals = BoardPeripherals {
         scl: pins::I2C1_SCL,
         sda: pins::I2C1_SDA,
         default_cfg: I2cConfig::new(DEFAULT_I2C_HZ),
+    },
+    spi3: SpiPins {
+        instance: spi::Instance::Spi3,
+        sck: pins::SPI3_SCK,
+        miso: pins::SPI3_MISO,
+        mosi: pins::SPI3_MOSI,
+        cs: pins::SPI3_CS,
+        // SPI3 的内核时钟是 per_ck（64 MHz），div_log2=3 → /8 → 8 MHz。
+        // 2026-12-26 实机：W25N01GV 在 8 MHz 下复位/读 ID/擦写/读回全部通过（见
+        // docs/evidence/h743-nand-w25n01gv-*.log）。手册允许更高，但没有波形证据前不加速。
+        default_cfg: spi::Config::mode0(3),
     },
 };

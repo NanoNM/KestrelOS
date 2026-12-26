@@ -31,6 +31,11 @@ mod baro_logger;
 #[path = "examples/xhh7app.rs"]
 mod xhh7app;
 
+/// W25N01GV（SPI3）实机读写演示：`app` + `app-nand` + `board-xh-h743` + `storage-nand`。
+#[cfg(all(feature = "board-xh-h743", feature = "app-nand"))]
+#[path = "examples/nand_file_app.rs"]
+mod nand_file_app;
+
 use crate::board::Board;
 use crate::tasks::*;
 
@@ -72,7 +77,7 @@ pub fn main(board: Board) -> ! {
     };
 
     // XH-H743：板级器件表里 `driver == "bmp388"` 的条目给出 7 位地址（0x76）。
-    #[cfg(feature = "board-xh-h743")]
+    #[cfg(all(feature = "board-xh-h743", not(feature = "app-nand")))]
     let baro_addr: Option<u8> = {
         let mut found = None;
         for spec in board.devices() {
@@ -91,8 +96,8 @@ pub fn main(board: Board) -> ! {
     let crate::board::BoardResources { i2c1, .. } = resources;
     // XH-H743（board-xh-h743）：最小路径只做 I2C1，起一个 BMP388 任务（`examples/xhh7app.rs`）。
     #[cfg(feature = "board-xh-h743")]
-    let crate::board::BoardResources { i2c1 } = resources;
-    #[cfg(feature = "board-xh-h743")]
+    let crate::board::BoardResources { i2c1, spi3 } = resources;
+    #[cfg(all(feature = "board-xh-h743", not(feature = "app-nand")))]
     match baro_addr {
         Some(addr7) => {
             if !xhh7app::start(i2c1, addr7) {
@@ -102,6 +107,17 @@ pub fn main(board: Board) -> ! {
         }
         None => crate::kprintln!("[app] Board 器件表里没有 bmp388 条目，跳过气压计任务"),
     }
+    // W25N01GV 演示：只用 SPI3（PC10/PC11/PB2 + 片选 PA15），I2C1 保持未消费。
+    #[cfg(all(feature = "board-xh-h743", feature = "app-nand"))]
+    {
+        let _ = i2c1;
+        if !nand_file_app::start(spi3) {
+            crate::kprintln!("!! nand_file_app 任务创建失败");
+            crate::console::halt()
+        }
+    }
+    #[cfg(all(feature = "board-xh-h743", not(feature = "app-nand")))]
+    let _ = spi3;
     // 两个 Board 以外的构建（QEMU mock 等）：资源拆分后保持未使用，
     // 不初始化任何外设（不占引脚、不写寄存器）。
     #[cfg(not(any(feature = "board-kestrel-f405", feature = "board-xh-h743")))]

@@ -47,11 +47,12 @@ pub use devices::{DEVICES, DeviceLink, DeviceSpec};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::hal::stm32h743::{DwtDelay, I2c as HalI2c};
+use crate::hal::stm32h743::{spi_device, DwtDelay, GpioOutput, I2c as HalI2c, Spi, SpiDeviceCs};
+use crate::hal::HalError;
 use crate::platform::config::I2cConfig;
 use crate::platform::stm32h743::i2c;
 
-use peripherals::{BoardPeripherals, I2cPins};
+use peripherals::{BoardPeripherals, I2cPins, SpiPins};
 
 // ---------------------------------------------------------------------------
 // Board：全局唯一获取（!Copy/!Clone）
@@ -143,6 +144,9 @@ impl Board {
             i2c1: I2c1Resource {
                 pins: peripherals.i2c1,
             },
+            spi3: Spi3Resource {
+                pins: peripherals.spi3,
+            },
         }
     }
 }
@@ -151,6 +155,81 @@ impl Board {
 pub struct BoardResources {
     /// I2C1（PB6/PB7，BMP388 @0x76）。
     pub i2c1: I2c1Resource,
+    /// SPI3（PC10 SCK / PC11 MISO / PB2 MOSI + PA15 片选；W25N01GV SPI NAND）。
+    pub spi3: Spi3Resource,
+}
+
+/// SPI3 资源包装（`!Copy`）。
+///
+/// 消费时占用 SPI3 实例 + PC10/PC11/PB2 三个复用引脚 + PA15 片选输出。
+/// 板上挂的是 **W25N01GV**（Winbond 1 Gbit SPI NAND，128 MiB / 页 2048+64 / 64 页每块）；
+/// 驱动在 `crate::storage::spi_nand`（`storage-nand` feature）。**注意**：接线由用户声明，
+/// 片选极性（低有效）与时钟频率（8 MHz）没有示波器证据，属 `NOT VERIFIED` 的物理假设。
+pub struct Spi3Resource {
+    pins: SpiPins,
+}
+
+impl Spi3Resource {
+    /// 占用的实例（只读诊断）。
+    pub fn instance(&self) -> crate::platform::stm32h743::spi::Instance {
+        self.pins.instance
+    }
+
+    /// 片选引脚（只读诊断）。
+    pub fn cs_pin(&self) -> crate::platform::Pin {
+        self.pins.cs
+    }
+
+    /// SCK 引脚（只读诊断）。
+    pub fn sck_pin(&self) -> crate::platform::Pin {
+        self.pins.sck
+    }
+
+    /// MISO 引脚（只读诊断）。
+    pub fn miso_pin(&self) -> crate::platform::Pin {
+        self.pins.miso
+    }
+
+    /// MOSI 引脚（只读诊断）。
+    pub fn mosi_pin(&self) -> crate::platform::Pin {
+        self.pins.mosi
+    }
+
+    /// 板级默认配置（8 MHz、模式 0）。
+    pub fn default_cfg(&self) -> crate::platform::stm32h743::spi::Config {
+        self.pins.default_cfg
+    }
+
+    /// 只初始化并占用 SPI3 总线（PC10/PC11/PB2）；片选留给调用方。
+    pub fn into_bus(self, cfg: crate::platform::stm32h743::spi::Config) -> Result<Spi, HalError> {
+        Spi::init(self.pins.instance, self.pins.sck, self.pins.miso, self.pins.mosi, cfg)
+    }
+
+    /// 占用 SPI3 总线 + PA15 片选输出（初始高 = 未选中），返回 `(总线, 片选)`。
+    pub fn into_parts(
+        self,
+        cfg: crate::platform::stm32h743::spi::Config,
+    ) -> Result<(Spi, GpioOutput), HalError> {
+        let cs_pin = self.pins.cs;
+        let bus = self.into_bus(cfg)?;
+        let cs = GpioOutput::new(cs_pin, true)?;
+        Ok((bus, cs))
+    }
+
+    /// 独占式设备：总线 + PA15 片选（`CsSpiDevice`，`!Copy`，总线被 move 进设备）。
+    pub fn into_device(
+        self,
+        cfg: crate::platform::stm32h743::spi::Config,
+    ) -> Result<SpiDeviceCs, HalError> {
+        let (bus, cs) = self.into_parts(cfg)?;
+        Ok(spi_device(bus, cs))
+    }
+
+    /// 用板级默认配置（模式 0，8 MHz）取独占设备。
+    pub fn into_device_default(self) -> Result<SpiDeviceCs, HalError> {
+        let cfg = self.pins.default_cfg;
+        self.into_device(cfg)
+    }
 }
 
 // ---------------------------------------------------------------------------

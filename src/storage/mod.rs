@@ -45,6 +45,8 @@ pub mod nor;
 pub mod sd;
 #[cfg(feature = "storage-nand")]
 pub mod nand;
+#[cfg(feature = "storage-nand")]
+pub mod spi_nand;
 #[cfg(feature = "storage-params")]
 pub mod params;
 

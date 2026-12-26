@@ -83,6 +83,11 @@ selftest = []
 # 与 selftest 互斥（同时开会 compile_error，见 src/application.rs 顶部检查）。
 app = []
 
+# ---- 运行模式：XH-H743 的 W25N01GV（SPI3）文件读写演示 ----
+# 需要同时开 `app` + `board-xh-h743` + `storage-nand`：
+#   cargo build --release --no-default-features --features platform-stm32h743,hal,app,board-xh-h743,storage-nand,app-nand
+app-nand = []
+
 # ---- 运行模式：IWDG 负向测试（破坏性：停止喂狗 → 等 IWDG 硬件复位 → 复位后校验）----
 # 独立固件，**不进** 常规 selftest（那里只跑正向喂狗 `m7.iwdg_feed`）。
 # 构建：cargo build --release --no-default-features --features platform-stm32f405,iwdg-negative
