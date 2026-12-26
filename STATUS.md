@@ -112,7 +112,7 @@ P0–P6 已全部完成并推送 `release/1.0-completion`。后续若继续，�
 
 - `origin/main` 落后本地 `main` 20 个提交（本地 `main` 未推送，`main` 未被本轮改动）。
 - `release/1.0-completion` **已推送**（2026-12-26）：`git push -u origin release/1.0-completion` 成功，
-  `git ls-remote origin release/1.0-completion` = `7c97b3967d9cb03161653779a9dfb619510f51d0`（与本地 HEAD 一致）。
+  `git ls-remote origin release/1.0-completion` = `1c00a4580760acb415fa6e1be0aec4d62cb05709`（与本地 HEAD 一致；2026-12-26 增补 3 个提交：H743 SPI 两个 bug 修复 + W25N01GV 驱动/接线/实机演示 + 文档）。
   GitHub 给出创建 PR 提示：<https://github.com/NanoNM/KestrelOS/pull/new/release/1.0-completion>。
 - 该分支上的阶段提交：`69610ea`(P0) → `7ea8042`(P1) → `fd3480c`(P2) → `5159759`(P3) → `d0b4e2c`(P4)
   → `070b914`(P5) → `bd3c9d9`(P6) → `7c97b39`(收尾文档)。
