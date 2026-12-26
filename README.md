@@ -58,7 +58,7 @@ KestrelOS 是一个从零编写的 Rust `no_std` 实时操作系统内核，面�
 | QEMU mps2-an386 | Cortex-M4 | `platform-qemu-mps2-an386` | 内核功能、自测、应用运行 |
 | QEMU virt | RISC-V RV32IMAC | `platform-qemu-virt-riscv32` | 第二 ISA 内核回归、应用运行 |
 | STM32F407 | Cortex-M4F | `platform-stm32f407` | release/debug 实机自测、RTT、DWT 实时性探针 |
-| STM32H743 | Cortex-M7 | `platform-stm32h743` | release 实机验证、RTT、I2C1、BMP388 连续采样 |
+| STM32H743 | Cortex-M7 | `platform-stm32h743` | release 实机验证、RTT、I2C1、BMP388 连续采样；GPIO/USART/SPI/TIM/EXTI/IWDG/DMA/PWM/ADC/RTC 已实现并编译通过（**未实机验证**） |
 
 真实芯片验证使用 SEGGER J-Link、probe-rs 和 RTT。
 
@@ -69,6 +69,22 @@ KestrelOS 是一个从零编写的 Rust `no_std` 实时操作系统内核，面�
 - **STM32H743IIT6：** 启动、系统节拍、I2C1 和 BMP388 传感器连续采样验证。
 
 F407 的 DPS310 测试需要对应传感器实际连接；未连接传感器时的无应答不能作为驱动功能通过的证据。各平台的具体测试结论以 `STATUS.md` 和实机证据日志为准。
+
+### KestrelOS 1.0 说明（2026-12-26）
+
+- **验收口径**：1.0 以**代码实现 + 目标编译（含 release）+ 静态检查**为准，**不要求**接入真实外设、
+  烧录或实机运行。`COMPILE PASS` **不等于**硬件验证通过；未上机的能力一律标 `NOT VERIFIED`。
+- **内核**：完全自研（调度/时间/同步/IPC/资源回收/栈护栏/保护域切片），双 ISA（ARMv7-M、RV32IMAC）。
+  逐项定级见 [`docs/architecture/kernel-1.0-report.md`](docs/architecture/kernel-1.0-report.md)。
+- **串口**：自建 `Read/Write` trait 已删除，三个实现统一走 `embedded-io`
+  （见 [`docs/architecture/embedded-io-report.md`](docs/architecture/embedded-io-report.md)）。
+- **存储**：新增独立 `src/storage/`（SPI NOR + LittleFS、TF/SD + FAT32、NAND FTL + SEC-DED ECC +
+  坏块/磨损均衡、参数存储、统一 VFS）。架构见
+  [`docs/architecture/storage-design.md`](docs/architecture/storage-design.md)，用法见
+  [`docs/architecture/vfs-usage.md`](docs/architecture/vfs-usage.md)。
+- **支持矩阵与审计**：[`docs/architecture/support-matrix.md`](docs/architecture/support-matrix.md)、
+  [`docs/architecture/audit.md`](docs/architecture/audit.md)。
+- **独立接入**：`examples/standalone-app/` 是一个独立 Cargo 应用，只依赖 `kestrel` 的公开 API。
 
 ## 快速开始
 
@@ -390,6 +406,7 @@ src/
 │   ├── stm32h743/
 │   ├── qemu_mps2_an386/
 │   └── qemu_virt_riscv32/
+├── storage/               存储子系统（块设备 / LittleFS / FAT32 / NAND FTL / VFS / 参数）
 ├── rtt.rs                 RTT 协议
 ├── console.rs             控制台分发
 ├── runtime.rs             启动与运行时
