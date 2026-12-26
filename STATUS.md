@@ -55,7 +55,8 @@
 | 07 | STM32F407（selftest） | rc=0 | 同上 |
 | 08、09、11、13 | STM32H743（app / selftest / storage-all / cs-impl） | rc=0 | 同上 |
 | 14 | 独立 Cargo 应用 `examples/standalone-app` | rc=0 | 同上 |
-| release 构建 | 见 `docs/compile-matrix.md` §release（P6 产出） | 见该处 | `docs/evidence/compile-logs/summary` |
+| D00 | 默认 feature 构建（`--no-default-features` 反向：不带 feature 的裸库） | rc=0 | `docs/evidence/compile-logs/D00-default.log` |
+| R01–R07 | release 构建（RISC-V selftest / QEMU ARM selftest / F405 selftest / F407 selftest / H743 selftest / H743 storage-all / standalone app） | 全部 rc=0 | `docs/evidence/compile-logs/R0*.log`，汇总见 `SUMMARY.txt` |
 
 纯度为门禁，不随 1.0 改变：`./run.sh --check` 的 purity 段覆盖 kernel/arch/platform/hal/drivers/boards/applications
 分层约束（H7 新模块另有 grep 复核，见 `docs/architecture/audit.md` §4）。
@@ -67,17 +68,18 @@
 | P0 | 仓库状态与架构审计 | **完成** | `docs/architecture/audit.md`、`docs/architecture/support-matrix.md`、本文件 |
 | P1 | Kernel 1.0 完整性收尾（K1–K12 与 KI 逐项定级） | **完成** | `docs/architecture/kernel-1.0-report.md` |
 | P2 | F4/H7 Platform/HAL/Board/Driver 完善 | **完成**（PWM/ADC/RTC 已实现并编译通过，均未实机验证） | `docs/architecture/stm32-peripherals-p2-20261226.md`、`f4-h7-support-matrix.md`、`support-matrix.md` §2–§3 |
-| P3 | 成熟组件整合 + embedded-io 改造 | 改造已完成（`6038282`）；组件复核见报告 | `embedded-io-report.md`、`dependency-selection.md` |
-| P4 | TF/NOR/NAND/VFS 架构 | 实现已完成、有 QEMU 行为自测；文档在补 | `storage-design.md`、`vfs-usage.md` |
-| P5 | 精简与独立接入 | 独立应用已存在（`examples/standalone-app`） | 该目录 + README/架构文档 |
-| P6 | 全目标编译验收（含 release） | 待跑 | `docs/compile-matrix.md`、`docs/evidence/compile-logs/` |
+| P3 | 成熟组件整合 + embedded-io 改造 | **完成**（改造 `6038282`；11 个候选组件逐项复核，bitflags/static_cell 判未采用并列出理由） | `docs/architecture/embedded-io-report.md`、`docs/dependency-selection.md` §6 |
+| P4 | TF/NOR/NAND/VFS 架构 | **完成**（TF FAT32 / SPI NOR LittleFS / NAND SEC-DED+FTL / VFS 均已实现，QEMU 内存介质自测 8 项通过；真实器件 NOT VERIFIED） | `docs/architecture/storage-design.md`、`docs/architecture/vfs-usage.md` |
+| P5 | 精简与独立接入 | **完成**（删死 feature `storage-selftest-nor`；独立 Cargo 应用 `examples/standalone-app` 仅以 path 依赖引用本仓库，debug/release 均编译通过） | 该目录 + `README.md`、`docs/architecture/vfs-usage.md` |
+| P6 | 全目标编译验收（含 release） | **完成**（D00 + 01–15 + R01–R07 共 23 组全部 rc=0；仅允许 unused 类警告，未删任何预留结构） | `docs/compile-matrix.md`、`docs/evidence/compile-logs/`（含 `SUMMARY.txt`） |
 
 ## 5. 各层现状（一句话版，明细见 `docs/architecture/support-matrix.md`）
 
 - **Kernel**：任务/调度/IPC/时间/内存/保护域均已实现并双 ISA 编译；逐项定级见 P1 报告。
-- **Platform**：STM32F4 完整（GPIO/I2C/SPI/UART/TIM/DMA/EXTI/IWDG）；STM32H743 有 GPIO/I2C/UART/SPI/TIM/EXTI/IWDG/DMA/Clock，
-  **PWM/ADC/RTC 两芯片都未实现**，H7 的 400 MHz VOS0 未实现。
-- **HAL**：GPIO/EXTI/UART(embedded-io)/SPI/I2C/DMA/TIM/WDG/Delay/Clock 全部实现；PWM/ADC 未实现。
+- **Platform**：STM32F4 与 STM32H743 都覆盖 GPIO/I2C/SPI/UART/TIM/PWM/ADC/RTC/EXTI/IWDG/DMA/Clock（P2 补齐 PWM/ADC/RTC）；
+  H7 的 400 MHz VOS0 仍未实现。
+- **HAL**：GPIO/EXTI/UART(embedded-io)/SPI/I2C/DMA/TIM/PWM(`embedded-hal` 1.0 `SetDutyCycle`)/ADC/RTC/WDG/Delay/Clock 全部实现。
+  新外设（PWM/ADC/RTC 及 H7 各外设）**均未实机验证**。
 - **Board**：`kestrel_f405`、`XHH743`（只描述 I2C1，其余接线未知不虚构）、`qemu_mock`。
 - **Driver**：`jedec_id`、`dps310`、`bmp388`（用户自写，保留原样）。
 - **Storage**：SPI NOR + LittleFS、TF/SD + FAT32、NAND FTL（SEC-DED + 坏块 + 磨损均衡）、参数存储、VFS 全部实现，
@@ -99,7 +101,8 @@
 
 ## 8. 下一步（按任务书）
 
-P1 定级 → P2 补 PWM/ADC/RTC 与 H7 中断 → P3 组件复核 → P4 VFS 文档 → P5 精简 → P6 全目标 release 编译 → 推送 `release/1.0-completion`。
+P0–P6 已全部完成并推送 `release/1.0-completion`。后续若继续，建议顺序：① 有探针后按 `docs/architecture/support-matrix.md` §7 逐项做实机验证（当前全部 NOT VERIFIED）；
+② 修 F407 release selftest FAIL；③ 补 H7 400 MHz VOS0；④ 飞控业务（PWM/DShot/RC/姿态）为 DEFERRED。
 
 ## 9. 远端状态
 

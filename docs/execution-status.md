@@ -1,5 +1,9 @@
 # 执行状态与交接（KestrelOS 收尾任务，2026-12-26）
 
+> **注意（2026-12-26 1.0 收尾后）**：本文件记录的是 Task 3/Task 4 阶段的过程状态，**已不再是权威入口**。
+> 1.0 的口径、进度与验证结论以 [`STATUS.md`](../STATUS.md) 为唯一权威；架构结论见 `docs/architecture/`。
+> 当前工作在分支 `release/1.0-completion`（P0–P6 已完成并推送）。
+
 > 用途：上下文不足/任务中断后恢复时先读本文件，再 `git status` / `git log -1`。
 > 当前分支 `main`，本地领先 `origin/main` 若干提交（见 `git log --oneline origin/main..HEAD`），
 > 用户未要求推送前不要 push。
