@@ -106,6 +106,29 @@ neg-stack-overflow = ["negative"]
 # KI-034（仅 ARMv7-M）：未定义指令触发 UsageFault → 诊断处理器打印 FAIL-FAST 后停机
 neg-usage-fault = ["negative"]
 
+# ---- 存储子系统（Task 4）：块设备 / 文件系统 / VFS / NAND 管理 ----
+# 全部是**可选**依赖：不打开下面的 feature 时，整个 `src/storage/` 不参与编译，
+# 默认（QEMU ARM）与全部硬件目标的行为完全不变。选型与许可证见
+# `docs/architecture/storage-design.md` 与 `docs/dependency-selection.md`。
+#   storage          ：统一块设备抽象 + RAM NOR 模拟 + VFS + 参数存储（无文件系统）
+#   storage-nor      ：SPI NOR 驱动 + LittleFS 文件系统引擎（littlecore-littlefs-core）
+#   storage-sdcard   ：TF/SD 卡 SPI 驱动 + FAT32 文件系统引擎（embedded-sdmmc）
+#   storage-nand     ：NAND 介质抽象 + ECC + 坏块管理 + 磨损均衡（自研管理，无第三方 NAND 库）
+storage = ["dep:embedded-storage", "dep:heapless", "hal"]
+storage-nor = ["storage", "dep:littlecore-littlefs-core"]
+storage-sdcard = ["storage", "dep:embedded-sdmmc"]
+storage-nand = ["storage"]
+# 参数存储：用 postcard + serde 做无堆序列化（M13 参数存储的落地方式）
+storage-params = ["storage", "dep:postcard", "dep:serde"]
+# 一键全开（存储子系统验收用）
+storage-all = ["storage-nor", "storage-sdcard", "storage-nand", "storage-params"]
+
+# ---- Task 3：串口字节流接口改用 embedded-io（取代自建 hal::serial::Read/Write）----
+io = ["dep:embedded-io", "hal"]
+
+# ---- Task 3：critical-section 适配（让第三方 crate 用到的 critical-section 走本内核临界区）----
+cs-impl = ["dep:critical-section"]
+
 # 依赖全部是可选的：只有对应架构 feature 打开时才会被编译和链接。
 # RISC-V 端口刻意不依赖任何第三方 crate（启动、陷阱、串口都是本项目自己写的），
 # 这样"第二个 ISA 能跑通"证明的是内核抽象本身，而不是某个现成框架。
@@ -115,6 +138,21 @@ cortex-m = { version = "0.7.7", optional = true }
 # `src/arch/armv7m/irq.rs` 提供自己的向量区（全部指向统一分发器 + handler 注册表）。
 cortex-m-rt = { version = "0.7.5", optional = true, features = ["device"] }
 embedded-hal = { version = "1.0.0", optional = true }
+# Task 3：标准字节流 trait（Read/Write/Seek）。应用层与驱动层只用它，不再用自建串口 trait。
+embedded-io = { version = "0.7", optional = true }
+# Task 3：让第三方 crate 用到的 critical-section 落到本内核的临界区实现（见 src/critical.rs）。
+critical-section = { version = "1.2", optional = true }
+# Task 4：标准块设备 / NOR Flash trait（ReadNorFlash / NorFlash）。
+embedded-storage = { version = "0.3", optional = true }
+# Task 4：无堆容器（VFS 路径与目录项名字）。
+heapless = { version = "0.9", optional = true }
+# Task 4：LittleFS v2 的纯 Rust no_std 实现（官方 C 版需要 arm-none-eabi-gcc，本仓库不引入 C 工具链）。
+littlecore-littlefs-core = { version = "0.1", optional = true, default-features = false, features = ["bounded-rw"] }
+# Task 4：SD 卡 SPI 模式驱动 + FAT32（含长文件名、目录/文件读写删）。
+embedded-sdmmc = { version = "0.10", optional = true, default-features = false }
+# Task 4：参数存储的无堆序列化。
+postcard = { version = "1.1", optional = true, default-features = false }
+serde = { version = "1", optional = true, default-features = false }
 
 # 裸机固件没有 unwind 运行时；panic 一律直接停机（由 src/lib.rs 的 panic handler 打印后停机）。
 [profile.dev]

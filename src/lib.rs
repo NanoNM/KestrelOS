@@ -43,6 +43,11 @@ pub mod arch;
 #[cfg(feature = "hal")]
 pub mod hal;
 
+/// 存储子系统（Task 4）：统一块设备抽象、文件系统引擎（LittleFS / FAT32）、NAND 管理、VFS。
+/// 与 Kernel 独立：Kernel 不依赖本模块，本模块只使用内核已公开的同步/节拍能力。
+#[cfg(feature = "storage")]
+pub mod storage;
+
 // ---------------------------------------------------------------------------
 // Board feature 约束（M1.1）：一次构建只能选一个 Board；mock 板不能用于硬件；
 // app 构建必须显式选 Board（错误信息直接指出该选哪个 feature）。
