@@ -52,6 +52,35 @@
 | 分层纯度 | kernel/arch 不引用 HAL/平台/板；platform 不引用 board；hal 不引用 board；drivers 不引用寄存器；storage 不引用平台（见 `docs/architecture/audit.md` §4；`./run.sh --check` 的 purity 段另作门禁） |
 | 警告 | 允许合理的 unused warning（任务书 §八）；**没有**为消除警告删除保留结构。P6 日志里记录各组合的 warning 计数（见各日志末尾的 `generated N warnings`） |
 
+### 3.1 警告统计（P6 实测）
+
+下表为 23 组日志里 `warning:` 行数与 cargo 末尾 `generated N warnings` 的实测值（同一组合可能多次输出，取计数最大者）。
+**没有为消除警告而删除任何预留结构**；未使用的 `pub` 项、预留枚举变体、只读诊断入口一律保留。
+
+| 组合 | `warning:` 行数 | `generated N warnings` |
+| --- | --- | --- |
+| D00 默认 feature | 0 | 无（0） |
+| 01 / 02 / 03 RISC-V | 6 | 5 |
+| 04 QEMU ARM selftest | 0 | 无（0） |
+| 05 / 06 F405 app / selftest | 35 | 34 |
+| 07 F407 selftest | 32 | 31 |
+| 08 H743 app | 9 | 8 |
+| 09 / 13 H743 selftest / cs-impl | 5 | 4 |
+| 10 F405 storage-all | 65 | 64 |
+| 11 H743 storage-all | 39 | 38 |
+| 12 F405 cs-impl | 35 | 34 |
+| 14 / R07 standalone app | 33 | 32 |
+| 15 QEMU ARM selftest+storage-all | 31 | 30 |
+| R01 RISC-V selftest rel | 6 | 5 |
+| R02 QEMU ARM selftest rel | 0 | 无（0） |
+| R03 F405 selftest rel | 35 | 34 |
+| R04 F407 selftest rel | 32 | 31 |
+| R05 H743 selftest rel | 5 | 4 |
+| R06 H743 storage-all rel | 39 | 38 |
+
+警告类别以 `unused` 为主（未使用的常量/函数/枚举变体/字段、未读的赋值），另有存储/外设模块里
+"预留但 1.0 未接线"的 `dead_code`。**没有**编译错误（`rc=0` 全部 23 组）。
+
 ## 4. 与旧版矩阵的差异
 
 - 旧版（Task 1/4 阶段）只列 13 组 debug 组合；本版新增：
