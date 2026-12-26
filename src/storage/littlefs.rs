@@ -37,7 +37,7 @@ use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
 use littlefs_rust_core::{
     LFS_ERR_CORRUPT, LFS_ERR_EXIST, LFS_ERR_INVAL, LFS_ERR_IO, LFS_ERR_ISDIR, LFS_ERR_NAMETOOLONG,
     LFS_ERR_NOATTR, LFS_ERR_NOENT, LFS_ERR_NOMEM, LFS_ERR_NOSPC, LFS_ERR_NOTDIR, LFS_ERR_NOTEMPTY,
-    Lfs, LfsConfig, LfsInfo,
+    Lfs, LfsConfig, LfsFileConfig, LfsInfo,
 };
 
 /// LittleFS 的块大小（与 `embedded-storage` 的擦除块一致）。
@@ -117,6 +117,43 @@ impl<D: ReadNorFlash + NorFlash> NorStorage for D {
 /// C 回调里的设备上下文。
 struct LfsContext<D: NorStorage> {
     dev: D,
+}
+
+/// 打开文件所需调用方缓存的容器（`lfs_file_opencfg`）。
+///
+/// littlefs 的 `lfs_file_open` 走 `lfs_malloc(cache_size)`；本仓库没有堆，所以改用
+/// `lfs_file_opencfg` + 这块**静态**缓存。`LfsFileConfig` 必须比打开的文件活得久
+/// （核心库保存它的裸指针），因此它同时是静态的。
+///
+/// 边界（如实）：这是一块**全卷共享**的缓存，同一时刻只允许一个文件处于打开状态——
+/// 这正是 `vfs::Vfs` 锁内的语义（所有文件 I/O 串行）。若将来要多挂载点并行，需要按卷
+/// 各自持有缓存。
+struct FileIo {
+    buf: [u8; CACHE],
+    cfg: LfsFileConfig,
+}
+
+/// 全局文件缓存容器（一次性初始化）。
+static FILE_IO: super::StaticCell<FileIo> = super::StaticCell::new();
+
+/// 取（必要时初始化）静态文件缓存配置指针。
+fn file_cfg() -> Result<&'static LfsFileConfig, StorageError> {
+    let io = FILE_IO
+        .init(FileIo {
+            buf: [0; CACHE],
+            cfg: LfsFileConfig {
+                buffer: core::ptr::null_mut(),
+                attrs: core::ptr::null_mut(),
+                attr_count: 0,
+            },
+        })
+        .or_else(|| FILE_IO.get_mut())
+        .ok_or(StorageError::Io(0x30))?;
+    if io.cfg.buffer.is_null() {
+        // 用静态位置的地址填指针（不能用临时变量的地址，结构会移动）。
+        io.cfg.buffer = io.buf.as_mut_ptr() as *mut c_void;
+    }
+    Ok(&io.cfg)
 }
 
 /// littlefs 读回调。
@@ -216,6 +253,7 @@ pub struct LittleFs<D: NorStorage> {
     block_count: u32,
     mounted: bool,
     format_calls: u32,
+    block_cycles: i32,
 }
 
 impl<D: NorStorage> LittleFs<D> {
@@ -235,7 +273,11 @@ impl<D: NorStorage> LittleFs<D> {
             prog_size: PROG_SIZE,
             block_size: BLOCK_SIZE,
             block_count,
-            block_cycles: 500,
+            // 见 KI-039：`block_cycles > 0` 会在 debug 构建里触发上游移植的
+            // `lfs_alignup` u32 溢出（新擦除块的 `rev = 0xFFFFFFFF`）。默认 `-1`（关闭磨损
+            // 均衡），与上游测试 harness（`tests/common/mod.rs`）一致；该 crate 断言
+            // `block_cycles != 0`。release 构建可用 [`LittleFs::with_block_cycles`] 打开。
+            block_cycles: -1,
             cache_size: CACHE as u32,
             lookahead_size: LOOKAHEAD as u32,
             compact_thresh: u32::MAX,
@@ -258,7 +300,24 @@ impl<D: NorStorage> LittleFs<D> {
             block_count,
             mounted: false,
             format_calls: 0,
+            block_cycles: -1,
         })
+    }
+
+    /// 设置磨损均衡周期（`block_cycles`，`<= 0` = 关闭）。
+    ///
+    /// **debug 构建不要开**：`littlefs-rust-core 0.1` 的 `lfs_alignup(dir->rev, ...)` 在
+    /// 新擦除块（`rev = 0xFFFFFFFF`）上会 u32 溢出 panic（KI-039）。release 构建下与上游 C
+    /// 行为一致（无符号回绕）。
+    pub fn with_block_cycles(mut self, block_cycles: i32) -> Self {
+        self.block_cycles = block_cycles;
+        self.cfg.block_cycles = block_cycles;
+        self
+    }
+
+    /// 当前 `block_cycles`（`<= 0` = 关闭磨损均衡；该 crate 不接受 0，关闭用 `-1`）。
+    pub fn block_cycles(&self) -> i32 {
+        self.block_cycles
     }
 
     /// 格式化并挂载（卷上原有数据全部丢弃）。
@@ -300,9 +359,16 @@ impl<D: NorStorage> LittleFs<D> {
         self.cfg.read_buffer = self.read_buf.as_mut_ptr() as *mut c_void;
         self.cfg.prog_buffer = self.prog_buf.as_mut_ptr() as *mut c_void;
         self.cfg.lookahead_buffer = self.lookahead_buf.as_mut_ptr() as *mut c_void;
-        // `Lfs.cfg` 是核心库保存的配置指针；结构移动后必须重设。
+        // 核心库在挂载时会把配置里的三个缓冲地址**复制进 `Lfs` 自身**：
+        // `rcache.buffer` / `pcache.buffer` / `lookahead.buffer`。结构一旦被移动，
+        // 这三个指针就指向旧的栈地址（症状：BusFault，BFAR 是垃圾值，KI-039）。
+        // 所以每次进核心库前把它们一并刷新到本结构的静态缓冲上。
         unsafe {
-            (*self.fs.as_mut_ptr()).cfg = &self.cfg as *const LfsConfig;
+            let fs = self.fs.as_mut_ptr();
+            (*fs).cfg = &self.cfg as *const LfsConfig;
+            (*fs).rcache.buffer = self.read_buf.as_mut_ptr();
+            (*fs).pcache.buffer = self.prog_buf.as_mut_ptr();
+            (*fs).lookahead.buffer = self.lookahead_buf.as_mut_ptr();
         }
     }
 
@@ -342,9 +408,16 @@ impl<D: NorStorage> LittleFs<D> {
         self.ensure_mounted()?;
         self.prepare();
         let (cpath, _) = path_c(path)?;
+        let cfg = file_cfg()? as *const LfsFileConfig;
         let mut file = MaybeUninit::<littlefs_rust_core::LfsFile>::zeroed();
         let rc = unsafe {
-            littlefs_rust_core::lfs_file_open(self.lfs(), file.as_mut_ptr(), cpath.as_ptr(), flags)
+            littlefs_rust_core::lfs_file_opencfg(
+                self.lfs(),
+                file.as_mut_ptr(),
+                cpath.as_ptr(),
+                flags,
+                cfg,
+            )
         };
         if rc < 0 {
             return Err(map_lfs_error(rc));

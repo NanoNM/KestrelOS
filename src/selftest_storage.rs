@@ -45,8 +45,8 @@ static VFS_ENGINE: StaticCell<
 // （且在 `storage` feature 未开时这个数字被 `api.task_stats_snapshot` 断言绑死）。
 // 因此存储自测在**自己的任务**里跑：`PROBE_STACK` 16 KiB 静态栈，结果用位图回报。
 
-/// 探测任务栈（仅自测固件；16 KiB）。
-static PROBE_STACK: crate::arch::TaskStack<4096> = crate::arch::TaskStack::new();
+/// 探测任务栈（仅自测固件；32 KiB——LittleFS 核心的目录提交递归较深，16 KiB 实测会溢出）。
+static PROBE_STACK: crate::arch::TaskStack<8192> = crate::arch::TaskStack::new();
 /// 结果位图：bit i = 第 i 个存储断言通过。
 static RESULT_BITS: AtomicU32 = AtomicU32::new(0);
 /// 探测任务是否已跑完。
@@ -215,9 +215,25 @@ fn littlefs_ok() -> bool {
         let cfg_size = fs2.size("/cfg/b.bin")?;
         let remount_ok = cfg_size == 3 && matches!(fs2.stat("/hello.txt"), Err(StorageError::NotFound));
         drop(fs2);
-        Ok(read_ok && rename_ok && dir_ok && n2 == 1 && size_ok && removed && gone && io_ok && remount_ok)
+        let ok = read_ok
+            && rename_ok
+            && dir_ok
+            && n2 == 1
+            && size_ok
+            && removed
+            && gone
+            && io_ok
+            && remount_ok;
+        crate::kprintln!(
+            "  [diag] lfs read={} rename={} dir={} append={} size={} removed={} gone={} io={} remount={}",
+            read_ok, rename_ok, dir_ok, n2 == 1, size_ok, removed, gone, io_ok, remount_ok
+        );
+        Ok(ok)
     })();
 
+    if let Err(e) = &ok {
+        crate::kprintln!("  [diag] lfs err={:?}", e);
+    }
     matches!(ok, Ok(true))
 }
 
@@ -269,7 +285,19 @@ fn vfs_ok() -> bool {
         // 卸载
         vfs.unmount("nor").map_err(vfs_err)?;
         let unmounted_ok = vfs.mount_count() == 0 && matches!(vfs.stat("nor:/cfg"), Err(crate::storage::VfsError::NotMounted));
-        Ok(path_rules && read_ok && seek_ok && handle_dead && dir_ok && stat_ok && ro_reject && unmounted_ok)
+        let ok = path_rules
+            && read_ok
+            && seek_ok
+            && handle_dead
+            && dir_ok
+            && stat_ok
+            && ro_reject
+            && unmounted_ok;
+        crate::kprintln!(
+            "  [diag] vfs path={} read={} seek={} dead={} dir={} stat={} ro={} unmount={}",
+            path_rules, read_ok, seek_ok, handle_dead, dir_ok, stat_ok, ro_reject, unmounted_ok
+        );
+        Ok(ok)
     })();
 
     matches!(ok, Ok(true))
