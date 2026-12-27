@@ -1,0 +1,5 @@
+﻿== Timer/PWM P3 第一段：Output Compare / PWM Input / Encoder 平台层原语（仅编译，未实机）
+组合 features=platform-stm32h743,hal,selftest,board-xh-h743 rc=0
+组合 features=platform-stm32f405,hal,selftest,board-kestrel-f405 rc=0
+组合 features=platform-stm32h743,hal,app,board-xh-h743,app-pwm rc=0
+组合 features=platform-qemu-mps2-an386,hal,selftest,board-qemu-mock rc=0

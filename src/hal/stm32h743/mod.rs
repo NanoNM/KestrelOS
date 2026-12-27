@@ -30,6 +30,8 @@
 mod adc;
 mod delay;
 mod dma;
+/// DMA 安全缓冲区（M1-1：32 字节对齐 + 缓存维护钩子）。
+pub mod dma_buffer;
 mod gpio;
 mod i2c;
 mod irq;
@@ -46,7 +48,15 @@ pub use dma::DmaMem2Mem;
 pub use gpio::{GpioInput, GpioOutput};
 pub use i2c::I2c;
 pub use irq::{exti_clear_pending, ExtiInput, IrqLine};
+mod timer_p3;
 pub use pwm::{PwmChannel, PWM_MAX_DUTY};
+pub use timer_p3::{CaptureChannel, CompareChannel};
+mod timer_p3b;
+pub use timer_p3b::{EncoderChannel, OnePulseChannel, PwmInputChannel, SyncMaster};
+mod timer_irq;
+pub use timer_irq::TimerUpdateIrq;
+mod timer_dma;
+pub use timer_dma::TimerDmaBinding;
 pub use serial::Serial;
 pub use rtc::Rtc;
 pub use spi::{spi_device, Spi, SpiDeviceCs};

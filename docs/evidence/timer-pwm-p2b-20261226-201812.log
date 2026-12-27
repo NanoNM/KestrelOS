@@ -1,0 +1,7 @@
+﻿== Timer/PWM P2 第二批（PwmChannel 重写：多通道共享周期/Busy 冲突/极性/安全停止）
+组合 features=platform-stm32f405,hal,selftest,board-kestrel-f405 rc=0
+组合 features=platform-stm32f407,hal,app,board-kestrel-f405 rc=0
+组合 features=platform-stm32h743,hal,selftest,board-xh-h743 rc=0
+组合 features=platform-stm32h743,hal,app,board-xh-h743 rc=0
+组合 features=platform-qemu-mps2-an386,hal,selftest,board-qemu-mock rc=0
+组合 features=platform-qemu-virt-riscv32,selftest rc=101

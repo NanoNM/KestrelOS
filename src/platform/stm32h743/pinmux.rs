@@ -170,6 +170,117 @@ pub fn af_for_usart(usart: Usart, tx: Pin, rx: Pin) -> Option<u8> {
 // SPI（主机，模式 0–3）
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// TIM（定时器通道引脚）—— 按**引脚**核对 AF，不按实例推断
+// ---------------------------------------------------------------------------
+
+/// 定时器实例（与 `platform::stm32h743::timer::Instance` 的通道用途相关的子集）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tim {
+    /// TIM1（高级定时器）。
+    Tim1,
+    Tim2,
+    Tim5,
+    Tim15,
+}
+
+/// 通道号（1..=4）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TimChannel {
+    Ch1,
+    Ch2,
+    Ch3,
+    Ch4,
+}
+
+/// `(tim, channel, pin)` 的复用功能号；不在已核对表里 → `None`。
+///
+/// 依据：ST **STM32H743 数据手册（DS12110）AF 表第 89 页**逐行核对（每行 AF0..AF15 共 16 列）：
+///
+/// | 引脚 | AF | 信号 |
+/// | --- | --- | --- |
+/// | PA0 | 1 | TIM2_CH1 / TIM2_ETR |
+/// | PA1 | 1 | TIM2_CH2 |
+/// | PA2 | 1 | TIM2_CH3 |
+/// | **PA3** | **1** | **TIM2_CH4**（首个实机 PWM 引脚，设计书 §八） |
+/// | PA3 | 2 | TIM5_CH4 |
+/// | PA3 | 4 | TIM15_CH2 |
+///
+/// **未列入的引脚一律返回 `None`**（宁缺勿猜）：后续每加一个引脚都要按同一页表核对后再登记。
+pub fn af_for_tim(inst: Tim, channel: TimChannel, pin: Pin) -> Option<u8> {
+    use TimChannel::*;
+    match (inst, channel) {
+        (Tim::Tim2, Ch1) if is(pin, Port::A, 0) => Some(1),
+        (Tim::Tim2, Ch2) if is(pin, Port::A, 1) => Some(1),
+        (Tim::Tim2, Ch3) if is(pin, Port::A, 2) => Some(1),
+        (Tim::Tim2, Ch4) if is(pin, Port::A, 3) => Some(1),
+        (Tim::Tim5, Ch1) if is(pin, Port::A, 0) => Some(2),
+        (Tim::Tim5, Ch2) if is(pin, Port::A, 1) => Some(2),
+        (Tim::Tim5, Ch4) if is(pin, Port::A, 3) => Some(2),
+        (Tim::Tim15, Ch2) if is(pin, Port::A, 3) => Some(4),
+        // TIM1（高级）：PA8 = TIM1_CH1 / AF1（H743 数据手册 AF 表第 89 页）。
+        (Tim::Tim1, Ch1) if is(pin, Port::A, 8) => Some(1),
+        (Tim::Tim1, Ch2) if is(pin, Port::A, 9) => Some(1),
+        (Tim::Tim1, Ch3) if is(pin, Port::A, 10) => Some(1),
+        (Tim::Tim1, Ch4) if is(pin, Port::A, 11) => Some(1),
+        _ => None,
+    }
+}
+
+/// 把 `timer::Instance` / `timer::Channel` 映射到本模块的 [`Tim`] / [`TimChannel`] 并查表。
+///
+/// 只覆盖已核对过的实例（TIM2/TIM5/TIM15 的部分通道）；其它实例返回 `None`。
+pub fn af_for_tim_instance(
+    inst: crate::platform::stm32h743::timer::Instance,
+    channel: crate::platform::stm32h743::timer::Channel,
+    pin: Pin,
+) -> Option<u8> {
+    use crate::platform::stm32h743::timer::{Channel, Instance};
+    let t = match inst {
+        Instance::Tim2 => Tim::Tim2,
+        Instance::Tim5 => Tim::Tim5,
+        Instance::Tim1 => Tim::Tim1,
+        _ => return None,
+    };
+    let c = match channel {
+        Channel::Ch1 => TimChannel::Ch1,
+        Channel::Ch2 => TimChannel::Ch2,
+        Channel::Ch3 => TimChannel::Ch3,
+        Channel::Ch4 => TimChannel::Ch4,
+    };
+    af_for_tim(t, c, pin)
+}
+
+/// 高级定时器的**互补**引脚查表（`CHxN`）。
+///
+/// 只登记已按数据手册 AF 表逐列核对过的：TIM1_CH1N ∈ PA7 = AF1（第 89 页）。
+/// 表外引脚一律 `None`（宁缺势猜）。
+pub fn af_for_tim_complementary(
+    inst: crate::platform::stm32h743::timer::Instance,
+    channel: crate::platform::stm32h743::timer::Channel,
+    pin: Pin,
+) -> Option<u8> {
+    use crate::platform::stm32h743::timer::{Channel, Instance};
+    match (inst, channel) {
+        (Instance::Tim1, Channel::Ch1) if is(pin, Port::A, 7) => Some(1),
+        _ => None,
+    }
+}
+
+/// 高级定时器的 **Break 输入**引脚查表（`BKIN`）。
+///
+/// 只登记已按数据手册 AF 表第 89 页核对过的：TIM1_BKIN ∈ PA6 = AF1。
+pub fn af_for_tim_break(
+    inst: crate::platform::stm32h743::timer::Instance,
+    pin: Pin,
+) -> Option<u8> {
+    use crate::platform::stm32h743::timer::Instance;
+    match inst {
+        Instance::Tim1 if is(pin, Port::A, 6) => Some(1),
+        _ => None,
+    }
+}
+
 /// SPI 实例（与 `platform::stm32h743::spi::Instance` 对应）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Spi {

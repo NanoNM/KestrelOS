@@ -65,6 +65,10 @@ pub enum Peripheral {
     Tim3,
     Tim4,
     Tim5,
+    /// TIM1（高级定时器，APB2ENR bit0；**未实机验证**）。
+    Tim1,
+    /// TIM8（高级定时器，APB2ENR bit1；**未实机验证**）。
+    Tim8,
 
     Dma1,
     Dma2,
@@ -116,6 +120,9 @@ impl Peripheral {
             Peripheral::Tim3 => (APB1LENR, APB1LRSTR, 1 << 1),
             Peripheral::Tim4 => (APB1LENR, APB1LRSTR, 1 << 2),
             Peripheral::Tim5 => (APB1LENR, APB1LRSTR, 1 << 3),
+            // TIM1/TIM8 → APB2ENR bit0/bit1（H743 CMSIS 头 RCC_APB2ENR_TIM1EN/TIM8EN）。
+            Peripheral::Tim1 => (APB2ENR, APB2RSTR, 1 << 0),
+            Peripheral::Tim8 => (APB2ENR, APB2RSTR, 1 << 1),
         })
     }
 
@@ -179,6 +186,7 @@ impl Peripheral {
             Peripheral::Usart1 | Peripheral::Usart6 => Bus::Apb2,
             Peripheral::I2c4 | Peripheral::Spi6 => Bus::Apb4,
             Peripheral::Tim2 | Peripheral::Tim3 | Peripheral::Tim4 | Peripheral::Tim5 => Bus::Apb1,
+            Peripheral::Tim1 | Peripheral::Tim8 => Bus::Apb2,
             Peripheral::Adc1 | Peripheral::Adc2 => Bus::Ahb1,
         }
     }

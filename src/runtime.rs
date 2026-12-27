@@ -76,6 +76,42 @@ pub fn boot() -> ! {
         feature = "selftest"
     ))]
     {
+        // M1-4 故障注入（仅专用构建，见 `Cargo.toml` 的 `m1-fault-inject-*`）：
+        // 刻意触发一个不可恢复的故障，用于验证「故障处理器打印 + 现场记录」路径。
+        // 这两个开关会克制后续 selftest：因为故障会停机（`console::halt`）。
+        #[cfg(feature = "m1-fault-inject-bus")]
+        {
+            crate::kprintln!("[m1-fault-inject] 触发 BusFault：读未映射地址 0x6000_0000");
+            // SAFETY: 故意访问未映射地址；预期结果是 BusFault → FAIL-FAST + 停机。
+            unsafe {
+                let p = 0x6000_0000 as *const u32;
+                let v = core::ptr::read_volatile(p);
+                crate::kprintln!("!! 未触发 BusFault（读回 {:#x}）", v);
+            }
+            crate::console::halt()
+        }
+        #[cfg(all(feature = "m1-fault-inject-usage", not(feature = "m1-fault-inject-bus")))]
+        {
+            crate::kprintln!("[m1-fault-inject] 触发 UsageFault：执行永久未定义指令 UDF");
+            // SAFETY: 故意执行未定义指令；预期 UsageFault(UNDEFINSTR) → FAIL-FAST + 停机。
+            unsafe {
+                core::arch::asm!(".short 0xde00", options(noreturn));
+            }
+        }
+        #[cfg(feature = "m1-fault-inject-hard")]
+        {
+            crate::kprintln!("[m1-fault-inject] 触发 HardFault：先关掉 USGFAULTENA，再执行 UDF（故障升级）");
+            // 关 SHCSR.USGFAULTENA（bit18）→ UDF 不能被 UsageFault 处理器接住 → 升级为 HardFault
+            // （HFSR.FORCED=1）。用来看 HardFault 处理器的打印与「压栈 PC」记录是否可用。
+            const SHCSR: *mut u32 = 0xE000_ED24 as *mut u32;
+            // SAFETY: SHCSR 是 System Handler Control and State Register（内核私有）。
+            unsafe {
+                let v = core::ptr::read_volatile(SHCSR);
+                core::ptr::write_volatile(SHCSR, v & !(1 << 18));
+                core::arch::asm!(".short 0xde00", options(noreturn));
+            }
+        }
+        #[cfg(not(any(feature = "m1-fault-inject-bus", feature = "m1-fault-inject-usage")))]
         crate::selftest::start()
     }
     #[cfg(all(

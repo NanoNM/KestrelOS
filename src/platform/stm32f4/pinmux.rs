@@ -123,3 +123,173 @@ pub const fn af_for_spi(_inst: Spi) -> u8 {
 pub const fn af_for_i2c(_inst: I2c) -> u8 {
     4
 }
+
+// ---------------------------------------------------------------------------
+// TIMER-PWM-FINAL-001 P5：Timer 引脚 AF 表（F405/F407）
+//
+// 依据：ST **STM32F405xx/STM32F407xx 数据手册 DS8626 Rev 12，Table 9 “Alternate function
+// mapping”**（PDF 第 64–66 页，Port A / Port B / Port C），逐行按 AF0..AF15 共 16 列核对。
+// 表头（AF 列含义）：
+//   AF1 = TIM1/TIM2、AF2 = TIM3/4/5、AF3 = TIM8/9/10/11。
+// 只登记**已逐列核对过**且 LQFP64 封装实际引出（ST open pin data
+// `STM32F405RGTx.xml`，64 引脚）的引脚；表外一律 `None`（宁缺勿猜）。
+//
+// | 引脚 | AF | 信号（DS8626 Table 9 原文） |
+// | --- | --- | --- |
+// | PA0 | 1 / 2 | TIM2_CH1_ETR / TIM5_CH1 |
+// | PA1 | 1 / 2 | TIM2_CH2 / TIM5_CH2 |
+// | PA2 | 1 / 2 | TIM2_CH3 / TIM5_CH3 |
+// | PA3 | 1 / 2 | TIM2_CH4 / TIM5_CH4 |
+// | PA6 | 1 / 2 / 3 | TIM1_BKIN / TIM3_CH1 / TIM8_BKIN |
+// | PA7 | 1 / 2 / 3 | TIM1_CH1N / TIM3_CH2 / TIM8_CH1N |
+// | PA8 | 1 | TIM1_CH1 |
+// | PA9 | 1 | TIM1_CH2 |
+// | PA10 | 1 | TIM1_CH3 |
+// | PA11 | 1 | TIM1_CH4 |
+// | PB0 | 1 / 2 / 3 | TIM1_CH2N / TIM3_CH3 / TIM8_CH2N |
+// | PB1 | 1 / 2 / 3 | TIM1_CH3N / TIM3_CH4 / TIM8_CH3N |
+// | PB6 | 2 | TIM4_CH1 |
+// | PB7 | 2 | TIM4_CH2 |
+// | PB8 | 2 | TIM4_CH3 |
+// | PB9 | 2 | TIM4_CH4 |
+// | PB12 | 1 | TIM1_BKIN |
+// | PB13 | 1 | TIM1_CH1N |
+// | PB14 | 1 / 3 | TIM1_CH2N / TIM8_CH2N |
+// | PB15 | 1 / 3 | TIM1_CH3N / TIM8_CH3N |
+// | PC6 | 2 / 3 | TIM3_CH1 / TIM8_CH1 |
+// | PC7 | 2 / 3 | TIM3_CH2 / TIM8_CH2 |
+// | PC8 | 2 / 3 | TIM3_CH3 / TIM8_CH3 |
+// | PC9 | 2 / 3 | TIM3_CH4 / TIM8_CH4 |
+// ---------------------------------------------------------------------------
+
+/// 定时器实例（与 `platform::stm32f4::timer::Instance` 对应）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tim {
+    /// TIM1（高级定时器，APB2）。
+    Tim1,
+    /// TIM2（32 位通用，APB1）。
+    Tim2,
+    /// TIM3（通用，APB1）。
+    Tim3,
+    /// TIM4（通用，APB1）。
+    Tim4,
+    /// TIM5（32 位通用，APB1）。
+    Tim5,
+    /// TIM8（高级定时器，APB2）。
+    Tim8,
+}
+
+/// 通道号（1..=4）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TimChannel {
+    Ch1,
+    Ch2,
+    Ch3,
+    Ch4,
+}
+
+/// `(tim, channel, pin)` 的复用功能号（DS8626 Rev 12 Table 9）；表外 → `None`。
+pub fn af_for_tim(inst: Tim, channel: TimChannel, pin: Pin) -> Option<u8> {
+    use TimChannel::*;
+    match (inst, channel) {
+        // AF1：TIM2（PA0..PA3、PA15、PB3、PB10、PB11）
+        (Tim::Tim2, Ch1) if is(pin, A, 0) || is(pin, A, 15) => Some(1),
+        (Tim::Tim2, Ch2) if is(pin, A, 1) || is(pin, B, 3) => Some(1),
+        (Tim::Tim2, Ch3) if is(pin, A, 2) || is(pin, B, 10) => Some(1),
+        (Tim::Tim2, Ch4) if is(pin, A, 3) || is(pin, B, 11) => Some(1),
+        // AF2：TIM3（PA6/PA7、PB0/PB1、PB4/PB5、PC6..PC9）
+        (Tim::Tim3, Ch1) if is(pin, A, 6) || is(pin, B, 4) || is(pin, C, 6) => Some(2),
+        (Tim::Tim3, Ch2) if is(pin, A, 7) || is(pin, B, 5) || is(pin, C, 7) => Some(2),
+        (Tim::Tim3, Ch3) if is(pin, B, 0) || is(pin, C, 8) => Some(2),
+        (Tim::Tim3, Ch4) if is(pin, B, 1) || is(pin, C, 9) => Some(2),
+        // AF2：TIM4（PB6..PB9）
+        (Tim::Tim4, Ch1) if is(pin, B, 6) => Some(2),
+        (Tim::Tim4, Ch2) if is(pin, B, 7) => Some(2),
+        (Tim::Tim4, Ch3) if is(pin, B, 8) => Some(2),
+        (Tim::Tim4, Ch4) if is(pin, B, 9) => Some(2),
+        // AF2：TIM5（PA0..PA3）
+        (Tim::Tim5, Ch1) if is(pin, A, 0) => Some(2),
+        (Tim::Tim5, Ch2) if is(pin, A, 1) => Some(2),
+        (Tim::Tim5, Ch3) if is(pin, A, 2) => Some(2),
+        (Tim::Tim5, Ch4) if is(pin, A, 3) => Some(2),
+        // AF1：TIM1（PA8..PA11）
+        (Tim::Tim1, Ch1) if is(pin, A, 8) => Some(1),
+        (Tim::Tim1, Ch2) if is(pin, A, 9) => Some(1),
+        (Tim::Tim1, Ch3) if is(pin, A, 10) => Some(1),
+        (Tim::Tim1, Ch4) if is(pin, A, 11) => Some(1),
+        // AF3：TIM8（PC6..PC9）
+        (Tim::Tim8, Ch1) if is(pin, C, 6) => Some(3),
+        (Tim::Tim8, Ch2) if is(pin, C, 7) => Some(3),
+        (Tim::Tim8, Ch3) if is(pin, C, 8) => Some(3),
+        (Tim::Tim8, Ch4) if is(pin, C, 9) => Some(3),
+        _ => None,
+    }
+}
+
+/// 把 `timer::Instance` / `timer::Channel` 映射到 [`Tim`] / [`TimChannel`] 并查表。
+pub fn af_for_tim_instance(
+    inst: crate::platform::stm32f4::timer::Instance,
+    channel: crate::platform::stm32f4::timer::Channel,
+    pin: Pin,
+) -> Option<u8> {
+    use crate::platform::stm32f4::timer::{Channel, Instance};
+    let t = match inst {
+        Instance::Tim1 => Tim::Tim1,
+        Instance::Tim2 => Tim::Tim2,
+        Instance::Tim3 => Tim::Tim3,
+        Instance::Tim4 => Tim::Tim4,
+        Instance::Tim5 => Tim::Tim5,
+        Instance::Tim8 => Tim::Tim8,
+    };
+    let c = match channel {
+        Channel::Ch1 => TimChannel::Ch1,
+        Channel::Ch2 => TimChannel::Ch2,
+        Channel::Ch3 => TimChannel::Ch3,
+        Channel::Ch4 => TimChannel::Ch4,
+    };
+    af_for_tim(t, c, pin)
+}
+
+/// 高级定时器的**互补**引脚查表（`CHxN`）；依据同上（DS8626 Rev 12 Table 9）。
+///
+/// | 引脚 | AF | 信号 |
+/// | --- | --- | --- |
+/// | PA7 | 1 | TIM1_CH1N |
+/// | PB0 | 1 | TIM1_CH2N |
+/// | PB1 | 1 | TIM1_CH3N |
+/// | PB13 | 1 | TIM1_CH1N |
+/// | PB14 | 1 | TIM1_CH2N |
+/// | PB15 | 1 | TIM1_CH3N |
+/// | PA7 | 3 | TIM8_CH1N |
+/// | PB0 | 3 | TIM8_CH2N |
+/// | PB1 | 3 | TIM8_CH3N |
+/// | PB14 | 3 | TIM8_CH2N |
+/// | PB15 | 3 | TIM8_CH3N |
+pub fn af_for_tim_complementary(
+    inst: crate::platform::stm32f4::timer::Instance,
+    channel: crate::platform::stm32f4::timer::Channel,
+    pin: Pin,
+) -> Option<u8> {
+    use crate::platform::stm32f4::timer::{Channel, Instance};
+    match (inst, channel) {
+        (Instance::Tim1, Channel::Ch1) if is(pin, A, 7) || is(pin, B, 13) => Some(1),
+        (Instance::Tim1, Channel::Ch2) if is(pin, B, 0) || is(pin, B, 14) => Some(1),
+        (Instance::Tim1, Channel::Ch3) if is(pin, B, 1) || is(pin, B, 15) => Some(1),
+        (Instance::Tim8, Channel::Ch1) if is(pin, A, 7) => Some(3),
+        (Instance::Tim8, Channel::Ch2) if is(pin, B, 0) || is(pin, B, 14) => Some(3),
+        (Instance::Tim8, Channel::Ch3) if is(pin, B, 1) || is(pin, B, 15) => Some(3),
+        _ => None,
+    }
+}
+
+/// 高级定时器的 **Break 输入**引脚查表（`BKIN`）。
+///
+/// DS8626 Rev 12 Table 9：PA6 = TIM1_BKIN(AF1) / TIM8_BKIN(AF3)，PB12 = TIM1_BKIN(AF1)。
+pub fn af_for_tim_break(inst: crate::platform::stm32f4::timer::Instance, pin: Pin) -> Option<u8> {
+    use crate::platform::stm32f4::timer::Instance;
+    match inst {
+        Instance::Tim1 if is(pin, A, 6) || is(pin, B, 12) => Some(1),
+        Instance::Tim8 if is(pin, A, 6) => Some(3),
+        _ => None,
+    }
+}

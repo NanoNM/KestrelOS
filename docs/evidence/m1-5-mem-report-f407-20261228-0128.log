@@ -1,0 +1,25 @@
+﻿== M1-5 内存占用报告：F407 selftest ==
+段                              开始         大小       已用       占比
+.ccmram                0x10000000      53248
+.vector_table          0x08000000       1024
+.text                  0x08000400     320860
+.rodata                0x0804e95c      20192
+.data                  0x20000000       1416
+.bss                   0x20002000     111152
+.comment               0x00000000        153
+.ARM.attributes        0x00000000         60
+.symtab                0x00000000      26944
+.shstrtab              0x00000000        120
+.strtab                0x00000000      70441
+
+-- 按区域汇总 --
+FLASH(H743 1024K)      base=0x08000000 cap=1048576 used= 342076 ( 32.6%)
+SRAM@0x20000000(128K: H743=DTCM / F4=SRAM) base=0x20000000 cap= 131072 used= 112568 ( 85.9%)
+CCM@0x10000000(F4 64K) base=0x10000000 cap=  65536 used=  53248 ( 81.2%)
+
+-- 未落入已知区域 --
+.comment               0x00000000        153
+.ARM.attributes        0x00000000         60
+.symtab                0x00000000      26944
+.shstrtab              0x00000000        120
+.strtab                0x00000000      70441

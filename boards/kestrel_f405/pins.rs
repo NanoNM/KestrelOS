@@ -37,3 +37,31 @@ pub const SPI1_CS: Pin = Pin::new(Port::A, 4);
 pub const I2C1_SCL: Pin = Pin::new(Port::B, 8);
 /// I2C1 数据（AF4 开漏 + 上拉）：PB7。
 pub const I2C1_SDA: Pin = Pin::new(Port::B, 7);
+
+// ---------------------------------------------------------------------------
+// TIMER-PWM-FINAL-001 P5：Timer 引脚（依据 DS8626 Rev 12 Table 9，逐列核对）
+//
+// 这些引脚**没有实机证据**（本板无 Timer 实测日志），只做了数据手册 + 编译验证，
+// 能力矩阵里一律标 NOT VERIFIED。AF 号见 `platform::stm32f4::pinmux::af_for_tim`。
+// 注意：PC6..PC9 属 LQFP64 封装实际引出的引脚（ST open pin data `STM32F405RGTx.xml`）。
+// ---------------------------------------------------------------------------
+
+/// PWM：TIM3_CH1（AF2）。通用定时器通道 1。
+pub const PWM_TIM3_CH1: Pin = Pin::new(Port::C, 6);
+/// PWM：TIM3_CH2（AF2）。
+pub const PWM_TIM3_CH2: Pin = Pin::new(Port::C, 7);
+/// PWM：TIM3_CH3（AF2）。
+pub const PWM_TIM3_CH3: Pin = Pin::new(Port::C, 8);
+/// PWM：TIM3_CH4（AF2）。
+pub const PWM_TIM3_CH4: Pin = Pin::new(Port::C, 9);
+/// 高级 PWM：TIM1_CH1（AF1）。**注意**：与 `timer_onepulse` 共用同一引脚。
+pub const PWM_ADV_TIM1_CH1: Pin = Pin::new(Port::A, 8);
+/// 高级 PWM 互补：TIM1_CH1N（AF1）。**注意**：PA7 同时是板上 `SPI1_MOSI`，
+/// 同一固件里同时消费 `spi1` 与 `pwm_adv_tim1` 会被 HAL 的 `PinClaim` 拒绝（Busy），属预期行为。
+pub const PWM_ADV_TIM1_CH1N: Pin = Pin::new(Port::A, 7);
+/// 输入捕获：TIM5_CH1（AF2）。**注意**：与 `timer_encoder` 的 A 相共用。
+pub const TIMER_IC_CH1: Pin = Pin::new(Port::A, 0);
+/// 编码器 A 相：TIM5_CH1（AF2）。
+pub const TIMER_ENC_A: Pin = Pin::new(Port::A, 0);
+/// 编码器 B 相：TIM5_CH2（AF2）。
+pub const TIMER_ENC_B: Pin = Pin::new(Port::A, 1);

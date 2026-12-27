@@ -7,7 +7,7 @@
 //!
 //! | 块 | 基址 | 说明 |
 //! | --- | --- | --- |
-//! | DMA1 | 0x4002_0000 | 8 个 stream，stream n 在 `+0x10 + 0x20*n`；`LISR+0x00/HISR+0x04/LIFCR+0x08/HIFCR+0x0C` |
+//! | DMA1 | 0x4002_0000 | 8 个 stream，stream n 在 `+0x10 + 0x18*n`；每流 6 个寄存器 `CR+0x00/NDTR+0x04/PAR+0x08/M0AR+0x0C/M1AR+0x10/FCR+0x14`；`LISR+0x00/HISR+0x04/LIFCR+0x08/HIFCR+0x0C` |
 //! | DMA2 | 0x4002_0400 | 同上 |
 //! | DMAMUX1 | 0x4002_0800 | 16 个通道（`CCR` 每通道 4 字节）：通道 0..7 = DMA1 stream 0..7，通道 8..15 = DMA2 stream 0..7 |
 //!
@@ -38,6 +38,7 @@
 //! DMA 可达区域。这条**未实机验证**，是按手册写的硬约束提醒。
 
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::rcc;
 
@@ -82,12 +83,40 @@ impl Controller {
             Controller::Dma2 => rcc::Peripheral::Dma2,
         }
     }
+
+    /// stream 的中断号（CMSIS `DMA1_Stream*_IRQn` / `DMA2_Stream*_IRQn`）。
+    ///
+    /// **不是简单连续**：DMA1 stream 0..6 → 11..17 但 stream 7 → **47**；
+    /// DMA2 stream 0..4 → 56..60 但 stream 5..7 → **68..70**。
+    pub fn stream_irq(self, index: u8) -> u16 {
+        match self {
+            Controller::Dma1 => {
+                if index < 7 {
+                    11 + index as u16
+                } else {
+                    47
+                }
+            }
+            Controller::Dma2 => {
+                if index <= 4 {
+                    56 + index as u16
+                } else {
+                    68 + (index as u16 - 5)
+                }
+            }
+        }
+    }
 }
 
-/// DMAMUX1 请求号（ST HAL `stm32h7xx_hal_dma.h` 的 `DMA_REQUEST_*` 子集）。
+/// DMAMUX1 请求号。
 ///
-/// 只列本仓库有对应外设驱动的请求；其余请求可用 [`Stream::set_request`] 直接传原始编号
-/// （编号表不在本仓库里，**不要猜**）。
+/// **来源（应考证）**：ST 官方 `stm32h7xx_hal_driver` / `Inc/stm32h7xx_hal_dma.h`
+/// 的 `DMA_REQUEST_*` 宏（仓库 `STMicroelectronics/stm32h7xx_hal_driver`，与
+/// `STM32CubeH7` 同源）。已在 2026-12-27 下载原文并逐条核对（见
+/// `docs/architecture/flight-readiness-m1-dma-cache.md` 的取证记录）。
+///
+/// `Mem2Mem = 0` 是“不用 DMAMUX”的约定（内存到内存时 DMAMUX 选择器不参与）。
+/// 表外请求可用 [`Stream::set_request`] 直接传原始编号（仍需官方依据，**不要猜**）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum Request {
@@ -121,6 +150,46 @@ pub enum Request {
     Usart6Rx = 71,
     /// USART6 发送（72）。
     Usart6Tx = 72,
+    /// SPI2 接收（39）。
+    Spi2Rx = 39,
+    /// SPI2 发送（40）。
+    Spi2Tx = 40,
+    /// USART3 接收（45）。
+    Usart3Rx = 45,
+    /// USART3 发送（46）。
+    Usart3Tx = 46,
+    /// I2C2 接收（35）。
+    I2c2Rx = 35,
+    /// I2C2 发送（36）。
+    I2c2Tx = 36,
+    /// I2C3 接收（73）。
+    I2c3Rx = 73,
+    /// I2C3 发送（74）。
+    I2c3Tx = 74,
+    /// TIM1 通道 1（11）。
+    Tim1Ch1 = 11,
+    /// TIM1 更新（15）。
+    Tim1Up = 15,
+    /// TIM1 触发（16）。
+    Tim1Trig = 16,
+    /// TIM1 通信（17）。
+    Tim1Com = 17,
+    /// TIM2 通道 2（19）。
+    Tim2Ch2 = 19,
+    /// TIM3 通道 1（23）。
+    Tim3Ch1 = 23,
+    /// TIM3 更新（27）。
+    Tim3Up = 27,
+    /// TIM4 更新（32）。
+    Tim4Up = 32,
+    /// TIM5 通道 1（55）。
+    Tim5Ch1 = 55,
+    /// TIM5 更新（59）。
+    Tim5Up = 59,
+    /// TIM8 通道 1（47）。
+    Tim8Ch1 = 47,
+    /// TIM8 更新（51）。
+    Tim8Up = 51,
 }
 
 // ---- 寄存器 -----------------------------------------------------------------
@@ -129,13 +198,24 @@ const CR: u32 = 0x00;
 const NDTR: u32 = 0x04;
 const PAR: u32 = 0x08;
 const MAR: u32 = 0x0C;
-const FCR: u32 = 0x10;
+/// `M1AR`（双缓冲模式的第二内存地址；本模块未使用，仅标注偏移，**不要**和 F4 的 FCR 偏移混用）。
+const M1AR: u32 = 0x10;
+/// `FCR`：H7 的 stream 块是 6 个寄存器（0x18 字节），FCR 在 **0x14**（F4 才是 0x10）。
+/// 官方依据：CMSIS `stm32h743xx.h` 的 `DMA_Stream_TypeDef` 与
+/// `DMA1_Stream{n}_BASE = DMA1_BASE + 0x10 + 0x18*n`。
+const FCR: u32 = 0x14;
 const LISR: u32 = 0x00;
 const HISR: u32 = 0x04;
 const LIFCR: u32 = 0x08;
 const HIFCR: u32 = 0x0C;
 
 const SXCR_EN: u32 = 1 << 0;
+/// `SxCR.TCIE`(4)/`HTIE`(3)/`TEIE`(2)/`DMEIE`(1) —— CMSIS `DMA_SxCR_*IEn_Pos`。
+/// **H7 与 F4 位号不同**（F4 的 TCIE 在 bit1），照抄 F4 会开错中断。
+const SXCR_TCIE: u32 = 1 << 4;
+const SXCR_HTIE: u32 = 1 << 3;
+const SXCR_TEIE: u32 = 1 << 2;
+const SXCR_DMEIE: u32 = 1 << 1;
 const SXCR_DIR_SHIFT: u32 = 6;
 /// `DIR=10`：内存到内存。
 const SXCR_DIR_MEM2MEM: u32 = 0b10 << SXCR_DIR_SHIFT;
@@ -221,16 +301,21 @@ pub fn in_dtcm(addr: usize) -> bool {
 }
 
 fn stream_base(ctrl: Controller, stream: u8) -> u32 {
-    ctrl.base() + 0x10 + (stream as u32) * 0x20
+    ctrl.base() + 0x10 + (stream as u32) * 0x18
 }
 
 fn mux_ccr_addr(ctrl: Controller, stream: u8) -> u32 {
     DMAMUX1_BASE + (ctrl.mux_channel_base() + stream as u32) * 4 + DMAMUX_CCR
 }
 
-/// 标志位在 `LISR/HISR` 中的移位：stream 0..3 → LISR，4..7 → HISR，组内 `(s%4)*6`。
+/// 标志位在 `LISR/HISR` 中的移位：stream 0..3 → LISR，4..7 → HISR。
+///
+/// **H7 与 F4 不同**：H7 的每组 4 个 stream 里，stream 2/3 的字段不是紧接在 12 位起，
+/// 而是跳过 4 个保留位（实读 CMSIS `stm32h743xx.h`：`TCIF2=21`、`TCIF3=27`、
+/// `TCIF6=21`、`TCIF7=27`），即组内位移 `(s%4)*6 + if s%4>=2 {4}`。
 fn flag_shift(stream: u8) -> u32 {
-    (stream as u32 % 4) * STREAM_FLAG_BITS
+    let g = stream as u32 % 4;
+    g * STREAM_FLAG_BITS + if g >= 2 { 4 } else { 0 }
 }
 
 fn flag_regs(ctrl: Controller, stream: u8) -> (u32, u32) {
@@ -472,9 +557,43 @@ impl Stream {
         Ok(())
     }
 
+    /// 外设 → 内存方向（`PeriphToMem`）：`PAR`=外设地址、`MAR`=内存地址、`NDTR`=单位数。
+    ///
+    /// M1-1（SPI DMA 接收）新增：与 [`Stream::start_periph`] 唯一区别是 `DIR=00`。
+    /// 只配置并启动，不轮询。调用前应确保内存缓冲区在 DMA 可访问区域（见
+    /// [`in_dtcm`] 与 `platform::stm32h743::cache::dma_accessible`）。
+    pub fn start_periph_rx(
+        &self,
+        request: Request,
+        periph_addr: u32,
+        mem_addr: u32,
+        units: u16,
+        mem_size: Size,
+        periph_size: Size,
+        mem_inc: bool,
+    ) -> Result<(), DmaError> {
+        if units == 0 {
+            return Err(DmaError::Config);
+        }
+        if self.is_enabled() {
+            self.disable()?;
+        }
+        self.clear_flags();
+        let base = self.base();
+        let mut cr = (periph_size.code() << SXCR_PSIZE_SHIFT)
+            | (mem_size.code() << SXCR_MSIZE_SHIFT);
+        if mem_inc {
+            cr |= SXCR_MINC;
+        }
+        wr(base + CR, cr);
+        self.set_request(request as u8);
+        self.set_addrs(periph_addr, mem_addr, units);
+        wr(base + CR, rd(base + CR) | SXCR_EN);
+        Ok(())
+    }
+
     /// 等本 stream 的 `TCIF`（有界自旋）；错误或超时返回 `Err`。**不**关流。
-    pub fn wait_complete(&self) -> Result<(), DmaError> {
-        let mut n = 0u32;
+    pub fn wait_complete(&self) -> Result<(), DmaError> {        let mut n = 0u32;
         loop {
             let f = self.flags();
             if f & FLAG_TCIF != 0 {
@@ -489,5 +608,107 @@ impl Stream {
             }
             core::hint::spin_loop();
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DMA 中断模式（M1-1：中断完成 + 资源释放）
+// ---------------------------------------------------------------------------
+
+/// 已防御式装的 stream（中断模式下一次只有一个）。
+static IRQ_ARMED: AtomicBool = AtomicBool::new(false);
+static IRQ_CTRL: AtomicU32 = AtomicU32::new(0);
+static IRQ_STREAM: AtomicU32 = AtomicU32::new(0);
+/// ISR 里读到的错误标志（TEIF/DMEIF/FEIF，已右移到组内低位）。
+static IRQ_ERR_FLAGS: AtomicU32 = AtomicU32::new(0);
+static IRQ_DONE: AtomicBool = AtomicBool::new(false);
+static IRQ_HITS: AtomicU32 = AtomicU32::new(0);
+
+/// stream 全局中断处理程序（注册到该 stream 的 NVIC 中断线）。
+///
+/// 做三件事：读标志（记录错误）→ 清标志 → 关 TCIE/停流（完成后 hardware 已自动清
+/// EN，这里再保险地写一次）→ 置 IRQ_DONE。常数时间、无锁。
+fn stream_isr() {
+    if !IRQ_ARMED.load(Ordering::Acquire) {
+        return;
+    }
+    IRQ_HITS.fetch_add(1, Ordering::Relaxed);
+    let ctrl = if IRQ_CTRL.load(Ordering::Relaxed) == 0 {
+        Controller::Dma1
+    } else {
+        Controller::Dma2
+    };
+    let idx = IRQ_STREAM.load(Ordering::Relaxed) as u8;
+    let s = Stream { ctrl, index: idx };
+    IRQ_ERR_FLAGS.store(s.flags() & FLAG_ERRORS, Ordering::Relaxed);
+    s.clear_flags();
+    let base = stream_base(ctrl, idx);
+    wr(
+        base + CR,
+        rd(base + CR) & !(SXCR_EN | SXCR_TCIE | SXCR_TEIE | SXCR_HTIE | SXCR_DMEIE),
+    );
+    IRQ_DONE.store(true, Ordering::Release);
+}
+
+impl Stream {
+    /// 本 stream 的 NVIC 中断号。
+    pub fn irq_number(&self) -> u16 {
+        self.ctrl.stream_irq(self.index)
+    }
+
+    /// 中断模式：装上完成中断（TCIE + 注册向量 + 使能 NVIC）。
+    ///
+    /// 必须在流启动（EN=1）**之后**、传输完成**之前**调用（start_periph* 会重写 SxCR，
+    /// 抹掉你先写的 TCIE）。一次只能装一个 stream。
+    pub fn arm_complete_irq(&self, priority: u8) -> Result<(), DmaError> {
+        let irq = self.irq_number();
+        crate::arch::armv7m::irq::register(irq, stream_isr).map_err(|_| DmaError::Config)?;
+        IRQ_CTRL.store(self.ctrl.index() as u32, Ordering::Relaxed);
+        IRQ_STREAM.store(self.index as u32, Ordering::Relaxed);
+        IRQ_ERR_FLAGS.store(0, Ordering::Relaxed);
+        IRQ_DONE.store(false, Ordering::Release);
+        IRQ_ARMED.store(true, Ordering::Release);
+        let base = self.base();
+        wr(base + CR, rd(base + CR) | SXCR_TCIE);
+        crate::arch::armv7m::nvic::set_priority(irq, priority);
+        crate::arch::armv7m::nvic::clear_pending(irq);
+        crate::arch::armv7m::nvic::enable(irq);
+        Ok(())
+    }
+
+    /// 中断模式：等 ISR 置 IRQ_DONE（有界自旋；中断本身会在此期间被服务）。
+    pub fn wait_complete_irq(&self) -> Result<(), DmaError> {
+        let mut n = 0u32;
+        loop {
+            if IRQ_DONE.load(Ordering::Acquire) {
+                let err = IRQ_ERR_FLAGS.load(Ordering::Relaxed);
+                if err != 0 {
+                    return Err(DmaError::Transfer(err));
+                }
+                return Ok(());
+            }
+            n = n.wrapping_add(1);
+            if n >= SPIN_LIMIT {
+                return Err(DmaError::Timeout);
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// 中断模式收尾：清 TCIE、关 NVIC、清挂起、取消向量注册、放开防御。
+    pub fn disarm_complete_irq(&self) {
+        let irq = self.irq_number();
+        let base = self.base();
+        wr(base + CR, rd(base + CR) & !(SXCR_TCIE | SXCR_HTIE | SXCR_TEIE | SXCR_DMEIE));
+        crate::arch::armv7m::nvic::disable(irq);
+        crate::arch::armv7m::nvic::clear_pending(irq);
+        let _ = crate::arch::armv7m::irq::unregister(irq, stream_isr);
+        IRQ_ARMED.store(false, Ordering::Release);
+        self.clear_flags();
+    }
+
+    /// 中断模式下 ISR 被打进来的次数（诊断：证明确实走了中断而不是轮询）。
+    pub fn irq_hits() -> u32 {
+        IRQ_HITS.load(Ordering::Relaxed)
     }
 }

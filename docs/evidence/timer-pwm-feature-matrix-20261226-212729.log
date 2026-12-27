@@ -1,0 +1,8 @@
+﻿rc=0 | platform-stm32h743,hal
+rc=0 | platform-stm32h743,hal,selftest
+rc=0 | platform-stm32h743,hal,app,board-xh-h743
+rc=0 | platform-stm32h743,hal,app,board-xh-h743,app-pwm
+rc=0 | platform-stm32h743,hal,app,board-xh-h743,app-pwm-multi
+rc=0 | platform-stm32h743,hal,app,board-xh-h743,app-pwm-adv
+rc=0 | platform-stm32f405,hal,selftest
+rc=0 | platform-stm32f405,hal,app,board-kestrel-f405

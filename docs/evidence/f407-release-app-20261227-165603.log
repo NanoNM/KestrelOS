@@ -1,0 +1,16 @@
+================================
+16:56:00.476: Kestrel RTOS
+16:56:00.476: 架构：ARM Cortex-M4F / STM32F407 (J-Link SWD, HSE 8 MHz -> PLL 168 MHz)
+16:56:00.476: 里程碑 M1：启动成功
+16:56:00.476: ================================
+16:56:00.476: 里程碑 M2：节拍源已启动（1000 Hz）
+16:56:00.476: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+16:56:00.476: ================================================
+16:56:00.476: Kestrel 应用固件（FreeRTOS 风格 task_create API）
+16:56:00.476: 应用目录：applications/   板级：kestrel-f405 (STM32F405RG, 8 MHz HSE -> PLL 168 MHz, RTT console)
+16:56:00.476: ================================================
+16:56:00.476: [baro] DPS310 @0x76 目标配置: Config { mode: Continuous, temperature: ChannelConfig { rate: Hz4, oversampling: X8 }, pressure: ChannelConfig { rate: Hz4, oversampling: X8 }, poll: PollPolicy { interval_us: 5000, max_attempts: 64 } }
+16:56:00.476: [baro] init 失败(第 1 次): i2c bus error: no-ack
+16:56:00.476: [baro] init 失败(第 2 次): i2c bus error: no-ack
+16:56:00.476: [baro] init 失败(第 3 次): i2c bus error: no-ack
+16:56:00.476: [baro] 放弃初始化（检查接线/地址/器件型号）

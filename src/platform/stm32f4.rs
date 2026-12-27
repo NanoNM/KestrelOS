@@ -195,6 +195,8 @@ pub fn init_with(spec: &crate::platform::config::ClockSpec) {
 
     // 启动 DWT 周期计数器（纯测量设施：不参与调度；H3 用它做频率校准）。
     armv7m::cpu::enable_cycle_counter();
+    // M1-2：把 DWT 周期计数器接流给高精度时钟（微秒时间基）。
+    crate::kernel::hires::init(sysclk_hz, armv7m::cpu::cycles);
 
     // SysTick 重装值按**实际** SYSCLK 与板级节拍计算（168 MHz → 167999；回退 HSI → 15999）。
     let reload = (sysclk_hz / spec.tick_hz.max(1)).saturating_sub(1);

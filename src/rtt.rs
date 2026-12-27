@@ -32,11 +32,15 @@ use core::cell::UnsafeCell;
 
 /// 上行缓冲大小（字节）。调试器刷新越慢，能容忍的突发日志越长；代价只是 RAM。
 ///
-/// M3-3：8192 → 16384。自测套件一次启动的输出已达 ~11 KiB（M3-3 新增 3 条断言后更多），
-/// 8 KiB 环在调试器刷新稍慢时会被填满，`write()` 随即丢弃后续整条消息（实机取证日志在
-/// 约 8 KiB 处截断、且缺结论行）。F4 上这块在 CCM（`link/stm32f4*/memory.x` 的 `.ccmram`，
-/// 仅 CPU 与调试器可访问），CCM 还有 36 KiB 余量，加大不占 SRAM。
-pub const UP_BUFFER_SIZE: usize = 16_384;
+/// 历史：8192 → 16384（M3-3）→ **32768**（2026-12-27，F407 缺结论行）。
+/// 2026-12-27：F407 实机 selftest 的输出已涨到 ~15.5 KiB（107 条断言），
+/// 加上 T39/T40 与汇总（~600 B）已逼近 16 KiB 环上限（16383）；加了阶段诊断后总量
+/// 超过 16383，`write()` 会把**尾部整段丢弃** → 结论行永远到不了主机，现场表现正是
+/// 「日志停在最后一条断言、无汇总、三次 attach 都取不到结论」。
+/// 环容量必须留足余量，否则新增任何一条日志都可能重现「缺结论行」。
+/// F4 上这块在 CCM（`link/stm32f4*/memory.x` 的 `.ccmram`，仅 CPU 与调试器可访问），
+/// CCM 64 KiB 里除 32 KiB 缓冲外仍有 32 KiB 给 MSP。
+pub const UP_BUFFER_SIZE: usize = 32_768;
 
 /// 环形上行缓冲本体。
 struct UpBuf(UnsafeCell<[u8; UP_BUFFER_SIZE]>);
@@ -137,5 +141,17 @@ pub fn write(bytes: &[u8]) {
         // SAFETY: 同上，写静态控制块的有效字段。
         unsafe { core::ptr::write_volatile(&mut up.wr_off, wr as u32) };
         cortex_m::asm::dsb();
+        // M1-1：**D-Cache 开启时**，刚写入的缓冲内容与 `WrOff` 可能只在 Cache 里；调试器经
+        // AHB 直接读 SRAM（不走 Cache），不刷出去就会出现「日志少了/卡住」。这里把上行缓冲
+        // 与控制块写回 SRAM。D-Cache 关闭时 `clean_range` 是空操作（一次 `SCB::CCR` 读）。
+        #[cfg(all(feature = "platform-stm32h743", feature = "arch-armv7m"))]
+        {
+            use core::mem::size_of;
+            crate::platform::stm32h743::cache::clean_range(
+                _SEGGER_RTT.0.get() as usize,
+                size_of::<RttControlBlock>(),
+            );
+            crate::platform::stm32h743::cache::clean_range(up.buffer as usize, size);
+        }
     });
 }

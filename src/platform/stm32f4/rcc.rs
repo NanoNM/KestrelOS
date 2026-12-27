@@ -79,6 +79,10 @@ pub enum Peripheral {
     Tim4,
     /// TIM5。
     Tim5,
+    /// TIM1（高级定时器，APB2ENR bit0；**未实机验证**）。
+    Tim1,
+    /// TIM8（高级定时器，APB2ENR bit1；**未实机验证**）。
+    Tim8,
     /// SYSCFG（EXTI 端口选择）。
     SysCfg,
     /// ADC1（APB2ENR bit8，ADC 时钟；1.0 P2 新增）。
@@ -101,6 +105,9 @@ impl Peripheral {
             Peripheral::Tim3 => (APB1ENR, APB1RSTR, 1 << 1),
             Peripheral::Tim4 => (APB1ENR, APB1RSTR, 1 << 2),
             Peripheral::Tim5 => (APB1ENR, APB1RSTR, 1 << 3),
+            // TIM1/TIM8 → APB2ENR bit0/bit1（RM0090 §7.3.2；F405/F407 头文件 RCC_APB2ENR_TIM1EN/TIM8EN）。
+            Peripheral::Tim1 => (APB2ENR, APB2RSTR, 1 << 0),
+            Peripheral::Tim8 => (APB2ENR, APB2RSTR, 1 << 1),
             Peripheral::Spi1 => (APB2ENR, APB2RSTR, 1 << 12),
             Peripheral::Spi2 => (APB1ENR, APB1RSTR, 1 << 14),
             Peripheral::Spi3 => (APB1ENR, APB1RSTR, 1 << 15),

@@ -80,6 +80,19 @@ pub const USER_STACK_REGION: u32 = 4;
 /// KI-001：非特权应用任务**当前任务**的私有数据区（切线程时按 TCB 的 `data_region` 装/撤）。
 pub const USER_DATA_REGION: u32 = 5;
 
+/// M1-1：DMA 缓冲区用的 **Normal、不可缓存** 区域（Cortex-M7 的 MPU 有 16 个区域；
+/// 0/1/4/5 已被栈护栏与非特权区域占用，这里取 6）。
+///
+/// 为什么需要它：Cortex-M7 的 D-Cache 与 DMA 之间必须显式维护（`clean`/`invalidate`）。
+/// 把 DMA 缓冲区所在的那一段配成 **Non-Cacheable** 之后，硬件保证 CPU 与 DMA 看到同一份
+/// 数据，驱动不必再为每次传输调 [`crate::platform::stm32h743::cache::clean_range`]；
+/// 代价是这段内存的访问不走 Cache（对 DMA 缓冲区正是想要的行为）。
+///
+/// 注意：本仓库 [`set_region`] 的内存属性编码本来就是 `TEX=0b001, C=0, B=0`
+/// （Normal、outer/inner 均不可缓存），因此"装一个普通区域"就已经是非可缓存区，
+/// 不需要额外的属性位。
+pub const DMA_NONCACHE_REGION: u32 = 6;
+
 /// KI-001：把 `[lower, upper)` 向上取整成 MPU 合法区域（大小 = 不小于长度的最小 2 的幂，基址必须按该大小对齐）
 /// 并装到区域 `index`。成功返回 `true`；长度非法或对齐不满足返回 `false`（区域保持原样）。
 ///
@@ -217,6 +230,19 @@ pub fn set_region(index: u32, base: usize, bytes: usize, ap: u32, executable: bo
     true
 }
 
+/// 读回区域 `index` 当前的 `(基址, RASR)`（自测用来证明"区域真的装对了"）。
+///
+/// 返回 `None` 表示该核没有 MPU 或区域号越界。`base` 已经掩掉 `RBAR` 的低 5 位控制位。
+#[inline]
+pub fn region_attr(index: u32) -> Option<(usize, u32)> {
+    let regions = region_count();
+    if regions == 0 || index >= regions {
+        return None;
+    }
+    wr(MPU_RNR, index);
+    Some((rd(MPU_RBAR) as usize & !0x1Fu32 as usize, rd(MPU_RASR)))
+}
+
 /// 关闭区域 `index`（清 `RASR.ENABLE`）。
 pub fn clear_region(index: u32) -> bool {
     if region_count() == 0 || index >= region_count() {
@@ -310,6 +336,19 @@ fn MemoryManagement() {
     if crate::kernel::sched::current_unprivileged() {
         TASK_FAULT_COUNT.fetch_add(1, Ordering::AcqRel);
         LAST_TASK_FAULT_ADDR.store(if mmar_valid { mmfar } else { 0 }, Ordering::Release);
+        // M1-4：把故障现场（类型 + CFSR + 错误地址 + 压栈 PC）记录下来。
+        // 非特权任务走 PSP：硬件异常帧在 PSP 上，PC 在帧内偏移 24（r0,r1,r2,r3,r12,lr,pc,xpsr）。
+        let psp = cortex_m::register::psp::read();
+        // SAFETY: PSP 指向当前任务的硬件异常帧（仅读）。
+        let pc = unsafe { (psp as *const u32).add(6).read_volatile() };
+        crate::arch::armv7m::fault::record(
+            crate::arch::armv7m::fault::KIND_MEM_TASK,
+            cfsr,
+            0,
+            if mmar_valid { mmfar } else { 0 },
+            0,
+            pc,
+        );
         // 终止前释放它持有的用户态互斥锁（有等待者则定向移交，避免永久阻塞）。
         let _released = crate::kernel::syscall::release_user_mutexes_for_current();
         crate::kernel::sched::exit_current();

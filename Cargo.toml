@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "KestrelOS"
 version = "0.1.0"
 edition = "2024"
@@ -54,6 +54,32 @@ spi-loopback-wired = []
 # H6 自测开关：外部把 USART1 的 PA9(TX) 与 PA10(RX) 短接后才打开 —— 断言 `m7.uart_loopback`
 # 判"收到 == 发出"。不短接时只判 `m7.uart_config`（寄存器/波特率/发送完成）。
 uart-loopback-wired = []
+# 驱动级硬件自测开关（**用户自测**，不进系统必要功能自测）：只有板上**真实装着对应器件**时才打开 ——
+# 打开后 selftest 才编译并运行 `m34d.dps310_hw`（真实 DPS310 @I2C1 PB8/PB7 0x76 的身份/校准/温度/
+# 压力/稳定性）。不打开时该断言不编译：**没有传感器的板子不应因"器件不在"被判自测失败**，
+# 系统必要功能自测（调度/内存/IPC/HAL/Timer-PWM 等）也不依赖外部器件。
+#   cargo build --release --no-default-features \
+#     --features platform-stm32f407,hal,board-kestrel-f405,selftest,driver-hw-selftest
+driver-hw-selftest = []
+# Flight Readiness M1 专项实机断言（DMA/Cache 一致性、SPI3 DMA 真实收发）。默认关闭：
+# 这组断言会占用 SPI3 + 片选 PA15 与 DMA1 流，需要板上真实 W25N01GV，
+# 因此不进入默认 selftest。
+#   cargo build --release --no-default-features \
+#     --features platform-stm32h743,hal,board-xh-h743,selftest,m1-selftest
+m1-selftest = []
+
+# M1-4 故障注入（破坏性：故障会停机，仅用于「故障处理器打印 + 现场记录」验证）：
+#   cargo build --release --no-default-features \
+#     --features platform-stm32h743,hal,board-xh-h743,selftest,m1-fault-inject-bus
+# 另有 m1-fault-inject-hard（关 USGFAULTENA 后执行 UDF → 升级 HardFault）。
+# 说明：这些开关互斥使用；打开后**不会**执行常规 selftest（见 src/runtime.rs）。
+m1-fault-inject-bus = []
+m1-fault-inject-usage = []
+m1-fault-inject-hard = []
+
+# M1-2 长时间 soak（75 s，跨 CYCCNT 32 位回绕）：与 m1-selftest 同时开启。
+#   ./scripts/hw.sh --chip h743 --selftest --timeout 180
+m1-soak = []
 
 # ---- HAL 门面（选型 A：embedded-hal 1.0 trait + 平台实现 + QEMU/主机 mock）----
 # 打开后编译 `src/hal/`（门面 + 平台实现 + mock）以及自测断言 `hal.*` / `m7.hal_stm32f4`。
@@ -87,6 +113,19 @@ app = []
 # 需要同时开 `app` + `board-xh-h743` + `storage-nand`：
 #   cargo build --release --no-default-features --features platform-stm32h743,hal,app,board-xh-h743,storage-nand,app-nand
 app-nand = []
+# PA3 PWM 演示（示波器验收用）；需同时开 app + board-xh-h743，例如：
+#   cargo build --release --no-default-features --features platform-stm32h743,hal,app,board-xh-h743,app-pwm
+app-pwm = []
+# TIM2 多通道 PWM 演示（PA0/PA1/PA3）。
+app-pwm-multi = []
+# TIM1 互补 PWM + 死区 + MOE 门控演示（PA8/PA7）。
+app-pwm-adv = []
+# 输入捕获演示（PA0=TIM5_CH1）。
+app-timer-ic = []
+# 编码器演示（PA0/PA1=TIM5_CH1/CH2）。
+app-timer-encoder = []
+# 单脉冲演示（TIM1）。
+app-timer-onepulse = []
 
 # ---- 运行模式：IWDG 负向测试（破坏性：停止喂狗 → 等 IWDG 硬件复位 → 复位后校验）----
 # 独立固件，**不进** 常规 selftest（那里只跑正向喂狗 `m7.iwdg_feed`）。

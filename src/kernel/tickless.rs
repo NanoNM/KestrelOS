@@ -160,7 +160,13 @@ pub fn resume(programmed: u32) {
     } else {
         0
     };
-    port::tick_rearm();
+    // 只有「被提前唤醒」时定时器还停在拉长的周期里，必须恢复逐拍。
+    // 正常批量到期时 SysTick ISR（KI-036 路径）已经把 SysTick 恢复成逐拍；这里再写一次会
+    // 把「节拍边界 → ISR 返回 → 调度 → 空闲循环」这段时间从硬件相位里抹掉，长期累积就是
+    // tick 比硬件慢（2026-12-28 M1 soak 实测 ~1%，见 flight-readiness-m1-time.md）。
+    if was_bulk {
+        port::tick_rearm();
+    }
     if elapsed > 0 {
         let first = time::ticks();
         time::advance(elapsed);

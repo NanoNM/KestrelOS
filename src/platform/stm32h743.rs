@@ -71,6 +71,9 @@ pub mod dma;
 /// H743 ADC1（H7 新 ADC，单次/连续转换，**未实机验证**）。
 pub mod adc;
 
+/// Cortex-M7 Cache 控制与 DMA 一致性维护（M1-1：clean/invalidate、对齐、DMA 可达性）。
+pub mod cache;
+
 /// 复位后的 SYSCLK 频率：HSI = 64 MHz（STM32H743 内部 RC 振荡器，固定频率）。
 /// 切到 HSE→PLL1 后目标频率仍为 64 MHz（见 [`clock`]），因此该常量继续可用。
 pub const CORE_CLOCK_HZ: u32 = 64_000_000;
@@ -224,6 +227,8 @@ pub fn init_with(spec: &crate::platform::config::ClockSpec) {
 
     // 启动 DWT 周期计数器（纯测量设施：不参与调度，关掉也不影响运行）。
     armv7m::cpu::enable_cycle_counter();
+    // M1-2：把 DWT 周期计数器接流给高精度时钟（微秒时间基）。
+    crate::kernel::hires::init(sysclk_hz, armv7m::cpu::cycles);
 
     armv7m::init_tick_timer(&mut cp.SYST, (sysclk_hz / spec.tick_hz).saturating_sub(1));
 }

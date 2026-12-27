@@ -1,0 +1,16 @@
+================================
+16:57:45.010: Kestrel RTOS
+16:57:45.010: 架构：ARM Cortex-M7 / STM32H743IIT6 core board (SWD, HSE 8 MHz -> PLL 64 MHz)
+16:57:45.010: 里程碑 M1：启动成功
+16:57:45.010: ================================
+16:57:45.010: 里程碑 M2：节拍源已启动（1000 Hz）
+16:57:45.010: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+16:57:45.010: ================================================
+16:57:45.010: Kestrel 应用固件（FreeRTOS 风格 task_create API）
+16:57:45.010: 应用目录：applications/   板级：xh-h743 (STM32H743IIT6, 8 MHz HSE -> PLL1 64 MHz, RTT console)
+16:57:45.010: ================================================
+16:57:45.010: [baro] BMP388 @0x76 目标配置: Config { pressure_osr: X4, temperature_osr: X2, rate: Hz50, filter: Coeff3, mode: Normal, poll: PollPolicy { max_attempts: 100, interval_us: 100 } }
+16:57:45.010: [baro] init 失败(第 1 次): BMP388 I2C bus error: no-ack
+16:57:45.010: [baro] init 失败(第 2 次): BMP388 I2C bus error: no-ack
+16:57:45.010: [baro] init 失败(第 3 次): BMP388 I2C bus error: no-ack
+16:57:45.010: [baro] 放弃初始化（检查接线/地址/器件型号）

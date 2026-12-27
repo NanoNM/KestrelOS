@@ -1,0 +1,574 @@
+﻿== Timer/PWM P2 阶段（共享周期/极性/安全停止 平台与 HAL 基础件）编译验收
+组合 features=platform-stm32f405,hal,selftest,board-kestrel-f405 rc=0
+      Finished `release` profile [optimized] target(s) in 0.05s
+组合 features=platform-stm32f407,hal,app,board-kestrel-f405 rc=0
+      Finished `release` profile [optimized] target(s) in 8.92s
+组合 features=platform-stm32h743,hal,selftest,board-xh-h743 rc=0
+      Finished `release` profile [optimized] target(s) in 0.07s
+组合 features=platform-stm32h743,hal,app,board-xh-h743 rc=0
+      Finished `release` profile [optimized] target(s) in 7.60s
+组合 features=platform-qemu-mps2-an386,hal,selftest,board-qemu-mock rc=0
+      Finished `release` profile [optimized] target(s) in 0.06s
+组合 features=platform-qemu-virt-riscv32,selftest rc=101
+  error: <inline asm>:9:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:10:11: unexpected token in argument list
+  error: <inline asm>:11:1: invalid instruction
+  error: <inline asm>:12:11: unexpected token in argument list
+  error: <inline asm>:13:1: invalid instruction
+  error: <inline asm>:14:9: unexpected token in argument list
+  error: <inline asm>:15:10: unexpected token in argument list
+  error: <inline asm>:16:10: unexpected token in argument list
+  error: <inline asm>:17:10: unexpected token in argument list
+  error: <inline asm>:18:10: unexpected token in argument list
+  error: <inline asm>:19:10: unexpected token in argument list
+  error: <inline asm>:20:10: unexpected token in argument list
+  error: <inline asm>:21:11: unexpected token in argument list
+  error: <inline asm>:22:11: unexpected token in argument list
+  error: <inline asm>:23:11: unexpected token in argument list
+  error: <inline asm>:24:11: unexpected token in argument list
+  error: <inline asm>:25:11: unexpected token in argument list
+  error: <inline asm>:26:11: unexpected token in argument list
+  error: <inline asm>:27:11: unexpected token in argument list
+  error: <inline asm>:28:11: unexpected token in argument list
+  error: <inline asm>:29:11: unexpected token in argument list
+  error: <inline asm>:30:11: unexpected token in argument list
+  error: <inline asm>:31:11: unexpected token in argument list
+  error: <inline asm>:32:11: unexpected token in argument list
+  error: <inline asm>:33:11: unexpected token in argument list
+  error: <inline asm>:34:11: unexpected token in argument list
+  error: <inline asm>:35:12: unexpected token in argument list
+  error: <inline asm>:36:12: unexpected token in argument list
+  error: <inline asm>:37:12: unexpected token in argument list
+  error: <inline asm>:38:12: unexpected token in argument list
+  error: <inline asm>:39:12: unexpected token in argument list
+  error: <inline asm>:40:12: unexpected token in argument list
+  error: <inline asm>:41:12: unexpected token in argument list
+  error: <inline asm>:42:1: invalid instruction, did you mean: add, addw, qadd, vadd?
+  error: <inline asm>:43:8: unexpected token in operand
+  error: <inline asm>:44:8: unexpected token in operand
+  error: <inline asm>:45:1: invalid instruction
+  error: <inline asm>:58:1: invalid instruction
+  error: <inline asm>:59:14: unexpected token in operand
+  error: <inline asm>:60:9: unexpected token in argument list
+  error: <inline asm>:61:10: unexpected token in argument list
+  error: <inline asm>:62:10: unexpected token in argument list
+  error: <inline asm>:63:10: unexpected token in argument list
+  error: <inline asm>:64:10: unexpected token in argument list
+  error: <inline asm>:65:10: unexpected token in argument list
+  error: <inline asm>:66:10: unexpected token in argument list
+  error: <inline asm>:67:10: unexpected token in argument list
+  error: <inline asm>:68:11: unexpected token in argument list
+  error: <inline asm>:69:11: unexpected token in argument list
+  error: <inline asm>:70:11: unexpected token in argument list
+  error: <inline asm>:71:11: unexpected token in argument list
+  error: <inline asm>:72:11: unexpected token in argument list
+  error: <inline asm>:73:11: unexpected token in argument list
+  error: <inline asm>:74:11: unexpected token in argument list
+  error: <inline asm>:75:11: unexpected token in argument list
+  error: <inline asm>:76:11: unexpected token in argument list
+  error: <inline asm>:77:11: unexpected token in argument list
+  error: <inline asm>:78:11: unexpected token in argument list
+  error: <inline asm>:79:11: unexpected token in argument list
+  error: <inline asm>:80:11: unexpected token in argument list
+  error: <inline asm>:81:11: unexpected token in argument list
+  error: <inline asm>:82:11: unexpected token in argument list
+  error: <inline asm>:83:12: unexpected token in argument list
+  error: <inline asm>:84:12: unexpected token in argument list
+  error: <inline asm>:85:12: unexpected token in argument list
+  error: <inline asm>:86:12: unexpected token in argument list
+  error: <inline asm>:87:12: unexpected token in argument list
+  error: <inline asm>:88:12: unexpected token in argument list
+  error: <inline asm>:89:12: unexpected token in argument list
+  error: <inline asm>:90:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:91:9: unexpected token in argument list
+  error: <inline asm>:92:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:93:11: unexpected token in argument list
+  error: <inline asm>:94:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:95:11: unexpected token in argument list
+  error: <inline asm>:96:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:97:1: invalid instruction
+  error: <inline asm>:98:1: invalid instruction, did you mean: b?
+  error: <inline asm>:9:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:10:11: unexpected token in argument list
+  error: <inline asm>:11:1: invalid instruction
+  error: <inline asm>:12:11: unexpected token in argument list
+  error: <inline asm>:13:1: invalid instruction
+  error: <inline asm>:14:9: unexpected token in argument list
+  error: <inline asm>:15:10: unexpected token in argument list
+  error: <inline asm>:16:10: unexpected token in argument list
+  error: <inline asm>:17:10: unexpected token in argument list
+  error: <inline asm>:18:10: unexpected token in argument list
+  error: <inline asm>:19:10: unexpected token in argument list
+  error: <inline asm>:20:10: unexpected token in argument list
+  error: <inline asm>:21:11: unexpected token in argument list
+  error: <inline asm>:22:11: unexpected token in argument list
+  error: <inline asm>:23:11: unexpected token in argument list
+  error: <inline asm>:24:11: unexpected token in argument list
+  error: <inline asm>:25:11: unexpected token in argument list
+  error: <inline asm>:26:11: unexpected token in argument list
+  error: <inline asm>:27:11: unexpected token in argument list
+  error: <inline asm>:28:11: unexpected token in argument list
+  error: <inline asm>:29:11: unexpected token in argument list
+  error: <inline asm>:30:11: unexpected token in argument list
+  error: <inline asm>:31:11: unexpected token in argument list
+  error: <inline asm>:32:11: unexpected token in argument list
+  error: <inline asm>:33:11: unexpected token in argument list
+  error: <inline asm>:34:11: unexpected token in argument list
+  error: <inline asm>:35:12: unexpected token in argument list
+  error: <inline asm>:36:12: unexpected token in argument list
+  error: <inline asm>:37:12: unexpected token in argument list
+  error: <inline asm>:38:12: unexpected token in argument list
+  error: <inline asm>:39:12: unexpected token in argument list
+  error: <inline asm>:40:12: unexpected token in argument list
+  error: <inline asm>:41:12: unexpected token in argument list
+  error: <inline asm>:42:1: invalid instruction, did you mean: add, addw, qadd, vadd?
+  error: <inline asm>:43:8: unexpected token in operand
+  error: <inline asm>:44:8: unexpected token in operand
+  error: <inline asm>:45:1: invalid instruction
+  error: <inline asm>:58:1: invalid instruction
+  error: <inline asm>:59:14: unexpected token in operand
+  error: <inline asm>:60:9: unexpected token in argument list
+  error: <inline asm>:61:10: unexpected token in argument list
+  error: <inline asm>:62:10: unexpected token in argument list
+  error: <inline asm>:63:10: unexpected token in argument list
+  error: <inline asm>:64:10: unexpected token in argument list
+  error: <inline asm>:65:10: unexpected token in argument list
+  error: <inline asm>:66:10: unexpected token in argument list
+  error: <inline asm>:67:10: unexpected token in argument list
+  error: <inline asm>:68:11: unexpected token in argument list
+  error: <inline asm>:69:11: unexpected token in argument list
+  error: <inline asm>:70:11: unexpected token in argument list
+  error: <inline asm>:71:11: unexpected token in argument list
+  error: <inline asm>:72:11: unexpected token in argument list
+  error: <inline asm>:73:11: unexpected token in argument list
+  error: <inline asm>:74:11: unexpected token in argument list
+  error: <inline asm>:75:11: unexpected token in argument list
+  error: <inline asm>:76:11: unexpected token in argument list
+  error: <inline asm>:77:11: unexpected token in argument list
+  error: <inline asm>:78:11: unexpected token in argument list
+  error: <inline asm>:79:11: unexpected token in argument list
+  error: <inline asm>:80:11: unexpected token in argument list
+  error: <inline asm>:81:11: unexpected token in argument list
+  error: <inline asm>:82:11: unexpected token in argument list
+  error: <inline asm>:83:12: unexpected token in argument list
+  error: <inline asm>:84:12: unexpected token in argument list
+  error: <inline asm>:85:12: unexpected token in argument list
+  error: <inline asm>:86:12: unexpected token in argument list
+  error: <inline asm>:87:12: unexpected token in argument list
+  error: <inline asm>:88:12: unexpected token in argument list
+  error: <inline asm>:89:12: unexpected token in argument list
+  error: <inline asm>:90:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:91:9: unexpected token in argument list
+  error: <inline asm>:92:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:93:11: unexpected token in argument list
+  error: <inline asm>:94:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:95:11: unexpected token in argument list
+  error: <inline asm>:96:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:97:1: invalid instruction
+  error: <inline asm>:98:1: invalid instruction, did you mean: b?
+  error: invalid instruction
+  error: <inline asm>:9:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:10:11: unexpected token in argument list
+  error: <inline asm>:11:1: invalid instruction
+  error: <inline asm>:12:11: unexpected token in argument list
+  error: <inline asm>:13:1: invalid instruction
+  error: <inline asm>:14:9: unexpected token in argument list
+  error: <inline asm>:15:10: unexpected token in argument list
+  error: <inline asm>:16:10: unexpected token in argument list
+  error: <inline asm>:17:10: unexpected token in argument list
+  error: <inline asm>:18:10: unexpected token in argument list
+  error: <inline asm>:19:10: unexpected token in argument list
+  error: <inline asm>:20:10: unexpected token in argument list
+  error: <inline asm>:21:11: unexpected token in argument list
+  error: <inline asm>:22:11: unexpected token in argument list
+  error: <inline asm>:23:11: unexpected token in argument list
+  error: <inline asm>:24:11: unexpected token in argument list
+  error: <inline asm>:25:11: unexpected token in argument list
+  error: <inline asm>:26:11: unexpected token in argument list
+  error: <inline asm>:27:11: unexpected token in argument list
+  error: <inline asm>:28:11: unexpected token in argument list
+  error: <inline asm>:29:11: unexpected token in argument list
+  error: <inline asm>:30:11: unexpected token in argument list
+  error: <inline asm>:31:11: unexpected token in argument list
+  error: <inline asm>:32:11: unexpected token in argument list
+  error: <inline asm>:33:11: unexpected token in argument list
+  error: <inline asm>:34:11: unexpected token in argument list
+  error: <inline asm>:35:12: unexpected token in argument list
+  error: <inline asm>:36:12: unexpected token in argument list
+  error: <inline asm>:37:12: unexpected token in argument list
+  error: <inline asm>:38:12: unexpected token in argument list
+  error: <inline asm>:39:12: unexpected token in argument list
+  error: <inline asm>:40:12: unexpected token in argument list
+  error: <inline asm>:41:12: unexpected token in argument list
+  error: <inline asm>:42:1: invalid instruction, did you mean: add, addw, qadd, vadd?
+  error: <inline asm>:43:8: unexpected token in operand
+  error: <inline asm>:44:8: unexpected token in operand
+  error: <inline asm>:45:1: invalid instruction
+  error: <inline asm>:58:1: invalid instruction
+  error: <inline asm>:59:14: unexpected token in operand
+  error: <inline asm>:60:9: unexpected token in argument list
+  error: <inline asm>:61:10: unexpected token in argument list
+  error: <inline asm>:62:10: unexpected token in argument list
+  error: <inline asm>:63:10: unexpected token in argument list
+  error: <inline asm>:64:10: unexpected token in argument list
+  error: <inline asm>:65:10: unexpected token in argument list
+  error: <inline asm>:66:10: unexpected token in argument list
+  error: <inline asm>:67:10: unexpected token in argument list
+  error: <inline asm>:68:11: unexpected token in argument list
+  error: <inline asm>:69:11: unexpected token in argument list
+  error: <inline asm>:70:11: unexpected token in argument list
+  error: <inline asm>:71:11: unexpected token in argument list
+  error: <inline asm>:72:11: unexpected token in argument list
+  error: <inline asm>:73:11: unexpected token in argument list
+  error: <inline asm>:74:11: unexpected token in argument list
+  error: <inline asm>:75:11: unexpected token in argument list
+  error: <inline asm>:76:11: unexpected token in argument list
+  error: <inline asm>:77:11: unexpected token in argument list
+  error: <inline asm>:78:11: unexpected token in argument list
+  error: <inline asm>:79:11: unexpected token in argument list
+  error: <inline asm>:80:11: unexpected token in argument list
+  error: <inline asm>:81:11: unexpected token in argument list
+  error: <inline asm>:82:11: unexpected token in argument list
+  error: <inline asm>:83:12: unexpected token in argument list
+  error: <inline asm>:84:12: unexpected token in argument list
+  error: <inline asm>:85:12: unexpected token in argument list
+  error: <inline asm>:86:12: unexpected token in argument list
+  error: <inline asm>:87:12: unexpected token in argument list
+  error: <inline asm>:88:12: unexpected token in argument list
+  error: <inline asm>:89:12: unexpected token in argument list
+  error: <inline asm>:90:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:91:9: unexpected token in argument list
+  error: <inline asm>:92:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:93:11: unexpected token in argument list
+  error: <inline asm>:94:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:95:11: unexpected token in argument list
+  error: <inline asm>:96:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:97:1: invalid instruction
+  error: <inline asm>:98:1: invalid instruction, did you mean: b?
+  error: invalid instruction
+  error: instruction 'csr' can not set flags, but 's' suffix specified
+  error: invalid instruction, did you mean: srsia?
+  error: invalid instruction
+  error: invalid instruction, did you mean: srsia?
+  error: invalid instruction, did you mean: mcrr?
+  error: invalid instruction
+  error: invalid instruction
+  error: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: unexpected token in argument list
+  error: invalid instruction
+  error: unexpected token in argument list
+  error: invalid instruction
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: invalid instruction, did you mean: add, addw, qadd, vadd?
+  error: unexpected token in operand
+  error: unexpected token in operand
+  error: invalid instruction
+  error: invalid instruction
+  error: unexpected token in operand
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: unexpected token in argument list
+  error: invalid instruction, did you mean: mcrr?
+  error: unexpected token in argument list
+  error: invalid instruction, did you mean: mcrr?
+  error: unexpected token in argument list
+  error: invalid instruction, did you mean: mcrr?
+  error: unexpected token in argument list
+  error: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: invalid instruction
+  error: invalid instruction, did you mean: b?
+  error: invalid instruction, did you mean: mcrr?
+  error: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:9:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:10:11: unexpected token in argument list
+  error: <inline asm>:11:1: invalid instruction
+  error: <inline asm>:12:11: unexpected token in argument list
+  error: <inline asm>:13:1: invalid instruction
+  error: <inline asm>:14:9: unexpected token in argument list
+  error: <inline asm>:15:10: unexpected token in argument list
+  error: <inline asm>:16:10: unexpected token in argument list
+  error: <inline asm>:17:10: unexpected token in argument list
+  error: <inline asm>:18:10: unexpected token in argument list
+  error: <inline asm>:19:10: unexpected token in argument list
+  error: <inline asm>:20:10: unexpected token in argument list
+  error: <inline asm>:21:11: unexpected token in argument list
+  error: <inline asm>:22:11: unexpected token in argument list
+  error: <inline asm>:23:11: unexpected token in argument list
+  error: <inline asm>:24:11: unexpected token in argument list
+  error: <inline asm>:25:11: unexpected token in argument list
+  error: <inline asm>:26:11: unexpected token in argument list
+  error: <inline asm>:27:11: unexpected token in argument list
+  error: <inline asm>:28:11: unexpected token in argument list
+  error: <inline asm>:29:11: unexpected token in argument list
+  error: <inline asm>:30:11: unexpected token in argument list
+  error: <inline asm>:31:11: unexpected token in argument list
+  error: <inline asm>:32:11: unexpected token in argument list
+  error: <inline asm>:33:11: unexpected token in argument list
+  error: <inline asm>:34:11: unexpected token in argument list
+  error: <inline asm>:35:12: unexpected token in argument list
+  error: <inline asm>:36:12: unexpected token in argument list
+  error: <inline asm>:37:12: unexpected token in argument list
+  error: <inline asm>:38:12: unexpected token in argument list
+  error: <inline asm>:39:12: unexpected token in argument list
+  error: <inline asm>:40:12: unexpected token in argument list
+  error: <inline asm>:41:12: unexpected token in argument list
+  error: <inline asm>:42:1: invalid instruction, did you mean: add, addw, qadd, vadd?
+  error: <inline asm>:43:8: unexpected token in operand
+  error: <inline asm>:44:8: unexpected token in operand
+  error: <inline asm>:45:1: invalid instruction
+  error: <inline asm>:58:1: invalid instruction
+  error: <inline asm>:59:14: unexpected token in operand
+  error: <inline asm>:60:9: unexpected token in argument list
+  error: <inline asm>:61:10: unexpected token in argument list
+  error: <inline asm>:62:10: unexpected token in argument list
+  error: <inline asm>:63:10: unexpected token in argument list
+  error: <inline asm>:64:10: unexpected token in argument list
+  error: <inline asm>:65:10: unexpected token in argument list
+  error: <inline asm>:66:10: unexpected token in argument list
+  error: <inline asm>:67:10: unexpected token in argument list
+  error: <inline asm>:68:11: unexpected token in argument list
+  error: <inline asm>:69:11: unexpected token in argument list
+  error: <inline asm>:70:11: unexpected token in argument list
+  error: <inline asm>:71:11: unexpected token in argument list
+  error: <inline asm>:72:11: unexpected token in argument list
+  error: <inline asm>:73:11: unexpected token in argument list
+  error: <inline asm>:74:11: unexpected token in argument list
+  error: <inline asm>:75:11: unexpected token in argument list
+  error: <inline asm>:76:11: unexpected token in argument list
+  error: <inline asm>:77:11: unexpected token in argument list
+  error: <inline asm>:78:11: unexpected token in argument list
+  error: <inline asm>:79:11: unexpected token in argument list
+  error: <inline asm>:80:11: unexpected token in argument list
+  error: <inline asm>:81:11: unexpected token in argument list
+  error: <inline asm>:82:11: unexpected token in argument list
+  error: <inline asm>:83:12: unexpected token in argument list
+  error: <inline asm>:84:12: unexpected token in argument list
+  error: <inline asm>:85:12: unexpected token in argument list
+  error: <inline asm>:86:12: unexpected token in argument list
+  error: <inline asm>:87:12: unexpected token in argument list
+  error: <inline asm>:88:12: unexpected token in argument list
+  error: <inline asm>:89:12: unexpected token in argument list
+  error: <inline asm>:90:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:91:9: unexpected token in argument list
+  error: <inline asm>:92:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:93:11: unexpected token in argument list
+  error: <inline asm>:94:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:95:11: unexpected token in argument list
+  error: <inline asm>:96:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:97:1: invalid instruction
+  error: <inline asm>:98:1: invalid instruction, did you mean: b?
+  error: <inline asm>:9:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:10:11: unexpected token in argument list
+  error: <inline asm>:11:1: invalid instruction
+  error: <inline asm>:12:11: unexpected token in argument list
+  error: <inline asm>:13:1: invalid instruction
+  error: <inline asm>:14:9: unexpected token in argument list
+  error: <inline asm>:15:10: unexpected token in argument list
+  error: <inline asm>:16:10: unexpected token in argument list
+  error: <inline asm>:17:10: unexpected token in argument list
+  error: <inline asm>:18:10: unexpected token in argument list
+  error: <inline asm>:19:10: unexpected token in argument list
+  error: <inline asm>:20:10: unexpected token in argument list
+  error: <inline asm>:21:11: unexpected token in argument list
+  error: <inline asm>:22:11: unexpected token in argument list
+  error: <inline asm>:23:11: unexpected token in argument list
+  error: <inline asm>:24:11: unexpected token in argument list
+  error: <inline asm>:25:11: unexpected token in argument list
+  error: <inline asm>:26:11: unexpected token in argument list
+  error: <inline asm>:27:11: unexpected token in argument list
+  error: <inline asm>:28:11: unexpected token in argument list
+  error: <inline asm>:29:11: unexpected token in argument list
+  error: <inline asm>:30:11: unexpected token in argument list
+  error: <inline asm>:31:11: unexpected token in argument list
+  error: <inline asm>:32:11: unexpected token in argument list
+  error: <inline asm>:33:11: unexpected token in argument list
+  error: <inline asm>:34:11: unexpected token in argument list
+  error: <inline asm>:35:12: unexpected token in argument list
+  error: <inline asm>:36:12: unexpected token in argument list
+  error: <inline asm>:37:12: unexpected token in argument list
+  error: <inline asm>:38:12: unexpected token in argument list
+  error: <inline asm>:39:12: unexpected token in argument list
+  error: <inline asm>:40:12: unexpected token in argument list
+  error: <inline asm>:41:12: unexpected token in argument list
+  error: <inline asm>:42:1: invalid instruction, did you mean: add, addw, qadd, vadd?
+  error: <inline asm>:43:8: unexpected token in operand
+  error: <inline asm>:44:8: unexpected token in operand
+  error: <inline asm>:45:1: invalid instruction
+  error: <inline asm>:58:1: invalid instruction
+  error: <inline asm>:59:14: unexpected token in operand
+  error: <inline asm>:60:9: unexpected token in argument list
+  error: <inline asm>:61:10: unexpected token in argument list
+  error: <inline asm>:62:10: unexpected token in argument list
+  error: <inline asm>:63:10: unexpected token in argument list
+  error: <inline asm>:64:10: unexpected token in argument list
+  error: <inline asm>:65:10: unexpected token in argument list
+  error: <inline asm>:66:10: unexpected token in argument list
+  error: <inline asm>:67:10: unexpected token in argument list
+  error: <inline asm>:68:11: unexpected token in argument list
+  error: <inline asm>:69:11: unexpected token in argument list
+  error: <inline asm>:70:11: unexpected token in argument list
+  error: <inline asm>:71:11: unexpected token in argument list
+  error: <inline asm>:72:11: unexpected token in argument list
+  error: <inline asm>:73:11: unexpected token in argument list
+  error: <inline asm>:74:11: unexpected token in argument list
+  error: <inline asm>:75:11: unexpected token in argument list
+  error: <inline asm>:76:11: unexpected token in argument list
+  error: <inline asm>:77:11: unexpected token in argument list
+  error: <inline asm>:78:11: unexpected token in argument list
+  error: <inline asm>:79:11: unexpected token in argument list
+  error: <inline asm>:80:11: unexpected token in argument list
+  error: <inline asm>:81:11: unexpected token in argument list
+  error: <inline asm>:82:11: unexpected token in argument list
+  error: <inline asm>:83:12: unexpected token in argument list
+  error: <inline asm>:84:12: unexpected token in argument list
+  error: <inline asm>:85:12: unexpected token in argument list
+  error: <inline asm>:86:12: unexpected token in argument list
+  error: <inline asm>:87:12: unexpected token in argument list
+  error: <inline asm>:88:12: unexpected token in argument list
+  error: <inline asm>:89:12: unexpected token in argument list
+  error: <inline asm>:90:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:91:9: unexpected token in argument list
+  error: <inline asm>:92:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:93:11: unexpected token in argument list
+  error: <inline asm>:94:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:95:11: unexpected token in argument list
+  error: <inline asm>:96:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:97:1: invalid instruction
+  error: <inline asm>:98:1: invalid instruction, did you mean: b?
+  error: <inline asm>:9:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:10:11: unexpected token in argument list
+  error: <inline asm>:11:1: invalid instruction
+  error: <inline asm>:12:11: unexpected token in argument list
+  error: <inline asm>:13:1: invalid instruction
+  error: <inline asm>:14:9: unexpected token in argument list
+  error: <inline asm>:15:10: unexpected token in argument list
+  error: <inline asm>:16:10: unexpected token in argument list
+  error: <inline asm>:17:10: unexpected token in argument list
+  error: <inline asm>:18:10: unexpected token in argument list
+  error: <inline asm>:19:10: unexpected token in argument list
+  error: <inline asm>:20:10: unexpected token in argument list
+  error: <inline asm>:21:11: unexpected token in argument list
+  error: <inline asm>:22:11: unexpected token in argument list
+  error: <inline asm>:23:11: unexpected token in argument list
+  error: <inline asm>:24:11: unexpected token in argument list
+  error: <inline asm>:25:11: unexpected token in argument list
+  error: <inline asm>:26:11: unexpected token in argument list
+  error: <inline asm>:27:11: unexpected token in argument list
+  error: <inline asm>:28:11: unexpected token in argument list
+  error: <inline asm>:29:11: unexpected token in argument list
+  error: <inline asm>:30:11: unexpected token in argument list
+  error: <inline asm>:31:11: unexpected token in argument list
+  error: <inline asm>:32:11: unexpected token in argument list
+  error: <inline asm>:33:11: unexpected token in argument list
+  error: <inline asm>:34:11: unexpected token in argument list
+  error: <inline asm>:35:12: unexpected token in argument list
+  error: <inline asm>:36:12: unexpected token in argument list
+  error: <inline asm>:37:12: unexpected token in argument list
+  error: <inline asm>:38:12: unexpected token in argument list
+  error: <inline asm>:39:12: unexpected token in argument list
+  error: <inline asm>:40:12: unexpected token in argument list
+  error: <inline asm>:41:12: unexpected token in argument list
+  error: <inline asm>:42:1: invalid instruction, did you mean: add, addw, qadd, vadd?
+  error: <inline asm>:43:8: unexpected token in operand
+  error: <inline asm>:44:8: unexpected token in operand
+  error: <inline asm>:45:1: invalid instruction
+  error: <inline asm>:58:1: invalid instruction
+  error: <inline asm>:59:14: unexpected token in operand
+  error: <inline asm>:60:9: unexpected token in argument list
+  error: <inline asm>:61:10: unexpected token in argument list
+  error: <inline asm>:62:10: unexpected token in argument list
+  error: <inline asm>:63:10: unexpected token in argument list
+  error: <inline asm>:64:10: unexpected token in argument list
+  error: <inline asm>:65:10: unexpected token in argument list
+  error: <inline asm>:66:10: unexpected token in argument list
+  error: <inline asm>:67:10: unexpected token in argument list
+  error: <inline asm>:68:11: unexpected token in argument list
+  error: <inline asm>:69:11: unexpected token in argument list
+  error: <inline asm>:70:11: unexpected token in argument list
+  error: <inline asm>:71:11: unexpected token in argument list
+  error: <inline asm>:72:11: unexpected token in argument list
+  error: <inline asm>:73:11: unexpected token in argument list
+  error: <inline asm>:74:11: unexpected token in argument list
+  error: <inline asm>:75:11: unexpected token in argument list
+  error: <inline asm>:76:11: unexpected token in argument list
+  error: <inline asm>:77:11: unexpected token in argument list
+  error: <inline asm>:78:11: unexpected token in argument list
+  error: <inline asm>:79:11: unexpected token in argument list
+  error: <inline asm>:80:11: unexpected token in argument list
+  error: <inline asm>:81:11: unexpected token in argument list
+  error: <inline asm>:82:11: unexpected token in argument list
+  error: <inline asm>:83:12: unexpected token in argument list
+  error: <inline asm>:84:12: unexpected token in argument list
+  error: <inline asm>:85:12: unexpected token in argument list
+  error: <inline asm>:86:12: unexpected token in argument list
+  error: <inline asm>:87:12: unexpected token in argument list
+  error: <inline asm>:88:12: unexpected token in argument list
+  error: <inline asm>:89:12: unexpected token in argument list
+  error: <inline asm>:90:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:91:9: unexpected token in argument list
+  error: <inline asm>:92:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:93:11: unexpected token in argument list
+  error: <inline asm>:94:1: invalid instruction, did you mean: mcrr?
+  error: <inline asm>:95:11: unexpected token in argument list
+  error: <inline asm>:96:1: invalid instruction, did you mean: mov, movs, movt, movw, mvn, vmov?
+  error: <inline asm>:97:1: invalid instruction
+  error: <inline asm>:98:1: invalid instruction, did you mean: b?
+  error: invalid instruction, did you mean: mcrr?
+  error: invalid instruction
+  error: invalid instruction
+  error: invalid instruction
+  error: could not compile `KestrelOS` (lib) due to 93 previous errors; 5 warnings emitted

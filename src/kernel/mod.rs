@@ -43,6 +43,8 @@
 //! 上被同一套自测套件验证（见 `src/selftest.rs` 与 `docs/`）。
 
 pub mod event;
+pub mod health;
+pub mod hires;
 pub mod ipc;
 pub mod mailbox;
 pub mod wait;

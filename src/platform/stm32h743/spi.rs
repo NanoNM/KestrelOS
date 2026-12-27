@@ -152,10 +152,19 @@ const CFG2_SSM: u32 = 1 << 26;
 const SR_RXP: u32 = 1 << 0;
 const SR_TXP: u32 = 1 << 1;
 const SR_EOT: u32 = 1 << 3;
+/// `CFG1.RXDMAEN`（bit14）/`CFG1.TXDMAEN`（bit15）—— CMSIS `stm32h743xx.h`。
+const CFG1_RXDMAEN: u32 = 1 << 14;
+const CFG1_TXDMAEN: u32 = 1 << 15;
+/// DMA 流状态位（`LISR/HISR` 每流 6 位，与 `platform::stm32h743::dma` 同编码）。
+const STREAM_FLAG_TCIF: u32 = 1 << 5;
+const STREAM_FLAG_ERRORS: u32 = (1 << 3) | (1 << 2) | (1 << 0);
 const SR_ERR_MASK: u32 = (1 << 5) | (1 << 6) | (1 << 7);
 
-/// `IFCR` 清除位：`EOTC`(3)、`TXTFC`(4)、`UDRC`(5)、`OVRC`(6)、`CRCEC`(7)。
-const IFCR_ALL: u32 = (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7);
+/// `IFCR` 清除位：`EOTC`(3)、`TXTFC`(4)、`UDRC`(5)、`OVRC`(6)、`CRCEC`(7)、`TIFREC`(8)、`SUSPC`(11)。
+///
+/// `SUSPC`(11)/`TIFREC`(8) 是 2026-12-28 实机调试补上的：清不完全时 `SR` 会残留
+/// 上一次传输的 `SUSP/RXWNE/RXPLVL` 状态，下一次 DMA 传输可能读到错位数据。
+const IFCR_ALL: u32 = (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 11);
 
 /// 等待 `TXP`/`RXP` 的自旋上限。
 const SPIN_LIMIT: u32 = 20_000_000;
@@ -338,6 +347,9 @@ pub enum SpiError {
     Frame,
     /// 内核时钟未知（SPI6 的 `D3CCIPR.SPI6SEL` 未建模，或 per_ck 被关）。
     KernelClock,
+    /// 本调用不支持的组合（DMA 与非 8 位帧、SPI4/5/6 无已核对的 DMA 请求号、
+    /// 缓冲区在 DMA 不可达的 TCM）。
+    Unsupported,
     /// 轮询超时（`TXP`/`RXP`/`EOT` 未在自旋上限内就位）。
     Timeout,
     /// 硬件错误标志（`OVR`/`UDR`/`CRCE`）在传输中置位。
@@ -445,6 +457,17 @@ fn wait_sr(base: u32, mask: u32) -> bool {
     true
 }
 
+/// 把 SPI 的 RX FIFO 读空（8 位帧）：`SR.RXP` 置位的每个字节用 `RXDR` 读出来丢掉。
+/// 返回丢弃的字节数（诊断）。有界（最多 64 字节，防止硬件异常时死循环）。
+fn drain_rx_fifo(base: u32) -> u32 {
+    let mut n = 0u32;
+    while rd(base + SR) & SR_RXP != 0 && n < 64 {
+        let _ = rd8(base + RXDR);
+        n += 1;
+    }
+    n
+}
+
 impl Spi {
     /// 实例。
     pub fn instance(&self) -> Instance {
@@ -484,6 +507,16 @@ impl Spi {
     /// `SR` 读回（诊断）。
     pub fn sr(&self) -> u32 {
         rd(self.base + SR)
+    }
+
+    /// `CR2` 读回（诊断）。
+    pub fn cr2(&self) -> u32 {
+        rd(self.base + CR2)
+    }
+
+    /// `IFCR` 读回（诊断：清标志位写入后回读为 0）。
+    pub fn ifcr(&self) -> u32 {
+        rd(self.base + IFCR)
     }
 
     /// 一次性全双工传输 `tx`/`rx`（等长、按当前帧长逐帧）。
@@ -589,4 +622,278 @@ impl Spi {
         wr(self.base + IFCR, IFCR_ALL);
         self.inst.peripheral().disable();
     }
+
+    /// 本实例的 DMA 发送请求号（DMAMUX1，ST 官方 `stm32h7xx_hal_dma.h`）。
+    ///
+    /// SPI4/5/6 的请求号本仓库**未核对**（不在已取证表里）→ `None`（不猜）。
+    pub fn dma_tx_request(&self) -> Option<crate::platform::stm32h743::dma::Request> {
+        use crate::platform::stm32h743::dma::Request;
+        match self.inst {
+            Instance::Spi1 => Some(Request::Spi1Tx),
+            Instance::Spi2 => Some(Request::Spi2Tx),
+            Instance::Spi3 => Some(Request::Spi3Tx),
+            _ => None,
+        }
+    }
+
+    /// 本实例的 DMA 接收请求号（同上）。
+    pub fn dma_rx_request(&self) -> Option<crate::platform::stm32h743::dma::Request> {
+        use crate::platform::stm32h743::dma::Request;
+        match self.inst {
+            Instance::Spi1 => Some(Request::Spi1Rx),
+            Instance::Spi2 => Some(Request::Spi2Rx),
+            Instance::Spi3 => Some(Request::Spi3Rx),
+            _ => None,
+        }
+    }
+
+    /// **全双工 DMA 传输**（M1-1）：`tx` 经 DMA 写入 `TXDR`、`rx` 由 DMA 从 `RXDR` 读出。
+    ///
+    /// 只支持 8 位帧（`data_bits == 8`）与等长 `tx`/`rx`；长度上限 `CR2.TSIZE`（65535 帧）。
+    ///
+    /// 顺序照 ST HAL `HAL_SPI_TransmitReceive_DMA` + `SPI_CloseTransfer`（2026-12-28 逐行核对
+    /// `stm32h7xx_hal_spi.c` 后按实机改写）：
+    /// 1. `SPE=0`（**保留 `SSI=1`**，见下）+ 清 `IFCR`；
+    /// 2. 启动 RX 流（`PeriphToMem`，`PAR=RXDR`）→ `CFG1.RXDMAEN=1`；
+    /// 3. 启动 TX 流（`MemToPeriph`，`PAR=TXDR`）→ 写 `CR2.TSIZE = frames` → `CFG1.TXDMAEN=1`；
+    /// 4. `SPE=1`，然后 `CR1.CSTART=1`；
+    /// 5. 等 RX 流 `TCIF`（带自旋上限）→ 等 `SR.EOT` → 读 `SR` 判错；
+    /// 6. **无论成功失败**都收尾：清 `IFCR` → `SPE=0`（保留 `SSI`）→ 清 `CFG1` 的 DMA 使能位
+    ///    → 关两条流 → `CR2=0` → 清 `IFCR` → `SPE=1`（轮询路径依赖它）→ 读空 RX FIFO。
+    ///
+    /// **实机教训（2026-12-28，两处必须这么写）**：
+    /// - 若先在 `SPE=1` 时就置 `CFG1.RXDMAEN/TXDMAEN` 再启动流，第二笔传输的 RX 流会在
+    ///   `CSTART` 之前被残留请求跑完（`rxndtr=0`、缓冲全 0），真数据留在 RX FIFO
+    ///   （`SR.RXWNE/RXPLVL`）→ 连续 64 次里出现全零读回。
+    /// - 收尾若写 `CR1=0`（`SSI` 一起清），`SSM=1` 下等效 NSS 被拉低 → 硬件清掉主模式位并
+    ///   置 `SR.MODF`（实机读回 `cfg2=0x04000000`、`MASTER` 丢失）→ 之后所有传输超时。
+    ///
+    /// 超时/错误路径：清 `CSTART`、关流、清 `IFCR`（含 `OVR/UDR`），调用方随后可用轮询
+    /// `transfer()` 继续使用该 SPI（自测 `m1.spi_dma_recovery` 就验证这一点）。
+    ///
+    /// **Cache**：传输前后对 `tx`/`rx` 做 `dma_sync_for_device` / `dma_sync_after_device`
+    /// （D-Cache 关闭时是空操作）。
+    pub fn transfer_dma(
+        &self,
+        tx: &[u8],
+        rx: &mut [u8],
+        tx_stream: &crate::platform::stm32h743::dma::Stream,
+        rx_stream: &crate::platform::stm32h743::dma::Stream,
+    ) -> Result<(), SpiError> {
+        let tx_req = self.dma_tx_request().ok_or(SpiError::Unsupported)?;
+        let rx_req = self.dma_rx_request().ok_or(SpiError::Unsupported)?;
+        self.transfer_dma_impl(tx, rx, tx_stream, rx_stream, tx_req, rx_req, false)
+    }
+
+    /// M1-1 故障注入（仅 m1-selftest 构建）：用**指定的 DMAMUX 请求号**发起 DMA 传输。
+    ///
+    /// 用于验证「请求号错→超时→收尾→恢复」路径：传 Request::Tim2Up 之类与 SPI 无关的
+    /// 请求号，SPI 永远不会发出 DMA 请求 → 必然走 Timeout 分支。不会暴露给默认构建。
+    #[cfg(feature = "m1-selftest")]
+    pub fn transfer_dma_with_requests(
+        &self,
+        tx: &[u8],
+        rx: &mut [u8],
+        tx_stream: &crate::platform::stm32h743::dma::Stream,
+        rx_stream: &crate::platform::stm32h743::dma::Stream,
+        tx_req: crate::platform::stm32h743::dma::Request,
+        rx_req: crate::platform::stm32h743::dma::Request,
+    ) -> Result<(), SpiError> {
+        self.transfer_dma_impl(tx, rx, tx_stream, rx_stream, tx_req, rx_req, false)
+    }
+
+    /// **中断模式的全双工 DMA 传输**（M1-1）：与 [`Spi::transfer_dma`] 序列相同，但完成等待
+    /// 改为 `RX` 流的 **TC 中断**（`arm_complete_irq` → ISR 置 `IRQ_DONE` → `wait_complete_irq`）；
+    /// 收尾时 `disarm_complete_irq` 关中断、清挂起、取消向量注册。中断优先级 `PERIPHERAL_PRIO_MIN`。
+    pub fn transfer_dma_irq(
+        &self,
+        tx: &[u8],
+        rx: &mut [u8],
+        tx_stream: &crate::platform::stm32h743::dma::Stream,
+        rx_stream: &crate::platform::stm32h743::dma::Stream,
+    ) -> Result<(), SpiError> {
+        let tx_req = self.dma_tx_request().ok_or(SpiError::Unsupported)?;
+        let rx_req = self.dma_rx_request().ok_or(SpiError::Unsupported)?;
+        self.transfer_dma_impl(tx, rx, tx_stream, rx_stream, tx_req, rx_req, true)
+    }
+
+    fn transfer_dma_impl(
+        &self,
+        tx: &[u8],
+        rx: &mut [u8],
+        tx_stream: &crate::platform::stm32h743::dma::Stream,
+        rx_stream: &crate::platform::stm32h743::dma::Stream,
+        tx_req: crate::platform::stm32h743::dma::Request,
+        rx_req: crate::platform::stm32h743::dma::Request,
+        use_irq: bool,
+    ) -> Result<(), SpiError> {
+        use crate::platform::stm32h743::cache;
+        use crate::platform::stm32h743::dma::{Size, Stream};
+
+        if self.data_bits != 8 {
+            return Err(SpiError::Unsupported);
+        }
+        if tx.len() != rx.len() || tx.is_empty() {
+            return Err(SpiError::Length);
+        }
+        if tx.len() > CR2_TSIZE_MASK as usize {
+            return Err(SpiError::Length);
+        }
+        if tx_stream.is_enabled() || rx_stream.is_enabled() {
+            // 上一次传输未收尾（不应发生）：先关干净再继续。
+            let _ = tx_stream.disable();
+            let _ = rx_stream.disable();
+        }
+        // DMA 缓冲区必须在 DMA 可达区域（DTCM 不可达）。
+        if !cache::dma_accessible(tx.as_ptr() as usize, tx.len())
+            || !cache::dma_accessible(rx.as_ptr() as usize, rx.len())
+        {
+            return Err(SpiError::Unsupported);
+        }
+        // CPU 写入的内容必须对 DMA 可见（D-Cache 关闭时为空操作）。
+        cache::dma_sync_for_device(tx.as_ptr() as usize, tx.len());
+
+        let frames = tx.len() as u16;
+        let base = self.base;
+        // 0) 按 ST HAL `HAL_SPI_TransmitReceive_DMA` / `SPI_CloseTransfer` 的顺序（2026-12-28
+        //    实机对比后修正）：**配置 DMA 请求位与 `TSIZE` 时 `SPE=0`**，并且顺序是
+        //    「启动 RX 流 → 置 `RXDMAEN` → 启动 TX 流 → 写 `TSIZE` → 置 `TXDMAEN` → 使能
+        //    SPI → 置 `CSTART`」。
+        //
+        //    实机教训：先置 `RXDMAEN/TXDMAEN` 再启动流、且 `SPE` 保持 1 时，第二次传输
+        //    的 RX 流会在 `CSTART` 之前就被 5 个残留请求跑完（`rxndtr=0`、缓冲全 0），
+        //    真正收到的 5 帧反而留在 RX FIFO 里（`SR.RXWNE/RXPLVL`）。
+        let cfg1 = rd(base + CFG1) & !(CFG1_RXDMAEN | CFG1_TXDMAEN);
+        // 1) 关闭 SPI（SPE=0，保留 SSI=1）+ 清状态标志。
+        wr(base + CR1, CR1_SSI);
+        wr(base + IFCR, IFCR_ALL);
+
+        // 2) 三条命令序列：RX 流 → RXDMAEN → TX 流 → TSIZE → TXDMAEN。
+        let start = || -> Result<(), SpiError> {
+            rx_stream
+                .start_periph_rx(
+                    rx_req,
+                    base + RXDR,
+                    rx.as_ptr() as u32,
+                    frames,
+                    Size::Byte,
+                    Size::Byte,
+                    true,
+                )
+                .map_err(|_| SpiError::Hardware)?;
+            wr(base + CFG1, cfg1 | CFG1_RXDMAEN);
+            tx_stream
+                .start_periph(
+                    tx_req,
+                    base + TXDR,
+                    tx.as_ptr() as u32,
+                    frames,
+                    Size::Byte,
+                    Size::Byte,
+                    true,
+                )
+                .map_err(|_| SpiError::Hardware)?;
+            wr(base + CR2, u32::from(frames));
+            wr(base + CFG1, cfg1 | CFG1_RXDMAEN | CFG1_TXDMAEN);
+            Ok(())
+        };
+        if let Err(e) = start() {
+            let _ = tx_stream.disable();
+            let _ = rx_stream.disable();
+            wr(base + CFG1, cfg1);
+            wr(base + CR2, 0);
+            wr(base + IFCR, IFCR_ALL);
+            wr(base + CR1, CR1_SPE | CR1_SSI);
+            return Err(e);
+        }
+
+        // 3) 使能 SPI，再置 `CSTART` 启动传输（HAL 也是先 `__HAL_SPI_ENABLE` 再 CSTART）。
+        wr(base + CR1, CR1_SPE | CR1_SSI);
+        if use_irq {
+            // 中断模式：必须在流启动（EN=1）之后、`CSTART` 之前装 TC 中断——
+            // `start_periph*` 会重写 `SxCR`，把先写的 `TCIE` 抹掉。
+            if rx_stream
+                .arm_complete_irq(crate::arch::armv7m::PERIPHERAL_PRIO_MIN)
+                .is_err()
+            {
+                // 装中断失败（例如向量已被占用）：按失败路径收尾，不留半启动状态。
+                let _ = tx_stream.disable();
+                let _ = rx_stream.disable();
+                wr(base + CFG1, cfg1);
+                wr(base + CR2, 0);
+                wr(base + IFCR, IFCR_ALL);
+                wr(base + CR1, CR1_SPE | CR1_SSI);
+                return Err(SpiError::Hardware);
+            }
+        }
+        wr(base + CR1, CR1_SPE | CR1_SSI | CR1_CSTART);
+
+        // 5) 等 RX 完成（自旋上限）与 EOT。
+        let mut timed_out = false;
+        let mut err = false;
+        if use_irq {
+            match rx_stream.wait_complete_irq() {
+                Ok(()) => {}
+                Err(crate::platform::stm32h743::dma::DmaError::Timeout) => timed_out = true,
+                Err(_) => err = true,
+            }
+        } else {
+            let mut n = 0u32;
+            loop {
+                let f = rx_stream.flags();
+                if f & STREAM_FLAG_TCIF != 0 {
+                    break;
+                }
+                if f & STREAM_FLAG_ERRORS != 0 {
+                    err = true;
+                    break;
+                }
+                n = n.wrapping_add(1);
+                if n >= DMA_SPIN_LIMIT {
+                    timed_out = true;
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+        }
+        if !timed_out && !err && !wait_sr(base, SR_EOT) {
+            timed_out = true;
+        }
+        let sr = rd(base + SR);
+        // 6) 收尾（成功/失败都做），照 HAL `SPI_CloseTransfer` 的顺序：
+        //    清 EOT/TXTF/SUSP → 关 SPI（SPE=0，同时冲刷 FIFO）→ 关 DMA 请求 → 关流 →
+        //    清 TSIZE → 清状态 → 重新使能 SPI（轮询路径依赖 SPE=1）。
+        wr(base + IFCR, IFCR_ALL);
+        // **不要写 CR1=0**：`SSM=1` 时 `SSI=0` 等效于外部 NSS 被拉低，主模式会被硬件
+        // 清掉并置 `SR.MODF`（2026-12-28 实机：第二笔传输前读回 `cfg2=0x4000000`、
+        // MASTER 位丢失）。只清 `SPE`，保留 `SSI=1`。
+        wr(base + CR1, rd(base + CR1) & !CR1_SPE);
+        wr(base + CFG1, cfg1);
+        if use_irq {
+            rx_stream.disarm_complete_irq();
+        }
+        let _ = tx_stream.disable();
+        let _ = rx_stream.disable();
+        wr(base + CR2, 0);
+        wr(base + IFCR, IFCR_ALL);
+        wr(base + CR1, CR1_SPE | CR1_SSI);
+        // RX FIFO 里如果还有残留字节（`RXWNE/RXPLVL`），读掉再清标志；否则它们会在
+        // 下一次传输被 DMA 先读走，造成整笔数据错位/全零。
+        let _ = drain_rx_fifo(base);
+        wr(base + IFCR, IFCR_ALL);
+
+        // 传输后让 CPU 看到 DMA 写入的内容。
+        cache::dma_sync_after_device(rx.as_ptr() as usize, rx.len());
+
+        if timed_out {
+            return Err(SpiError::Timeout);
+        }
+        if err || sr & SR_ERR_MASK != 0 {
+            return Err(SpiError::Hardware);
+        }
+        Ok(())
+    }
 }
+
+/// DMA 完成等待的自旋上限（与 `platform::stm32h743::dma` 的 `SPIN_LIMIT` 同量级）。
+const DMA_SPIN_LIMIT: u32 = 20_000_000;

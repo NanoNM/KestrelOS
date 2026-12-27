@@ -24,7 +24,7 @@ use super::ownership::{claim_pin, pack, pin_code, release_pin_key, release_spi, 
 fn map_spi_error(e: spi::SpiError) -> HalError {
     use spi::SpiError as E;
     match e {
-        E::Pin | E::Frame | E::KernelClock | E::Length => HalError::Config,
+        E::Pin | E::Frame | E::KernelClock | E::Length | E::Unsupported => HalError::Config,
         E::Timeout => HalError::Timeout,
         E::Hardware => HalError::Bus,
     }
@@ -110,6 +110,16 @@ impl Spi {
         self.bus.sr()
     }
 
+    /// 读回 `CR2`（诊断；M1-1 DMA 调试新增）。
+    pub fn cr2(&self) -> u32 {
+        self.bus.cr2()
+    }
+
+    /// 读回 `IFCR`（诊断；M1-1 DMA 调试新增）。
+    pub fn ifcr(&self) -> u32 {
+        self.bus.ifcr()
+    }
+
     /// 选定的内核时钟（Hz）。
     pub fn kernel_hz(&self) -> u32 {
         self.bus.kernel_hz()
@@ -151,6 +161,86 @@ impl Spi {
     }
 
     /// 显式关闭：清 `SPE` + 关时钟门控 + 引脚恢复高阻 + 释放占用。
+    /// **全双工 SPI DMA 传输**（M1-1）：`tx`/`rx` 等长（≤65535 字节），8 位帧。
+    ///
+    /// 与轮询 `transfer_word` 共享同一 SPI 配置；DMA 使用流程：
+    /// 1. 校验缓冲区（DMA 可达、非空、等长）与 SPI 帧长 8 位；
+    /// 2. DMA 传输前后做 Cache 维护（D-Cache 关闭时为**空操作**，见 `platform::stm32h743::cache`）；
+    /// 3. 复用本 HAL 的实例归属（`self.instance` 已被占用，不会被别的驱动抢走），
+    ///    DMA 流由调用方以 `&Stream` 传入并负责 `StreamClaim` 独占；
+    /// 4. 平台层 `transfer_dma` 内部完成「启动 RX→TX→CSTART → 等完成 → 无条件收尾」，
+    ///    超时/错误后流与 SPI 状态都会恢复，调用方可以继续用 `transfer_word`。
+    pub fn transfer_dma(
+        &mut self,
+        tx: &[u8],
+        rx: &mut [u8],
+        tx_stream: &crate::platform::stm32h743::dma::Stream,
+        rx_stream: &crate::platform::stm32h743::dma::Stream,
+    ) -> Result<(), HalError> {
+        if tx.len() != rx.len() || tx.is_empty() || tx.len() > u16::MAX as usize {
+            return Err(HalError::Config);
+        }
+        if self.data_bits != 8 {
+            return Err(HalError::Config);
+        }
+        if !crate::platform::stm32h743::cache::dma_accessible(tx.as_ptr() as usize, tx.len())
+            || !crate::platform::stm32h743::cache::dma_accessible(rx.as_ptr() as usize, rx.len())
+        {
+            return Err(HalError::Config);
+        }
+        self.bus
+            .transfer_dma(tx, rx, tx_stream, rx_stream)
+            .map_err(map_spi_error)
+    }
+
+    /// **中断模式的全双工 SPI DMA**（M1-1）：与 [`Spi::transfer_dma`] 相同的参数校验与语义，
+    /// 但完成等待用 RX 流的 TC 中断（平台层 `transfer_dma_irq`）。
+    pub fn transfer_dma_irq(
+        &mut self,
+        tx: &[u8],
+        rx: &mut [u8],
+        tx_stream: &crate::platform::stm32h743::dma::Stream,
+        rx_stream: &crate::platform::stm32h743::dma::Stream,
+    ) -> Result<(), HalError> {
+        if tx.len() != rx.len() || tx.is_empty() || tx.len() > u16::MAX as usize {
+            return Err(HalError::Config);
+        }
+        if self.data_bits != 8 {
+            return Err(HalError::Config);
+        }
+        if !crate::platform::stm32h743::cache::dma_accessible(tx.as_ptr() as usize, tx.len())
+            || !crate::platform::stm32h743::cache::dma_accessible(rx.as_ptr() as usize, rx.len())
+        {
+            return Err(HalError::Config);
+        }
+        self.bus
+            .transfer_dma_irq(tx, rx, tx_stream, rx_stream)
+            .map_err(map_spi_error)
+    }
+
+    /// M1-1 故障注入（仅 `m1-selftest` 构建）：与 [`Spi::transfer_dma`] 相同，但用**指定**的    /// DMAMUX 请求号。传与 SPI 无关的请求号（如 `Request::Tim2Up`）即可让传输必然超时，
+    /// 用来验证「超时 → 收尾 → 资源恢复 → 可继续用」这条路径。
+    #[cfg(feature = "m1-selftest")]
+    pub fn transfer_dma_injected(
+        &mut self,
+        tx: &[u8],
+        rx: &mut [u8],
+        tx_stream: &crate::platform::stm32h743::dma::Stream,
+        rx_stream: &crate::platform::stm32h743::dma::Stream,
+        tx_req: crate::platform::stm32h743::dma::Request,
+        rx_req: crate::platform::stm32h743::dma::Request,
+    ) -> Result<(), HalError> {
+        if tx.len() != rx.len() || tx.is_empty() || tx.len() > u16::MAX as usize {
+            return Err(HalError::Config);
+        }
+        if self.data_bits != 8 {
+            return Err(HalError::Config);
+        }
+        self.bus
+            .transfer_dma_with_requests(tx, rx, tx_stream, rx_stream, tx_req, rx_req)
+            .map_err(map_spi_error)
+    }
+
     pub fn close(self) -> Result<(), HalError> {
         let key = pack([
             self.inst.index(),

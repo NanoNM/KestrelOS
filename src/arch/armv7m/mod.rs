@@ -301,19 +301,30 @@ fn SysTick() {
     let tick_t0 = cpu::cycles_if_available();
     // 0. K10 tickless：这次中断若是"批量到期"（空闲期间节拍定时器被重编程为 n 拍后到期），
     //    先补记 n-1 拍；下面常规的 `time::on_tick()` 再 +1 → 合计 n 拍。普通单拍节拍这里什么也不做。
-    if let Some(bulk) = crate::kernel::tickless::on_tick_isr()
-        && bulk > 1
-    {
-        let first = time::ticks();
-        crate::kernel::time::advance(bulk - 1);
-        // 被跨过的拍仍要各发一个节拍事件（对外语义：每拍一个事件；队列满时照常丢弃计数）。
-        crate::kernel::tickless::publish_skipped(first, bulk - 1);
-        crate::kernel::tickless::note_credited(bulk);
-        // KI-036 修复：批量到期后立刻把 SysTick 恢复为常规逐拍（RVR = 一拍 - 1）。
-        // 否则定时器要等到空闲任务下一次被调度执行 `tickless::resume()` 才重装：若批量唤醒后
-        // 立即有高优先级任务长期占用 CPU（空闲任务一直得不到运行），节拍会一直按拉长的周期走
-        // （实测 RVR=0x5207F → 336000 周期/拍 = 500 Hz 而不是 1 kHz），时间变慢。
-        cpu::tick_rearm();
+    if let Some(bulk) = crate::kernel::tickless::on_tick_isr() {
+        if bulk > 1 {
+            // KI-036 修复：批量到期后**立刻**把 SysTick 恢复为常规逐拍（RVR = 一拍 - 1）。
+            // 否则定时器要等到空闲任务下一次被调度执行 `tickless::resume()` 才重装：若批量唤醒后
+            // 立即有高优先级任务长期占用 CPU（空闲任务一直得不到运行），节拍会一直按拉长的周期走
+            // （实测 RVR=0x5207F → 336000 周期/拍 = 500 Hz 而不是 1 kHz），时间变慢。
+            //
+            // 顺序很重要（2026-12-28 M1 修复）：这行写 `CVR = 0` 会从此刻起重新计时，而
+            // 「节拍边界 → 本行」之间已经消耗的硬件时间不会再计入 `ticks`。它原先放在
+            // `publish_skipped()`（批量 32 拍时要发 31 个节拍事件）之后，实测每次漏掉约 151 µs，
+            // 75 s soak 累计 456 ms（`err_permille=6`，tick 比硬件时钟慢）。现在放在补记之前，
+            // 漏掉的部分只剩异常进入延迟（几十个周期）。
+            cpu::tick_rearm();
+            let first = time::ticks();
+            crate::kernel::time::advance(bulk - 1);
+            // 被跨过的拍仍要各发一个节拍事件（对外语义：每拍一个事件；队列满时照常丢弃计数）。
+            crate::kernel::tickless::publish_skipped(first, bulk - 1);
+            crate::kernel::tickless::note_credited(bulk);
+        }
+    }
+    // 0b. M1-2：高精度时钟的节拍快照。必须在 	ime::on_tick() 之前（使
+    //     快照里的 tick 数与周期数对齐）。无周期计数器时 	ick_t0 为 None，自动跳过。
+    if let Some(c) = tick_t0 {
+        crate::kernel::hires::on_tick(c);
     }
     // 1. 时间语义前进（并发布节拍事件到有界 IPC 通道）。
     time::on_tick();
@@ -378,6 +389,9 @@ pub mod cpu {
     ///
     /// 供 `kernel::port::install` 注册为临界区钩子。使用 `PRIMASK`：屏蔽所有
     /// 可配置优先级的异常（不含 NMI/HardFault），正是 RTOS 临界区需要的语义。
+    ///
+    /// M1-3：`m1-selftest` 构建下顺带记录「最长关中断时间」（最外层临界区，见
+    /// [`irq_off_stats`]）。默认构建不含这段计量，零开销。
     #[inline]
     pub fn irq_save() -> u32 {
         let was: u32;
@@ -386,18 +400,76 @@ pub mod cpu {
             core::arch::asm!("mrs {}, primask", out(reg) was, options(nomem, nostack));
             core::arch::asm!("cpsid i", options(nomem, nostack));
         }
+        #[cfg(feature = "m1-selftest")]
+        if was == 0 && CYCCNT_READY.load(Ordering::Relaxed) {
+            // 最外层临界区：记下起点（之后 PRIMASK=1，直到 irq_restore(0) 才解除）。
+            IRQ_OFF_START.store(cycles(), Ordering::Relaxed);
+        }
         was
     }
 
     /// 按令牌恢复中断屏蔽状态。必须与 [`irq_save`] 成对，支持嵌套。
+    ///
+    /// M1-3：`m1-selftest` 构建下，若本次恢复解除屏蔽（token==0），把这一段的
+    /// 关中断时长计入 [`irq_off_stats`]。
     #[inline]
     pub fn irq_restore(token: u32) {
+        #[cfg(feature = "m1-selftest")]
+        if token == 0 {
+            let start = IRQ_OFF_START.load(Ordering::Relaxed);
+            let used = cycles().wrapping_sub(start);
+            IRQ_OFF_MAX.fetch_max(used, Ordering::Relaxed);
+            IRQ_OFF_SUM.fetch_add(used, Ordering::Relaxed);
+            IRQ_OFF_SAMPLES.fetch_add(1, Ordering::Relaxed);
+        }
         // SAFETY: `token` 来自 `irq_save` 读到的旧 PRIMASK 值（0 或 1）；
         // 写回它只是恢复进入临界区之前的中断屏蔽状态。
         unsafe {
             core::arch::asm!("msr primask, {}", in(reg) token, options(nomem, nostack));
         }
     }
+
+    /// 最长一次「关中断」的周期数、累计次数与总周期数（M1-3 实时性指标）。
+    ///
+    /// 返回值 `(max_cycles, samples, sum_cycles)`。仅在 `m1-selftest` 构建下有数据；
+    /// 其它构建恒返回 `(0, 0, 0)`。含义：从最外层 `irq_save`（PRIMASK 0→1）到
+    /// 对应 `irq_restore(0)`（1→0）之间的时间——这就是任何 ISR 会被推迟的上界。
+    #[inline]
+    pub fn irq_off_stats() -> (u32, u32, u32) {
+        #[cfg(feature = "m1-selftest")]
+        {
+            (
+                IRQ_OFF_MAX.load(Ordering::Relaxed),
+                IRQ_OFF_SAMPLES.load(Ordering::Relaxed),
+                IRQ_OFF_SUM.load(Ordering::Relaxed),
+            )
+        }
+        #[cfg(not(feature = "m1-selftest"))]
+        {
+            (0, 0, 0)
+        }
+    }
+
+    /// 清零 [`irq_off_stats`] 的计数（自测里在测量窗口开始前调用）。
+    #[inline]
+    pub fn irq_off_reset() {
+        #[cfg(feature = "m1-selftest")]
+        {
+            IRQ_OFF_MAX.store(0, Ordering::Relaxed);
+            IRQ_OFF_SUM.store(0, Ordering::Relaxed);
+            IRQ_OFF_SAMPLES.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// 当前关中断区段的起点周期数（`m1-selftest` 内部用）。
+    #[cfg(feature = "m1-selftest")]
+    static IRQ_OFF_START: AtomicU32 = AtomicU32::new(0);
+    #[cfg(feature = "m1-selftest")]
+    static IRQ_OFF_MAX: AtomicU32 = AtomicU32::new(0);
+    #[cfg(feature = "m1-selftest")]
+    static IRQ_OFF_SUM: AtomicU32 = AtomicU32::new(0);
+    #[cfg(feature = "m1-selftest")]
+    static IRQ_OFF_SAMPLES: AtomicU32 = AtomicU32::new(0);
 
     /// 请求一次重新调度：挂起 PendSV，由它在异常返回边界完成切换。
     #[inline]
@@ -469,11 +541,28 @@ pub mod cpu {
     /// 一拍 = 多少个核心时钟周期（由 `init_tick_timer` 写入；0 = 尚未初始化）。
     pub(crate) static TICK_PERIOD_CYCLES: AtomicU32 = AtomicU32::new(0);
 
+    /// 最近一次 [`tick_reprogram`] 保留的相位：距下一个节拍边界还剩多少周期（见该函数注释）。
+    static TICKLESS_PHASE: AtomicU32 = AtomicU32::new(0);
+    /// 最近一次 [`tick_reprogram`] 实际覆盖的拍数（诊断）。
+    static TICKLESS_BULK_TICKS: AtomicU32 = AtomicU32::new(0);
+
+    /// 最近一次 tickless 批量等待覆盖的拍数（诊断读取）。
+    #[inline]
+    pub fn tickless_last_bulk() -> u32 {
+        TICKLESS_BULK_TICKS.load(Ordering::Relaxed)
+    }
+
     /// K10 tickless：把 SysTick 改成"`ticks` 拍之后到期"，返回实际覆盖的拍数（0 = 拒绝）。
     ///
-    /// 做法：`RVR = ticks * period - 1`，写 `CVR = 0` 让计数器立即从重装值开始递减。中断使能
+    /// 做法：`RVR = 覆盖周期数 - 1`，写 `CVR = 0` 让计数器立即从重装值开始递减。中断使能
     /// 保持原样（仍是每周期一次，只是这个周期被拉长了）。24 位计数器限制了单次最大拍数：
     /// 超过 `(2^24) / period` 的请求会被截断到该上限，返回值告诉调用方实际覆盖了多少拍。
+    ///
+    /// **相位保留（2026-12-28 M1 修复）**：`CVR = 0` 会把「距上一次节拍边界已经过去的
+    /// 时间」抹掉——批量等待期间这段时间不计入 `ticks`，长期累积就是 tick 比硬件时钟慢
+    /// （75 s soak 实测 `err_permille=10`，见 `docs/architecture/flight-readiness-m1-time.md`）。
+    /// 因此这里先读 `CVR` 得到剩余周期数 `phase`，把覆盖周期数算成 `phase + (t-1)*period`：
+    /// 这样中断正好落在「下一次边界起第 t 个边界」上，`ticks` 记 t 拍，与硬件时间一致。
     pub fn tick_reprogram(ticks: u32) -> u32 {
         let period = TICK_PERIOD_CYCLES.load(Ordering::Acquire);
         if period == 0 || ticks == 0 {
@@ -483,24 +572,41 @@ pub mod cpu {
         if period > max_reload + 1 {
             return 0;
         }
-        let max_ticks = (max_reload + 1) / period;
-        let t = ticks.min(max_ticks);
-        if t < 1 {
+        let max_cycles = max_reload + 1;
+        // 读当前剩余周期数。只有处在常规逐拍模式（`cvr < period`）时相位才有明确含义；
+        // 若控制块还在一个被拉长的周期里（`cvr >= period`），退化为"从现在起整数拍"。
+        let cvr = unsafe { core::ptr::read_volatile(SYST_CVR) } & 0x00FF_FFFF;
+        let phase = if cvr < period { cvr } else { 0 };
+        if phase >= max_cycles {
             return 0;
         }
-        let reload = t * period - 1;
+        let t_max = (max_cycles - phase) / period + 1;
+        let t = ticks.min(t_max);
+        // 只接受 ≥2 拍的批量（`tickless::prepare` 本身也只对 ≥2 拍重编程）：t==1 时 RVR 会被
+        // 写成 `phase-1` 并在下次重装时继续沿用，等于把节拍周期改错，因此直接拒绝。
+        if t < 2 {
+            return 0;
+        }
+        let total = phase + (t - 1) * period;
+        if total == 0 || total > max_cycles {
+            return 0;
+        }
         // SAFETY: SysTick 是内核私有 PPB 寄存器；只在临界区外被 tickless::prepare（空闲任务上下文）调用，
         // 此时调度器没有别的可运行任务；写 RVR/CVR 是 Cortex-M 重编程 SysTick 的标准做法。
         unsafe {
-            core::ptr::write_volatile(SYST_RVR, reload);
+            core::ptr::write_volatile(SYST_RVR, total - 1);
             core::ptr::write_volatile(SYST_CVR, 0);
         }
+        TICKLESS_PHASE.store(phase, Ordering::Release);
+        TICKLESS_BULK_TICKS.store(t, Ordering::Release);
         t
     }
 
     /// K10 tickless：自上次 [`tick_reprogram`]（或 [`tick_rearm`]）以来已经过去的拍数（向下取整）。
     ///
-    /// 读 `CVR`（剩余计数）反推：已过拍数 = `(RVR + 1 - CVR) / period`。被提前唤醒时用它补记。
+    /// 读 `CVR`（剩余计数）反推：覆盖周期数 = `RVR + 1 = phase + (t-1)*period`，第 k 个节拍
+    /// 边界出现在 `phase + (k-1)*period` 个周期之后 → 已过的边界数 = `1 + (已过周期 - phase)/period`。
+    /// 被提前唤醒时用它补记。
     pub fn tick_elapsed() -> u32 {
         let period = TICK_PERIOD_CYCLES.load(Ordering::Acquire);
         if period == 0 {
@@ -515,7 +621,12 @@ pub mod cpu {
         if cur >= total {
             return 0;
         }
-        (((total - cur) / period as u64) as u32).min(0xFFFF)
+        let elapsed_cycles = total - cur;
+        let phase = TICKLESS_PHASE.load(Ordering::Acquire) as u64;
+        if elapsed_cycles == 0 || elapsed_cycles < phase {
+            return 0;
+        }
+        ((1 + (elapsed_cycles - phase) / period as u64) as u32).min(0xFFFF)
     }
 
     /// K10 tickless：恢复常规的"1 拍一中断"节拍（`RVR = period - 1`，计数器清零重启）。

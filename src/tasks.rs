@@ -694,6 +694,56 @@ pub fn cpu_ticks(index: usize) -> Option<u32> {
     sched::task_at(index).map(|t| t.cpu_ticks())
 }
 
+// ---------------------------------------------------------------------------
+// M1-5：运行期栈阈值告警
+// ---------------------------------------------------------------------------
+
+/// 栈使用率告警阈值（百分比）。超过它的任务会被 [`stack_alarms`] 报出来。
+///
+/// 90% 是「余量已经不够一次最坏中断嵌套」的经验阈值（M1-5 任务书要求「栈边界可检测」）。
+pub const STACK_ALARM_PERCENT: u32 = 90;
+/// 一次最多报告多少个告警任务（避免调用方需要堆）。
+pub const MAX_STACK_ALARMS: usize = 8;
+
+/// 栈告警报告：`(任务数, 告警数)` + 每个告警任务的 `(名字, 已用字, 容量字)`。
+///
+/// 运行期用法（例如 1 Hz 的健康检查任务）：
+///
+/// ```ignore
+/// let mut entries: [(&'static str, usize, usize); MAX_STACK_ALARMS] =
+///     [("-", 0, 0); MAX_STACK_ALARMS];
+/// let (tasks, alarms) = tasks::stack_alarms(&mut entries);
+/// if alarms > 0 { /* 上报/降级/触发安全动作 */ }
+/// ```
+///
+/// 返回 `(统计的存活任务数, 告警任务数)`；告警数可能大于写入 `entries` 的条数
+/// （`entries` 只装前 [`MAX_STACK_ALARMS`] 个）。扫描栈水位是 O(栈字数)，不要放在高频循环里。
+pub fn stack_alarms(entries: &mut [(&'static str, usize, usize)]) -> (usize, usize) {
+    let n = sched::task_count();
+    let mut tasks = 0usize;
+    let mut alarms = 0usize;
+    for i in 0..n {
+        let Some(t) = sched::task_at(i) else { continue };
+        if t.is_retired() {
+            continue;
+        }
+        let cap = t.stack_capacity_words();
+        if cap == 0 {
+            continue;
+        }
+        tasks += 1;
+        let used = t.stack_high_water_words();
+        let percent = (used as u32 * 100) / cap as u32;
+        if percent >= STACK_ALARM_PERCENT {
+            if alarms < entries.len() {
+                entries[alarms] = (t.name(), used, cap);
+            }
+            alarms += 1;
+        }
+    }
+    (tasks, alarms)
+}
+
 /// K12（ARM）：为任务 `index` 打开**每任务栈底护栏**：它运行期间 MPU 区域 0 指向
 /// `[栈底向下对齐 32 字节 - 32, 对齐点)` 的"任何特权级都不可访问"区域，栈一旦向下越界写就会
 /// 触发 MemManage；任务切出后区域 0 被撤掉。返回 `false` 表示下标越界。RISC-V 端口为无操作

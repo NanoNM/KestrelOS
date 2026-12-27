@@ -1,0 +1,19 @@
+﻿probe-rs.exe :      [m[1mFinished[0m in 3.25s
+所在位置 行:1 字符: 246
++ ... s_proxy=''; & "C:\Users\wfpri\Tools\probe-rs-0.32.0\probe-rs.exe" run ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (     [m[1mFinished[0m in 3.25s:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+================================
+16:00:22.994: Kestrel RTOS
+16:00:22.994: 架构：ARM Cortex-M7 / STM32H743IIT6 core board (SWD, HSE 8 MHz -> PLL 64 MHz)
+16:00:22.994: 里程碑 M1：启动成功
+16:00:22.994: ================================
+16:00:22.994: 里程碑 M2：节拍源已启动（1000 Hz）
+16:00:22.994: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+16:00:22.994: ================================================
+16:00:22.994: Kestrel 应用固件（FreeRTOS 风格 task_create API）
+16:00:22.994: 应用目录：applications/   板级：xh-h743 (STM32H743IIT6, 8 MHz HSE -> PLL1 64 MHz, RTT console)
+16:00:22.994: ================================================
+16:00:22.994: [timer-ic] PA0/TIM5_CH1 输入捕获已配置（上升沿），pin = PA0

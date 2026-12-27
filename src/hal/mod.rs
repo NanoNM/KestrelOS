@@ -56,6 +56,8 @@ pub use embedded_hal::spi::{
 };
 
 pub mod block;
+/// KestrelOS PWM 扩展接口（极性/对齐/共享周期冲突规则）。
+pub mod pwm;
 pub mod bus;
 pub mod clock;
 pub mod delay;
@@ -96,6 +98,9 @@ pub mod stm32f4;
     feature = "platform-stm32h743"
 ))]
 pub mod stm32h743;
+
+/// M1-6：统一设备错误 / 健康状态与重初始化策略。
+pub mod device;
 
 /// 泛型回环传输辅助：原地交换 `buf` 的每个字节后再 `flush`。**只依赖 `SpiBus<u8>` trait**，
 /// 对 STM32F4 的真实 SPI 与 mock 回环总线同样适用（selftest 的 `hal.mock_traits` 与

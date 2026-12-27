@@ -1,0 +1,6 @@
+﻿  [diag] unpriv_app created=true flagged=true ran=true magic=0x5a5aa5a5 second=0x12345678 state=READY faults=1 faddr=0x
+20000000 terminated=true retired=true ok=true
+  [通过] m7.unprivileged_app_api
+--------------------------------
+  自测结果     : 68/68 通过
+自测结论：全部通过

@@ -80,8 +80,13 @@ pub(super) fn release_timer(key: u32) {
         1 => Peripheral::Tim3,
         2 => Peripheral::Tim4,
         3 => Peripheral::Tim5,
+        4 => Peripheral::Tim1,
+        5 => Peripheral::Tim8,
         _ => return,
     };
+    for ch in 0..4u8 {
+        crate::hal::pin::raw_release_channel(idx, ch);
+    }
     periph.disable();
     crate::hal::pin::raw_release_peripheral(crate::hal::pin::PeripheralKind::Timer, idx);
 }

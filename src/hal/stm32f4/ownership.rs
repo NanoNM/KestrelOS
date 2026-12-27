@@ -231,8 +231,13 @@ pub(super) fn release_timer(key: u32) {
         0 => timer::Instance::Tim2,
         1 => timer::Instance::Tim3,
         2 => timer::Instance::Tim4,
-        _ => timer::Instance::Tim5,
+        3 => timer::Instance::Tim5,
+        4 => timer::Instance::Tim1,
+        _ => timer::Instance::Tim8,
     };
+    for ch in 0..4u8 {
+        crate::hal::pin::raw_release_channel(idx, ch);
+    }
     let irq = inst.irq();
     timer::Timer::force_deinit(inst);
     nvic::disable(irq);

@@ -1,4 +1,4 @@
-//! # XH-H743 Board（`boards/XHH743/`）—— 板级硬件描述与资源组织（**最小路径：只做 I2C**）
+﻿//! # XH-H743 Board（`boards/XHH743/`）—— 板级硬件描述与资源组织（**最小路径：只做 I2C**）
 //!
 //! 本模块只描述**这块板子上真实存在的硬件**并提供给 Application 使用的资源句柄；
 //! 它**不做任何 GPIO/寄存器操作**（那是 Platform 的职责），也不实现器件协议（Driver 的职责）。
@@ -52,7 +52,7 @@ use crate::hal::HalError;
 use crate::platform::config::I2cConfig;
 use crate::platform::stm32h743::i2c;
 
-use peripherals::{BoardPeripherals, I2cPins, SpiPins};
+use peripherals::{BoardPeripherals, I2cPins, PwmPins, SpiPins, TimerInputPins};
 
 // ---------------------------------------------------------------------------
 // Board：全局唯一获取（!Copy/!Clone）
@@ -147,6 +147,37 @@ impl Board {
             spi3: Spi3Resource {
                 pins: peripherals.spi3,
             },
+            pwm_pa3: PwmResource {
+                pins: peripherals.pwm_pa3,
+            },
+            timer_ic: TimerIcResource {
+                pins: peripherals.timer_ic,
+            },
+            timer_encoder: TimerEncoderResource {
+                pins: peripherals.timer_encoder,
+            },
+            timer_onepulse: TimerOnePulseResource {
+                pins: peripherals.timer_onepulse,
+            },
+            pwm_adv_tim1: PwmAdvResource {
+                main: PwmPins {
+                    instance: peripherals.pwm_adv_tim1.instance,
+                    channel: peripherals.pwm_adv_tim1.channel,
+                    pin: peripherals.pwm_adv_tim1.pin,
+                    af: peripherals.pwm_adv_tim1.af,
+                },
+                comp_pin: peripherals.pwm_adv_tim1.comp_pin,
+                comp_af: peripherals.pwm_adv_tim1.comp_af,
+            },
+            pwm_pa0: PwmResource {
+                pins: peripherals.pwm_pa0,
+            },
+            pwm_pa1: PwmResource {
+                pins: peripherals.pwm_pa1,
+            },
+            pwm_pa2: PwmResource {
+                pins: peripherals.pwm_pa2,
+            },
         }
     }
 }
@@ -157,6 +188,302 @@ pub struct BoardResources {
     pub i2c1: I2c1Resource,
     /// SPI3（PC10 SCK / PC11 MISO / PB2 MOSI + PA15 片选；W25N01GV SPI NAND）。
     pub spi3: Spi3Resource,
+    /// PWM 输出：PA3 = TIM2_CH4（AF1）。
+    pub pwm_pa3: PwmPa3Resource,
+    /// 高级定时器互补对：TIM1_CH1 = PA8 / CH1N = PA7（均 AF1）。
+    pub pwm_adv_tim1: PwmAdvResource,
+    /// 输入捕获：TIM5_CH1 = PA0（AF2）。
+    pub timer_ic: TimerIcResource,
+    /// 编码器：TIM5_CH1/CH2 = PA0/PA1（均 AF2）。
+    pub timer_encoder: TimerEncoderResource,
+    /// 单脉冲：TIM1_CH1 = PA8（AF1）。
+    pub timer_onepulse: TimerOnePulseResource,
+    /// PWM 输出：PA0 = TIM2_CH1（AF1）。
+    pub pwm_pa0: PwmResource,
+    /// PWM 输出：PA1 = TIM2_CH2（AF1）。
+    pub pwm_pa1: PwmResource,
+    /// PWM 输出：PA2 = TIM2_CH3（AF1）。
+    pub pwm_pa2: PwmResource,
+}
+
+/// PWM 输出资源（**首个实机测试引脚 PA3**，设计书 §八）。
+///
+/// 消费时把 PA3 配成该通道的复用功能（AF1，来自 `pinmux::af_for_tim`），再创建
+/// `hal::stm32h743::PwmChannel`（它负责占用实例/通道并配置时基与占空比）。
+pub struct PwmResource {
+    pins: PwmPins,
+}
+
+/// 兼容别名：原本只有 PA3 一个资源，现在一个通用类型 `PwmResource` 同时表示
+/// PA0/PA1/PA2/PA3 四个通道（同属 TIM2，共享周期）。向后兼容保留。
+pub type PwmPa3Resource = PwmResource;
+
+impl PwmResource {
+    /// 引脚（只读诊断）。
+    pub fn pin(&self) -> crate::platform::Pin {
+        self.pins.pin
+    }
+
+    /// 该引脚上该通道的 AF（只读诊断）。
+    pub fn af(&self) -> u8 {
+        self.pins.af
+    }
+
+    /// 占用引脚（AF 复用推挽）并创建 PWM 通道。
+    pub fn into_channel(
+        self,
+        freq_hz: u32,
+        duty_permille: u16,
+    ) -> Result<crate::hal::stm32h743::PwmChannel, HalError> {
+        // 再核对一次 AF：pinmux 是唯一事实来源，若不一致说明板级描述与 pinmux 不同步。
+        match crate::platform::stm32h743::pinmux::af_for_tim_instance(
+            self.pins.instance,
+            self.pins.channel,
+            self.pins.pin,
+        ) {
+            Some(af) if af == self.pins.af => {}
+            _ => return Err(HalError::Config),
+        }
+        if !crate::platform::stm32h743::gpio::init_alt(
+            self.pins.pin,
+            self.pins.af,
+            crate::platform::stm32h743::gpio::AltDrive::PushPull,
+            crate::platform::stm32h743::gpio::Pull::None,
+            crate::platform::stm32h743::gpio::OutputSpeed::VeryHigh,
+        ) {
+            return Err(HalError::Config);
+        }
+        // 登记输出引脚的 HAL 占用（避免别处再配同一引脚；已知缺口在此补上）。
+        let port_index = match self.pins.pin.port {
+            crate::platform::Port::A => 0u8,
+            crate::platform::Port::B => 1,
+            crate::platform::Port::C => 2,
+            crate::platform::Port::D => 3,
+            _ => return Err(HalError::Config),
+        };
+        let pin_claim = crate::hal::pin::PinClaim::claim(port_index, self.pins.pin.number)?;
+        crate::hal::stm32h743::PwmChannel::new(
+            self.pins.instance,
+            self.pins.channel,
+            freq_hz,
+            duty_permille,
+        )
+        .map(|ch| ch.with_pin_claim(pin_claim))
+    }
+}
+
+/// 高级定时器互补输出资源（`!Copy`）。
+///
+/// 消费时：主输出引脚（PA8）按 pinmux 复核 AF 后配成复用，互补引脚（PA7）
+/// 同样按 `af_for_tim_complementary` 复核后配成复用。两个引脚都申请 `PinClaim`；
+/// 因 `PwmChannel` 只能挂一个引脚占用，互补引脚的占用由调用方保持。
+pub struct PwmAdvResource {
+    main: PwmPins,
+    comp_pin: crate::platform::Pin,
+    comp_af: u8,
+}
+
+impl PwmAdvResource {
+    /// 主输出引脚（诊断）。
+    pub fn pin(&self) -> crate::platform::Pin {
+        self.main.pin
+    }
+
+    /// 互补输出引脚（诊断）。
+    pub fn complementary_pin(&self) -> crate::platform::Pin {
+        self.comp_pin
+    }
+
+    /// 占用两个引脚并创建一个高级定时器 PWM 通道。
+    ///
+    /// 返回 `(PwmChannel, PinClaim)`：第二个值是**互补引脚**的占用，调用方必须保持它活着。
+    pub fn into_channel(
+        self,
+        freq_hz: u32,
+        duty_permille: u16,
+    ) -> Result<(crate::hal::stm32h743::PwmChannel, crate::hal::pin::PinClaim), HalError> {
+        use crate::platform::stm32h743::{gpio, pinmux};
+        if pinmux::af_for_tim_instance(self.main.instance, self.main.channel, self.main.pin)
+            != Some(self.main.af)
+        {
+            return Err(HalError::Config);
+        }
+        if pinmux::af_for_tim_complementary(self.main.instance, self.main.channel, self.comp_pin)
+            != Some(self.comp_af)
+        {
+            return Err(HalError::Config);
+        }
+        for (pin, af) in [(self.main.pin, self.main.af), (self.comp_pin, self.comp_af)] {
+            if !gpio::init_alt(
+                pin,
+                af,
+                gpio::AltDrive::PushPull,
+                gpio::Pull::None,
+                gpio::OutputSpeed::VeryHigh,
+            ) {
+                return Err(HalError::Config);
+            }
+        }
+        let port_of = |p: crate::platform::Pin| -> Result<u8, HalError> {
+            match p.port {
+                crate::platform::Port::A => Ok(0),
+                crate::platform::Port::B => Ok(1),
+                crate::platform::Port::C => Ok(2),
+                crate::platform::Port::D => Ok(3),
+                _ => Err(HalError::Config),
+            }
+        };
+        let main_claim =
+            crate::hal::pin::PinClaim::claim(port_of(self.main.pin)?, self.main.pin.number)?;
+        let comp_claim = crate::hal::pin::PinClaim::claim(port_of(self.comp_pin)?, self.comp_pin.number)?;
+        let ch = crate::hal::stm32h743::PwmChannel::new(
+            self.main.instance,
+            self.main.channel,
+            freq_hz,
+            duty_permille,
+        )
+        .map(|ch| ch.with_pin_claim(main_claim))?;
+        Ok((ch, comp_claim))
+    }
+}
+
+/// 输入捕获资源（`!Copy`）。
+pub struct TimerIcResource {
+    pins: TimerInputPins,
+}
+
+impl TimerIcResource {
+    /// 输入引脚（诊断）。
+    pub fn pin(&self) -> crate::platform::Pin {
+        self.pins.pin
+    }
+
+    /// 占用输入引脚并创建输入捕获句柄。
+    pub fn into_capture(
+        self,
+        edge: crate::hal::timer::Edge,
+    ) -> Result<
+        (
+            crate::hal::stm32h743::CaptureChannel,
+            crate::hal::pin::PinClaim,
+        ),
+        HalError,
+    > {
+        use crate::platform::stm32h743::{gpio, pinmux};
+        if pinmux::af_for_tim_instance(self.pins.instance, self.pins.channel, self.pins.pin)
+            != Some(self.pins.af)
+        {
+            return Err(HalError::Config);
+        }
+        if !gpio::init_alt(
+            self.pins.pin,
+            self.pins.af,
+            gpio::AltDrive::PushPull,
+            gpio::Pull::None,
+            gpio::OutputSpeed::VeryHigh,
+        ) {
+            return Err(HalError::Config);
+        }
+        let port = port_of(self.pins.pin)?;
+        let claim = crate::hal::pin::PinClaim::claim(port, self.pins.pin.number)?;
+        let ch = crate::hal::stm32h743::CaptureChannel::new(
+            self.pins.instance,
+            self.pins.channel,
+            edge,
+        )?;
+        Ok((ch, claim))
+    }
+}
+
+/// 编码器资源（`!Copy`，两路输入）。
+pub struct TimerEncoderResource {
+    pins: TimerInputPins,
+}
+
+impl TimerEncoderResource {
+    /// 第一路输入引脚。
+    pub fn pin(&self) -> crate::platform::Pin {
+        self.pins.pin
+    }
+
+    /// 第二路输入引脚（`None` = 板级未提供）。
+    pub fn pin2(&self) -> Option<crate::platform::Pin> {
+        self.pins.pin2
+    }
+
+    /// 占用两路输入引脚并创建编码器句柄。
+    pub fn into_encoder(
+        self,
+        invert: bool,
+    ) -> Result<
+        (
+            crate::hal::stm32h743::EncoderChannel,
+            crate::hal::pin::PinClaim,
+            crate::hal::pin::PinClaim,
+        ),
+        HalError,
+    > {
+        use crate::platform::stm32h743::{gpio, pinmux};
+        let second = self.pins.pin2.ok_or(HalError::Config)?;
+        if pinmux::af_for_tim_instance(self.pins.instance, self.pins.channel, self.pins.pin)
+            != Some(self.pins.af)
+        {
+            return Err(HalError::Config);
+        }
+        if pinmux::af_for_tim(
+            pinmux::Tim::Tim5,
+            pinmux::TimChannel::Ch2,
+            second,
+        ) != Some(self.pins.af2)
+        {
+            return Err(HalError::Config);
+        }
+        for (pin, af) in [(self.pins.pin, self.pins.af), (second, self.pins.af2)] {
+            if !gpio::init_alt(
+                pin,
+                af,
+                gpio::AltDrive::PushPull,
+                gpio::Pull::None,
+                gpio::OutputSpeed::VeryHigh,
+            ) {
+                return Err(HalError::Config);
+            }
+        }
+        let c1 = crate::hal::pin::PinClaim::claim(port_of(self.pins.pin)?, self.pins.pin.number)?;
+        let c2 = crate::hal::pin::PinClaim::claim(port_of(second)?, second.number)?;
+        let ch = crate::hal::stm32h743::EncoderChannel::new(self.pins.instance, invert)?;
+        Ok((ch, c1, c2))
+    }
+}
+
+/// 单脉冲资源（`!Copy`）。
+///
+/// 注意：`OnePulseChannel` 只停计数并置 `UIF`，**不驱动引脚**；
+/// 要引脚波形需把通道配成 PWM + `OPM`（本仓库尚未提供该组合，NOT VERIFIED）。
+pub struct TimerOnePulseResource {
+    pins: PwmPins,
+}
+
+impl TimerOnePulseResource {
+    /// 该资源指向的引脚（诊断；本句柄不驱动它）。
+    pub fn pin(&self) -> crate::platform::Pin {
+        self.pins.pin
+    }
+
+    /// 创建单脉冲句柄（占用整个实例）。
+    pub fn into_one_pulse(self) -> Result<crate::hal::stm32h743::OnePulseChannel, HalError> {
+        crate::hal::stm32h743::OnePulseChannel::new(self.pins.instance)
+    }
+}
+
+fn port_of(pin: crate::platform::Pin) -> Result<u8, HalError> {
+    match pin.port {
+        crate::platform::Port::A => Ok(0),
+        crate::platform::Port::B => Ok(1),
+        crate::platform::Port::C => Ok(2),
+        crate::platform::Port::D => Ok(3),
+        _ => Err(HalError::Config),
+    }
 }
 
 /// SPI3 资源包装（`!Copy`）。
