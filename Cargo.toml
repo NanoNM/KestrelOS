@@ -81,6 +81,23 @@ m1-fault-inject-hard = []
 #   ./scripts/hw.sh --chip h743 --selftest --timeout 180
 m1-soak = []
 
+# RT-02 实时路径分段剖析（DWT 逐段计时，min/avg/P50/P99/max）：诊断用，默认关闭。
+# 打开后节拍中断/上下文切换/临界区路径会插入打点（每次 4 条原子读改写），
+# 因此**不能**用它报"无测量开销"的数字；优化前后对比都用同一个 `rt-profile` 构建。
+#   cargo build --release --no-default-features \
+#     --features platform-stm32h743,hal,board-xh-h743,selftest,m1-selftest,rt-profile
+rt-profile = []
+
+# RT-02 独立项 A：H743 取指配置（I-Cache + Flash 预取）。**只动取指**，不动 D-Cache
+# （D-Cache 与 DMA 的一致性走 M1-1 已建立的 clean/invalidate 或 MPU 路线，见 docs/architecture/rt-02-*.md）。
+# 这是 CPU/Flash 配置项，**不是**内核源码结构优化：收益单独记录，不得与源码优化的收益混计。
+#   cargo build --release --no-default-features \
+#     --features platform-stm32h743,hal,board-xh-h743,selftest,m1-selftest,rt-profile,h743-fast-fetch
+h743-fast-fetch = []
+# RT-02 测量用：在分段剖析窗口里临时打开 I-Cache + D-Cache（窗口结束写回并关掉）。
+# 仅用于量化"数据访问命中 Cache"的上限收益，不代表默认配置改用 D-Cache。
+rt02-measure-dcache = []
+
 # ---- HAL 门面（选型 A：embedded-hal 1.0 trait + 平台实现 + QEMU/主机 mock）----
 # 打开后编译 `src/hal/`（门面 + 平台实现 + mock）以及自测断言 `hal.*` / `m7.hal_stm32f4`。
 # `src/kernel/`、`src/arch/` 不依赖它（./run.sh --check 检查）。

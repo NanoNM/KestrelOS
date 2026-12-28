@@ -222,6 +222,12 @@ pub fn set_region(index: u32, base: usize, bytes: usize, ap: u32, executable: bo
         | xn;
 
     wr(MPU_RNR, index);
+    // RT-02（P1-2）：**写前先读回**。上下文切换每次都要为栈/数据区装同样的区域，
+    // 而"写了 RASR 就要 dsb+isb"—— 这两条屏障是切换路径上最贵的部分。值没变就什么都别写。
+    // 语义完全不变：区域寄存器的最终内容与无条件写一致（写入是幂等的）。
+    if rd(MPU_RBAR) as usize & !0x1Fu32 as usize == base && rd(MPU_RASR) == rasr {
+        return true;
+    }
     wr(MPU_RBAR, base as u32);
     wr(MPU_RASR, rasr);
     // 配置寄存器写入后需要屏障，保证后续访问看到新权限。
@@ -249,6 +255,10 @@ pub fn clear_region(index: u32) -> bool {
         return false;
     }
     wr(MPU_RNR, index);
+    // RT-02（P1-2）：已经关着就不要再写一次（写 RASR 要跟 dsb+isb，切换路径上很贵）。
+    if rd(MPU_RASR) == 0 {
+        return true;
+    }
     // 写 RASR 前必须先用 RNR 选中区域；不改基址。
     wr(MPU_RASR, 0);
     // SAFETY: 纯屏障。

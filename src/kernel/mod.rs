@@ -1,4 +1,4 @@
-﻿//! 架构无关的内核核心。
+//! 架构无关的内核核心。
 //!
 //! # 目录职责（本项目最重要的分层约束之一）
 //!
@@ -50,6 +50,7 @@ pub mod mailbox;
 pub mod wait;
 pub mod percpu;
 pub mod port;
+pub mod rtprof;
 pub mod sched;
 pub mod sync;
 pub mod syscall;

@@ -225,6 +225,15 @@ pub fn init_with(spec: &crate::platform::config::ClockSpec) {
 
     armv7m::init_interrupt_priorities(&mut cp.SCB);
 
+    // RT-02 独立项 A：取指配置（I-Cache + Flash 预取）。默认关闭，由 feature `h743-fast-fetch`
+    // 打开——这样"结构优化收益"与"取指配置收益"可以分开测量、分开记账。
+    // 只开 I-Cache：D-Cache 涉及 CPU↔DMA 一致性，不在这里开（见 cache.rs 的说明）。
+    #[cfg(feature = "h743-fast-fetch")]
+    {
+        let _prefetch = clock::enable_flash_prefetch();
+        cache::enable_icache_only();
+    }
+
     // 启动 DWT 周期计数器（纯测量设施：不参与调度，关掉也不影响运行）。
     armv7m::cpu::enable_cycle_counter();
     // M1-2：把 DWT 周期计数器接流给高精度时钟（微秒时间基）。

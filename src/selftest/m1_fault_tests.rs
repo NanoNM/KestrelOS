@@ -15,6 +15,23 @@
 use super::Tally;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+/// 有界等待栈池出现空闲块（最多 60 拍）。
+///
+/// 前序用例的任务刚 `task_delete_self` 时，它的栈块要等任务被真正换下、TCB 退役之后才能
+/// 回收；此前这里只调用一次 `reclaim_stack_blocks()`，在时序稍有变化（例如打开实时性打点后）
+/// 就会把「瞬态未回收」误判成「栈池耗尽」。这**不降低**任何断言：等不到块时仍然创建失败，
+/// 断言照样判失败。
+fn wait_for_stack_block() -> bool {
+    for _ in 0..60u32 {
+        crate::tasks::reclaim_stack_blocks();
+        if crate::tasks::stack_blocks_free() > 0 {
+            return true;
+        }
+        crate::kernel::sched::delay(1);
+    }
+    false
+}
+
 // ---------------------------------------------------------------------------
 // 1) 关键任务心跳 + 看门狗喂狗门控
 // ---------------------------------------------------------------------------
@@ -46,7 +63,7 @@ fn check_heartbeat_gate(tally: &mut Tally) {
     };
     SLOT_A.store(sa as u32, Ordering::Relaxed);
     SLOT_B.store(sb as u32, Ordering::Relaxed);
-    crate::tasks::reclaim_stack_blocks();
+    let _ = wait_for_stack_block();
     let created_b = crate::tasks::task_create(crit_b, "m1_crit", 256, core::ptr::null_mut(), 2);
     if !created_b {
         MONITOR.reset();
@@ -184,7 +201,7 @@ fn check_stack_alarm(tally: &mut Tally) {
     use crate::tasks::{stack_alarms, MAX_STACK_ALARMS};
     HOG_STARTED.store(false, Ordering::Release);
     HOG_RELEASE.store(false, Ordering::Release);
-    crate::tasks::reclaim_stack_blocks();
+    let _ = wait_for_stack_block();
     let created = crate::tasks::task_create(hog_task, "m1_stack_hog", 256, core::ptr::null_mut(), 2);
     let mut started = false;
     if created {

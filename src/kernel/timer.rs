@@ -160,6 +160,12 @@ impl Timer {
             self.expire_at
                 .store(time::ticks().wrapping_add(period), Ordering::Release);
             self.active.store(true, Ordering::Release);
+            // 激活位图同步（RT-02）：位图是"逐槽 active"的缓存，两者在同一个临界区里更新。
+            let slot = self.slot.load(Ordering::Acquire);
+            if (slot as usize) < MAX_TIMERS && ACTIVE_MASK.fetch_or(1u32 << slot, Ordering::AcqRel) & (1u32 << slot) == 0
+            {
+                ACTIVE_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
             true
         })
     }
@@ -168,6 +174,12 @@ impl Timer {
     pub fn stop(&self) {
         crate::kernel::port::critical(|| {
             self.active.store(false, Ordering::Release);
+            let slot = self.slot.load(Ordering::Acquire);
+            if (slot as usize) < MAX_TIMERS
+                && ACTIVE_MASK.fetch_and(!(1u32 << slot), Ordering::AcqRel) & (1u32 << slot) != 0
+            {
+                ACTIVE_COUNT.fetch_sub(1, Ordering::Relaxed);
+            }
         })
     }
 
@@ -190,6 +202,17 @@ static SLOTS: [AtomicUsize; MAX_TIMERS] = [const { AtomicUsize::new(0) }; MAX_TI
 
 /// 本拍到期的定时器位图（bit i = 全局表第 i 项到期）。守护任务用 [`take_due`] 取走。
 static DUE: AtomicU32 = AtomicU32::new(0);
+
+/// **激活位图**：bit i = 全局表第 i 项当前 `active`。RT-02 快速路径的关键。
+///
+/// 以前节拍扫描无条件下扫 8 个槽位、每个槽位读 `active`/`expire_at` 两个原子量（实测 604 周期，
+/// 64 MHz 无 Cache），即使一个定时器都没启动。现在先看这张位图：为 0 就直接返回
+/// （一次 load + 一次分支）。位图由 `start`/`stop`/单次到期/派发到期维护，
+/// 语义与"逐槽读 active"完全一致（位图只是它的缓存）。
+static ACTIVE_MASK: AtomicU32 = AtomicU32::new(0);
+
+/// 已登记的槽位数上界内当前激活的定时器数（诊断：证明快速路径确实按位图走）。
+static ACTIVE_COUNT: AtomicU32 = AtomicU32::new(0);
 
 /// 守护任务的任务下标（`usize::MAX` = 未注册，到点后没人被通知）。
 static SERVICE: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -214,6 +237,12 @@ fn register_slot(timer: &Timer) -> bool {
         i += 1;
     }
     false
+}
+
+/// 当前激活中的软件定时器数（诊断；与 [`ACTIVE_MASK`] 同源）。
+#[inline]
+pub fn active_count() -> u32 {
+    ACTIVE_COUNT.load(Ordering::Relaxed)
 }
 
 /// 已登记的定时器个数（诊断）。
@@ -272,10 +301,17 @@ pub fn due_mask() -> u32 {
 ///
 /// 供诊断与将来的 tickless 空闲（K10）使用。
 pub fn next_deadline() -> Option<u32> {
+    if ACTIVE_MASK.load(Ordering::Acquire) == 0 {
+        return None;
+    }
     crate::kernel::port::critical(|| {
         let mut best: Option<u32> = None;
         let mut i = 0;
         while i < MAX_TIMERS {
+            if ACTIVE_MASK.load(Ordering::Relaxed) & (1u32 << i) == 0 {
+                i += 1;
+                continue;
+            }
             let addr = SLOTS[i].load(Ordering::Acquire);
             if addr != 0 {
                 // SAFETY: 表内地址只由 `register_slot` 从 `&Timer` 取得，参与登记的定时器
@@ -303,10 +339,22 @@ pub fn next_deadline() -> Option<u32> {
 ///
 /// 返回本拍到期的定时器个数（0 = 无事发生，调用方据此决定是否还需要额外唤醒守护任务）。
 pub fn on_tick(now: u32) -> u32 {
+    // RT-02 快速路径：没有激活的定时器 → 一次 load + 分支就返回（不关中断、不扫表）。
+    // 语义与"逐槽读 active 再跳过"完全一致：位图是 active 的缓存，只在同一个临界区里同步。
+    if ACTIVE_MASK.load(Ordering::Acquire) == 0 {
+        return 0;
+    }
     let mut fired = 0u32;
+    #[cfg(feature = "rt-profile")]
+    let p_scan = crate::kernel::rtprof::stamp();
     crate::kernel::port::critical(|| {
         let mut i = 0;
         while i < MAX_TIMERS {
+            // 位图先剪枝：未激活的槽位连 `SLOTS[i]` 都不必读。
+            if ACTIVE_MASK.load(Ordering::Relaxed) & (1u32 << i) == 0 {
+                i += 1;
+                continue;
+            }
             let addr = SLOTS[i].load(Ordering::Acquire);
             if addr == 0 {
                 i += 1;
@@ -339,10 +387,16 @@ pub fn on_tick(now: u32) -> u32 {
                 t.expire_at.store(expire_at, Ordering::Release);
             } else {
                 t.active.store(false, Ordering::Release);
+                // 单次型到期 → 激活位图同步清位（否则下一拍还会被扫描一遍）。
+                if ACTIVE_MASK.fetch_and(!(1u32 << i), Ordering::AcqRel) & (1u32 << i) != 0 {
+                    ACTIVE_COUNT.fetch_sub(1, Ordering::Relaxed);
+                }
             }
             i += 1;
         }
     });
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_TIMER_SCAN, p_scan);
     if fired > 0
         && let Some(svc) = service_index()
     {

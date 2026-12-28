@@ -215,6 +215,29 @@ pub const VOS_SCALE_1: u32 = 0b11;
 const FLASH_ACR: u32 = 0x5200_2000;
 const ACR_LATENCY_MASK: u32 = 0xF;
 const ACR_WRHIGHFREQ_SHIFT: u32 = 4;
+/// `FLASH_ACR.PRFTEN`（bit8）：Flash 预取（64 位取指流水）。复位默认关。
+const ACR_PRFTEN: u32 = 1 << 8;
+
+/// RT-02（取指配置）：打开 `FLASH_ACR.PRFTEN`（预取），**不改**等待周期与电压档。
+///
+/// 返回回读结果（`true` = 预取已生效）。
+///
+/// 为什么这是安全的：预取只是让 Flash 接口提前把下一条 64 位取指读进来，不改变任何可见状态；
+/// 等待周期（`LATENCY`）的调整涉及 VOS/时钟树，属于 RT-02.7 的工作，**不在这里动**。
+/// 64 MHz、`LATENCY=7`（复位默认）下，取指是节拍路径的主要瓶颈之一：内核代码在 Flash 上，
+/// 每条指令都要吃等待周期；预取 + I-Cache（见 `cache::enable_icache_only`）之后才不受此限。
+pub fn enable_flash_prefetch() -> bool {
+    let acr = rd(FLASH_ACR);
+    if acr & ACR_PRFTEN == 0 {
+        wr(FLASH_ACR, acr | ACR_PRFTEN);
+    }
+    rd(FLASH_ACR) & ACR_PRFTEN != 0
+}
+
+/// 读回 `FLASH_ACR`（诊断/验收用）。
+pub fn flash_acr() -> u32 {
+    rd(FLASH_ACR)
+}
 
 const CR_HSION: u32 = 1 << 0;
 const CR_HSIRDY: u32 = 1 << 2;

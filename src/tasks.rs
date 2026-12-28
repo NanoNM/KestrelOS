@@ -277,6 +277,16 @@ pub fn reclaim_stack_blocks() -> usize {
     })
 }
 
+/// 当前栈池里**空闲**的栈块数（诊断/自测用）。
+///
+/// 自测套件里有很多用例各自创建任务；某个用例刚 `task_delete_self` 的任务要等它在下一个
+/// 异常边界被真正换下、TCB 标记退役之后，它的栈块才能被 [`reclaim_stack_blocks`] 归还。
+/// 用例在创建前想知道"现在到底有没有块"，不必再把这一瞬态当成失败（RT-02 期间实时性
+/// 打点改变了各处时序，这类瞬态就显形了）。
+pub fn stack_blocks_free() -> usize {
+    APP_TASK_POOL - POOL_USED.load(Ordering::Acquire).count_ones() as usize
+}
+
 /// 按 FreeRTOS `xTaskCreate` 的习惯创建一个任务（从静态栈池分配栈与槽位）。
 ///
 /// 参数顺序与 `xTaskCreate` 对齐：`entry, name, stack_words, param, priority`。

@@ -83,6 +83,15 @@ pub fn bulk_in_flight() -> u32 {
 /// 返回 `Some(n)` 后调用方应当立刻执行 `wfi` 之类的空闲等待；醒来后必须调用 [`resume`]。
 /// 返回 `None` 表示"照常逐拍节拍"，调用方照旧空闲等待即可。
 pub fn prepare() -> Option<u32> {
+    #[cfg(feature = "rt-profile")]
+    let p0 = crate::kernel::rtprof::stamp();
+    let r = prepare_inner();
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_IDLE_PREPARE, p0);
+    r
+}
+
+fn prepare_inner() -> Option<u32> {
     if !port::tickless_installed() || !sched::is_started() {
         return None;
     }
@@ -153,6 +162,8 @@ pub fn note_credited(n: u32) {
 /// - 提前被别的中断唤醒（如外部中断唤醒了更高优先级任务）：由端口算出已经过去的拍数，
 ///   补记到 `ticks()` 并唤醒所有到期任务。
 pub fn resume(programmed: u32) {
+    #[cfg(feature = "rt-profile")]
+    let p0 = crate::kernel::rtprof::stamp();
     let was_bulk = BULK_IN_FLIGHT.swap(0, Ordering::AcqRel) != 0;
     let elapsed = if was_bulk {
         // 还没到期：读端口算已过的拍数（不会超过 programmed）。
@@ -177,4 +188,6 @@ pub fn resume(programmed: u32) {
             port::request_switch();
         }
     }
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_IDLE_RESUME, p0);
 }

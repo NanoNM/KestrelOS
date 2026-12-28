@@ -91,6 +91,24 @@ pub fn available() -> bool {
     READY.load(Ordering::Acquire)
 }
 
+/// 读一次周期计数器（RT-02 剖析用：分段计时的公共时间戳源）。
+///
+/// 返回 `None` 表示本平台没有周期计数器（或还没 [`init`]）——调用方应退化为不计量。
+/// 无锁、常数时间、任意上下文可调用。
+#[inline]
+pub fn cycles_now() -> Option<u32> {
+    if !READY.load(Ordering::Acquire) {
+        return None;
+    }
+    let f = NOW_CYCLES_FN.load(Ordering::Relaxed);
+    if f == 0 {
+        return None;
+    }
+    // SAFETY: `f` 只会由 `init` 写成 `fn() -> u32` 的地址。
+    let func: fn() -> u32 = unsafe { core::mem::transmute(f) };
+    Some(func())
+}
+
 /// 每秒的 CPU 周期数（0 = 不可用）。
 #[inline]
 pub fn cycles_per_second() -> u32 {

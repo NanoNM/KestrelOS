@@ -302,7 +302,11 @@ extern "C" fn pendsv_switch(psp: u32) -> u32 {
     if next != psp {
         CONTEXT_SWITCHES.fetch_add(1, Ordering::Relaxed);
     }
+    #[cfg(feature = "rt-profile")]
+    let prof_priv = crate::kernel::rtprof::stamp();
     apply_thread_privilege();
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_CTX_PRIV, prof_priv);
     next
 }
 
@@ -360,6 +364,8 @@ fn apply_thread_privilege() {
     }
     // SAFETY: 读-改-写 CONTROL 的 bit0（特权级）与 bit2（FPCA）是标准做法；只在 Handler 模式执行。
     // 注意 bit1（SPSEL）必须保持 1：任务用 PSP。
+    //
+    // 目标值没变就不写（原有行为）：连续两次切换落在同一特权级时省掉 `msr control` + `isb`。
     unsafe {
         let mut ctrl: u32;
         core::arch::asm!("mrs {}, control", out(reg) ctrl, options(nomem, nostack));

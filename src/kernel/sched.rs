@@ -1,4 +1,4 @@
-﻿//! 固定优先级抢占式调度器（M5）。
+//! 固定优先级抢占式调度器（M5）。
 //!
 //! # 职责边界
 //!
@@ -69,6 +69,24 @@ static TASKS: PerCpu<TaskTable<MAX_TASKS>> = PerCpu::new(TaskTable::empty());
 /// **正在运行的任务对应的位必须为 0。**
 static READY: PerCpu<AtomicU32> = PerCpu::new(AtomicU32::new(0));
 
+/// RT-02：**有限超时等待者位图**。bit i 置位 ⇔ 任务 i 以有限 `wake_tick` 阻塞着。
+///
+/// 它让节拍路径不必再"遍历全部 19 个槽位"：绝大多数拍里只有 1–3 个任务带超时，
+/// 位图迭代只碰这些位。置位在 [`block_current`]（与 `set_wait` 同一个临界区），
+/// 清位在每个唤醒/退出/终止路径（见 [`clear_timeout_bit`]）。位图只作**剪枝**用：
+/// 扫描时仍会复核 `Blocked && deadline != 0`，所以位图偏多不会错，只多扫一遍。
+static TIMED_MASK: PerCpu<AtomicU32> = PerCpu::new(AtomicU32::new(0));
+
+#[inline]
+fn set_timeout_bit(index: usize) {
+    TIMED_MASK.get().fetch_or(1u32 << index, Ordering::AcqRel);
+}
+
+#[inline]
+fn clear_timeout_bit(index: usize) {
+    TIMED_MASK.get().fetch_and(!(1u32 << index), Ordering::AcqRel);
+}
+
 /// 当前运行任务的下标。启动前为 0，启动时由 [`start_first`] 重新选定。
 static CURRENT: PerCpu<AtomicUsize> = PerCpu::new(AtomicUsize::new(0));
 
@@ -129,8 +147,7 @@ fn priority_of(index: usize) -> u8 {
 }
 
 /// 就绪位图里当前最高优先级。空位图返回 `None`。
-pub fn highest_ready_priority() -> Option<u8> {
-    let mask = READY.get().load(Ordering::Acquire);
+pub fn highest_ready_priority() -> Option<u8> {    let mask = READY.get().load(Ordering::Acquire);
     let mut best: Option<u8> = None;
     let mut m = mask;
     while m != 0 {
@@ -261,6 +278,16 @@ pub fn is_started() -> bool {
 /// 从就绪位图中选出下一个运行的任务：最高优先级优先；同优先级按 `prev` 之后
 /// 的循环顺序挑第一个（轮转）。
 ///
+/// # RT-02（P1-1）：改成**位图迭代**，不再扫全表
+///
+/// 旧实现从 `prev+1` 起循环 `count` 次，每次算 `(prev + offset) % count`（32 位软件除法）
+/// 再做一次位图测试；H743 无 Cache 实测 `on_context_saved` 每次 1618 周期，循环占大头。
+/// 新实现把就绪位图按 `prev` 切成两段（`hi` = `prev+1..` 的位，`lo` = `..prev` 的位），
+/// 用 `trailing_zeros` 只迭代**置位的位**：没有除法、不碰未就绪的槽位，轮转顺序与旧实现
+/// 逐位一致（先 `hi` 升序、再 `lo` 升序），同优先级仍是"先遇到的赢"。
+///
+/// 优先级比较照旧逐个读 `effective_priority`：优先级继承会改变它，不能缓存成静态排序。
+///
 /// 返回 `None` 表示没有可运行任务（正常运行时不可能：空闲任务永远就绪）。
 fn pick_next(prev: usize) -> Option<usize> {
     let mask = READY.get().load(Ordering::Acquire);
@@ -272,20 +299,27 @@ fn pick_next(prev: usize) -> Option<usize> {
         return None;
     }
     let mut best: Option<(u8, usize)> = None;
-    // 从 prev+1 开始循环扫一圈：同优先级时第一个遇到的就是轮转的赢家。
-    let mut offset = 1usize;
-    while offset <= count {
-        let i = (prev + offset) % count;
-        offset += 1;
-        if mask & (1u32 << i) == 0 {
-            continue;
-        }
-        let Some(t) = TASKS.get().get(i) else { continue };
-        let p = t.effective_priority();
-        match best {
-            None => best = Some((p, i)),
-            Some((bp, _)) if p > bp => best = Some((p, i)),
-            _ => {}
+    // `prev + 1` 之后的位（升序），再回绕到 `0..=prev` 的位（升序）。
+    let start = prev + 1;
+    let (hi, lo) = if start < 32 {
+        let lower = mask & ((1u32 << start) - 1);
+        (mask & !((1u32 << start) - 1), lower)
+    } else {
+        (0u32, mask)
+    };
+    for part in [hi, lo] {
+        let mut m = part;
+        while m != 0 {
+            let i = m.trailing_zeros() as usize;
+            m &= m - 1;
+            if i >= count {
+                continue;
+            }
+            let Some(t) = TASKS.get().get(i) else { continue };
+            let p = t.effective_priority();
+            if best.map_or(true, |(bp, _)| p > bp) {
+                best = Some((p, i));
+            }
         }
     }
     best.map(|(_, i)| i)
@@ -381,9 +415,11 @@ fn recompute_earliest_timeout() {
     let mut best: u32 = 0;
     let mut best_dist: u32 = 0;
     port::critical(|| {
-        let count = COUNT.get().load(Ordering::Acquire);
-        let mut i = 0;
-        while i < count {
+        // RT-02：只迭代带有限超时的任务（[`TIMED_MASK`]）。
+        let mut pending = TIMED_MASK.get().load(Ordering::Acquire);
+        while pending != 0 {
+            let i = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
             if let Some(t) = TASKS.get().get(i) {
                 let deadline = t.wake_tick();
                 if t.state() == Some(TaskState::Blocked) && deadline != 0 {
@@ -395,7 +431,6 @@ fn recompute_earliest_timeout() {
                     }
                 }
             }
-            i += 1;
         }
     });
     EARLIEST_TIMEOUT.store(best, Ordering::Release);
@@ -422,36 +457,68 @@ pub fn on_tick() -> bool {
         let count = COUNT.get().load(Ordering::Acquire);
 
         // 1. 超时唤醒。K15：先查 `EARLIEST_TIMEOUT` 这个保守下界——绝大多数拍里没有任何任务到期
-        //    （缓存为 0 或尚未到点），直接跳到软件定时器与时间片；只有到点时才做 O(N) 全表扫描，
-        //    扫描完重算下界。语义与"每拍全表扫描"完全一致（缓存只会偏早，不会偏晚）。
+        //    （缓存为 0 或尚未到点），直接跳到软件定时器与时间片；只有到点时才做 O(N) 全表扫描。
+        //
+        //    RT-02（P0-3）：扫描从**两趟**并成**一趟**——同一趟里既唤醒到期任务，又算出下一个
+        //    最早超时直接写回 `EARLIEST_TIMEOUT`。原来扫完还要调 `recompute_earliest_timeout()`
+        //    再扫一遍并再进一层临界区；实测这两趟合计 3168 周期/拍（64 MHz 无 Cache），是节拍
+        //    中断里最大的一块。语义不变：缓存只会偏早不会偏晚（唤醒与重算用同一份 `now`）。
         let earliest = EARLIEST_TIMEOUT.load(Ordering::Acquire);
+        #[cfg(feature = "rt-profile")]
+        let p_timeout = crate::kernel::rtprof::stamp();
         if earliest != 0 && deadline_reached(now, earliest) {
-            let mut any = false;
-            let mut i = 0;
-            while i < count {
+            let mut best: u32 = 0;
+            let mut best_dist: u32 = u32::MAX;
+            // RT-02：只迭代"带有限超时"的任务（[`TIMED_MASK`]），不再遍历全部槽位。
+            let mut pending = TIMED_MASK.get().load(Ordering::Acquire);
+            while pending != 0 {
+                let i = pending.trailing_zeros() as usize;
+                pending &= pending - 1;
+                if i >= count {
+                    continue;
+                }
                 if let Some(t) = TASKS.get().get(i) {
                     let blocked = t.state() == Some(TaskState::Blocked);
                     let deadline = t.wake_tick();
-                    if blocked && deadline != 0 && deadline_reached(now, deadline) {
-                        t.set_wake_reason(WakeReason::Timeout);
-                        t.clear_wait();
-                        t.mark_ready();
-                        set_ready_bit(i);
-                        need = true;
-                        any = true;
+                    if blocked && deadline != 0 {
+                        if deadline_reached(now, deadline) {
+                            t.set_wake_reason(WakeReason::Timeout);
+                            t.clear_wait();
+                            clear_timeout_bit(i);
+                            t.mark_ready();
+                            set_ready_bit(i);
+                            need = true;
+                        } else {
+                            let dist = deadline.wrapping_sub(now);
+                            // 距离 ≥ 2^31 视为已经过去（同 deadline_reached 的回绕语义），
+                            // 不参与"将来最近"。
+                            if dist < 0x8000_0000 && dist < best_dist {
+                                best = deadline;
+                                best_dist = dist;
+                            }
+                        }
+                    } else {
+                        // 陈旧位：任务已不在限时等待（唤醒/退出路径未清）。就地清掉。
+                        clear_timeout_bit(i);
                     }
                 }
-                i += 1;
             }
-            let _ = any;
-            recompute_earliest_timeout();
+            EARLIEST_TIMEOUT.store(best, Ordering::Release);
         }
+        #[cfg(feature = "rt-profile")]
+        crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_SCHED_TIMEOUT, p_timeout);
 
         // 1.5 软件定时器（K6）：把本拍到期的定时器记进到期位图并重装/失活，到点则用任务
         //     通知叫醒守护任务。O(MAX_TIMERS) 的原子扫描，不调用用户代码（回调在守护任务里跑）。
+        #[cfg(feature = "rt-profile")]
+        let p_timer = crate::kernel::rtprof::stamp();
         let _fired = crate::kernel::timer::on_tick(now);
+        #[cfg(feature = "rt-profile")]
+        crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_SCHED_TIMER, p_timer);
 
         // 2. 当前任务的时间片。
+        #[cfg(feature = "rt-profile")]
+        let p_slice = crate::kernel::rtprof::stamp();
         let cur = CURRENT.get().load(Ordering::Relaxed);
         let mut cur_prio: Option<u8> = None;
         if let Some(t) = TASKS.get().get(cur) {
@@ -474,13 +541,19 @@ pub fn on_tick() -> bool {
                 }
             }
         }
+        #[cfg(feature = "rt-profile")]
+        crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_SCHED_SLICE, p_slice);
 
         // 3. 更高优先级就绪 ⇒ 抢占。
+        #[cfg(feature = "rt-profile")]
+        let p_prio = crate::kernel::rtprof::stamp();
         if let (Some(cp), Some(hp)) = (cur_prio, highest_ready_priority()) {
             if hp > cp {
                 need = true;
             }
         }
+        #[cfg(feature = "rt-profile")]
+        crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_SCHED_PRIO, p_prio);
     });
     need
 }
@@ -491,11 +564,19 @@ pub fn on_tick() -> bool {
 /// 供 K10 tickless 空闲决定"还要睡多久"用。回绕安全：只做差值比较（`wrapping_sub < 2^31`）。
 pub fn next_wakeup() -> Option<u32> {
     let now = time::ticks();
+    // RT-02：空闲路径同样只迭代带有限超时的任务。这里先做一次无锁快判：既没有限时等待者、
+    // 也没有激活的软件定时器 → 直接返回 `None`，连临界区都不进（空闲任务每圈都会调用它）。
+    if TIMED_MASK.get().load(Ordering::Acquire) == 0
+        && crate::kernel::timer::active_count() == 0
+    {
+        return None;
+    }
     port::critical(|| {
-        let count = COUNT.get().load(Ordering::Acquire);
         let mut best: Option<u32> = None;
-        let mut i = 0;
-        while i < count {
+        let mut pending = TIMED_MASK.get().load(Ordering::Acquire);
+        while pending != 0 {
+            let i = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
             if let Some(t) = TASKS.get().get(i) {
                 let deadline = t.wake_tick();
                 if t.state() == Some(TaskState::Blocked)
@@ -505,7 +586,6 @@ pub fn next_wakeup() -> Option<u32> {
                     best = Some(deadline);
                 }
             }
-            i += 1;
         }
         if let Some(d) = crate::kernel::timer::next_deadline()
             && earlier(now, best, d)
@@ -537,21 +617,23 @@ pub fn wake_expired() -> bool {
             return;
         }
         let now = time::ticks();
-        let count = COUNT.get().load(Ordering::Acquire);
-        let mut i = 0;
-        while i < count {
+        // RT-02：只迭代带有限超时的任务（同 `on_tick`），不再遍历全部槽位。
+        let mut pending = TIMED_MASK.get().load(Ordering::Acquire);
+        while pending != 0 {
+            let i = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
             if let Some(t) = TASKS.get().get(i) {
                 let blocked = t.state() == Some(TaskState::Blocked);
                 let deadline = t.wake_tick();
                 if blocked && deadline != 0 && deadline_reached(now, deadline) {
                     t.set_wake_reason(WakeReason::Timeout);
                     t.clear_wait();
+                    clear_timeout_bit(i);
                     t.mark_ready();
                     set_ready_bit(i);
                     woke = true;
                 }
             }
-            i += 1;
         }
         recompute_effective_priorities();
     });
@@ -701,6 +783,8 @@ pub fn select_highest_waiter(waiters: u32) -> Option<usize> {
 /// 调用者**必须**在返回后重新检查条件（可能被伪唤醒或超时）。本函数不返回值：
 /// 当它返回时，任务已经再次被调度运行（或被伪唤醒后仍可继续运行）。
 pub fn block_current(kind: WaitKind, timeout_ticks: u32, obj: usize) {
+    #[cfg(feature = "rt-profile")]
+    let p_blk = crate::kernel::rtprof::stamp();
     port::critical(|| {
         let cur = CURRENT.get().load(Ordering::Relaxed);
         if let Some(t) = TASKS.get().get(cur) {
@@ -712,6 +796,12 @@ pub fn block_current(kind: WaitKind, timeout_ticks: u32, obj: usize) {
             t.set_wait(kind, deadline, obj);
             t.mark_blocked();
             clear_ready_bit(cur);
+            // RT-02：有限超时等待者位图（节拍路径只迭代这些位）。
+            if deadline != 0 {
+                set_timeout_bit(cur);
+            } else {
+                clear_timeout_bit(cur);
+            }
             // K15：有限超时 → 更新"最早超时下界"缓存。
             note_timeout(deadline);
             // 因互斥锁阻塞时立刻重算继承优先级：持有者可能因此被提升并抢占当前选择。
@@ -720,6 +810,8 @@ pub fn block_current(kind: WaitKind, timeout_ticks: u32, obj: usize) {
             }
         }
     });
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_SCHED_BLOCK, p_blk);
     // 在临界区之外请求切换：端口可能同步陷入陷阱（RISC-V），不能在屏蔽中断时做。
     port::request_switch();
 }
@@ -846,6 +938,7 @@ pub fn exit_current() {
             let _ = crate::kernel::sync::release_mutexes_owned_by(cur);
             t.mark_dormant();
             t.clear_wait();
+            clear_timeout_bit(cur);
             t.mark_retired();
             // M2-09：任务已退役（不会再被调度、栈不再有效）→ 在**同一临界区内**（中断仍屏蔽、
             // 槽位尚未被 `task_create` 复用）通知端口回收它经 HAL 登记的资源。钩子只做有界
@@ -912,6 +1005,7 @@ pub fn terminate(index: usize) -> bool {
         // 3. 退役 TCB（Dormant + retired），清等待、清就绪位。
         t.mark_dormant();
         t.clear_wait();
+        clear_timeout_bit(index);
         t.mark_retired();
         clear_ready_bit(index);
         // M2-09：目标已退役 → 仍在同一临界区内（中断屏蔽、槽位未复用）回收它经 HAL 登记的
@@ -963,6 +1057,7 @@ pub fn wake(index: usize) -> bool {
         }
         t.set_wake_reason(WakeReason::Event);
         t.clear_wait();
+        clear_timeout_bit(index);
         t.mark_ready();
         set_ready_bit(index);
         // 等待者不再等待锁 ⇒ 它携带的继承提升要撤回，持有者的有效优先级可能下降。
@@ -989,6 +1084,7 @@ pub fn wake_highest_waiter(waiters: u32) -> Option<usize> {
         let t = TASKS.get().get(index)?;
         t.set_wake_reason(WakeReason::Event);
         t.clear_wait();
+        clear_timeout_bit(index);
         t.mark_ready();
         set_ready_bit(index);
         recompute_effective_priorities();
@@ -1021,6 +1117,7 @@ pub fn wake_all(waiters: u32) {
             }
             t.set_wake_reason(WakeReason::Event);
             t.clear_wait();
+            clear_timeout_bit(i);
             t.mark_ready();
             set_ready_bit(i);
             preempt = true;
@@ -1100,17 +1197,31 @@ pub fn delay_until(deadline: u32) {
 /// 4. 清除其就绪位、标记 `Running`、重装时间片、更新 `CURRENT`；
 /// 5. 返回其上下文句柄。
 pub fn on_context_saved(saved: usize) -> usize {
-    port::critical(|| {
+    #[cfg(feature = "rt-profile")]
+    let p_sw = crate::kernel::rtprof::stamp();
+    let r = port::critical(|| {
         let prev = CURRENT.get().load(Ordering::Acquire);
         let count = COUNT.get().load(Ordering::Acquire);
         if count == 0 || !STARTED.load(Ordering::Acquire) {
             return saved;
         }
         if let Some(prev_task) = TASKS.get().get(prev) {
+            #[cfg(feature = "rt-profile")]
+            let p_save = crate::kernel::rtprof::stamp();
             // K3 运行时栈溢出检测：被换出的任务栈底哨兵必须完好。任务在运行期间把栈
             // 用到越过下界时，最低一个字会被覆盖 → 在这里（每次换出）发现并快速失败，
             // 而不是让栈悄悄踩坏相邻的静态量。正常路径只多一次 volatile 读 + 比较。
             if !prev_task.stack_guard_intact() {
+                // RT-02 诊断增强：明确告诉人"是哪个任务、用了多少栈"。
+                // 只增加失败路径上的信息，不改变判定。
+                crate::kprintln!(
+                    "    [stack] guard broken: task={} index={} used={}/{} words lower={:#010x}",
+                    prev_task.name(),
+                    prev,
+                    prev_task.stack_high_water_words(),
+                    prev_task.stack_capacity_words(),
+                    prev_task.stack_lower()
+                );
                 crate::fail_fast(crate::text::ASSERT_STACK_OVERFLOW);
             }
             prev_task.set_context(saved);
@@ -1129,9 +1240,15 @@ pub fn on_context_saved(saved: usize) -> usize {
                     // Blocked（或诊断上的异常状态）：不进入就绪位图。
                 }
             }
+            #[cfg(feature = "rt-profile")]
+            crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_CTX_SAVE, p_save);
         }
+        #[cfg(feature = "rt-profile")]
+        let p_pick = crate::kernel::rtprof::stamp();
         let Some(next) = pick_next(prev) else {
             // 没有任何就绪任务：继续跑原任务（正常运行不会发生，空闲任务兜底）。
+            #[cfg(feature = "rt-profile")]
+            crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_CTX_PICK, p_pick);
             return saved;
         };
         clear_ready_bit(next);
@@ -1140,11 +1257,18 @@ pub fn on_context_saved(saved: usize) -> usize {
             // 被选中的任务总是获得完整的新时间片。
             next_task.reload_slice();
             CURRENT.get().store(next, Ordering::Release);
+            #[cfg(feature = "rt-profile")]
+            crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_CTX_PICK, p_pick);
             next_task.context()
         } else {
+            #[cfg(feature = "rt-profile")]
+            crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_CTX_PICK, p_pick);
             saved
         }
-    })
+    });
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_CTX_SWITCH, p_sw);
+    r
 }
 
 // ---------------------------------------------------------------------------

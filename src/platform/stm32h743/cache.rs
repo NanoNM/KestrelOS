@@ -79,6 +79,25 @@ pub fn enable_icache_dcache() {
     }
 }
 
+/// 只开启 **I-Cache**（指令缓存），不动 D-Cache。
+///
+/// # 为什么不连带开 D-Cache
+///
+/// RT-02 的内核实时性优化只想要"取指不再每个字都吃 Flash 等待周期"。I-Cache 对 DMA 完全
+/// 透明（DMA 只写 RAM，不写代码），因此可以**无条件**打开；D-Cache 则会引入 CPU↔DMA 一致性
+/// 问题，必须配合 M1-1 的 clean/invalidate（或 MPU Non-Cacheable 区域）逐驱动处理 —— 那是
+/// 另一条已经建立好的路线，不在本次取指优化里顺手打开。
+///
+/// 幂等；已开时只做一次 `DSB/ISB` 返回。QEMU/仿真上 `enable_icache` 也是无害的（只是置 CCR.IC）。
+pub fn enable_icache_only() {
+    let mut cp = unsafe { cortex_m::Peripherals::steal() };
+    if !SCB::icache_enabled() {
+        unsafe { cp.SCB.enable_icache() };
+    }
+    // SAFETY: 屏障指令无内存副作用；保证 CCR.IC 的写入对后续取指生效。
+    unsafe { core::arch::asm!("dsb", "isb", options(nostack, preserves_flags)) };
+}
+
 /// 把整个 D-Cache 写回并失效（set/way 全扫）。
 ///
 /// 用途：在「临时打开 D-Cache 的验证窗口」结束时把全部脏行写回 RAM，保证后续关闭后

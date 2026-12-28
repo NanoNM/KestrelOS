@@ -1108,6 +1108,13 @@ mod m1_fault_tests;
     any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
 ))]
 mod m1_dev_tests;
+/// RT-02：实时路径分段剖析（`rt-profile` 构建才有分段数据，只测量不判定优化达标）。
+#[cfg(all(
+    feature = "hal",
+    feature = "m1-selftest",
+    any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+))]
+mod rt02_tests;
 #[cfg(feature = "arch-armv7m")]
 mod irq_tests;
 
@@ -5095,6 +5102,13 @@ extern "C" fn orch_entry() -> ! {
         any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
     ))]
     m1_dev_tests::run(&mut tally);
+    // RT-02：实时路径分段剖析（H743 实机；`rt-profile` 构建下才打印分段耗时）。
+    #[cfg(all(
+        feature = "hal",
+        feature = "m1-selftest",
+        any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+    ))]
+    rt02_tests::run(&mut tally);
     // ARMv7-M 中断向量派发链路（软件挂起 NVIC，QEMU 可跑）。
     #[cfg(feature = "arch-armv7m")]
     irq_tests::run(&mut tally);
