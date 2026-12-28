@@ -1,13 +1,25 @@
 # Changelog（正式版本变更历史）
 
-本文件只记录**已发布版本**的变更（Keep a Changelog 风格）。项目至今**没有 git tag / 正式发布**，全部变更累积在
-`[Unreleased]`；正式发布时：把 `[Unreleased]` 改名为 `## [x.y.z] - YYYY-MM-DD`、打 tag、同步 `Cargo.toml` 的 `version` 与 `STATUS.md` §1。
+本文件只记录**已发布版本**的变更（Keep a Changelog 风格）。已发布版本打 git tag；未发布的变更累积在
+`[Unreleased]`。正式发布时：把 `[Unreleased]` 改名为 `## [x.y.z] - YYYY-MM-DD`、打 tag、同步 `Cargo.toml` 的 `version` 与 `STATUS.md` §1。
+
+**当前发布**：`1.0.0` —— 「KestrelOS-SKYWARD 红隼RTOS-1.0-天际」（2026-12-28，tag `v1.0-skyward`，分支 `KestrelOS1.0-SKYWARD`）。
 
 - 当前测试基线/完成度：见 [`STATUS.md`](STATUS.md)（唯一权威入口）。
 - 路线图与未完成项：见 [`docs/development-roadmap.md`](docs/development-roadmap.md)。
 - 缺陷与修复过程：见 [`docs/known-issues.md`](docs/known-issues.md)。
 
-## [Unreleased]
+## [1.0.0] - 2026-12-28 · KestrelOS-SKYWARD 红隼RTOS-1.0-天际
+
+- **KestrelOS-SKYWARD 红隼RTOS-1.0-天际 正式发布（2026-12-28，tag `v1.0-skyward`，分支 `KestrelOS1.0-SKYWARD`，版本 `1.0.0`）**：首个正式发布版本。`Cargo.toml` / `Cargo.lock` 版本号 `0.1.0` → `1.0.0`（`ec5f0e8`）；`[Unreleased]` 收编为 `[1.0.0] - 2026-12-28`；`STATUS.md` §1 同步版本 / 分支 / tag 口径。发布内容 = 1.0 收尾 P0–P6 + W25N01GV 实机读写 + Flight Readiness M1 + RT-02 / RT-02.4 实时性专项。**验收快照（H743 实机 @ `85eb8d8`，64 MHz，无 Cache，非 rt-profile 构建）**：默认 selftest **94/94**、`m1-selftest` **122/122**、`m1-soak` **123/123**（`err_permille=0 lost_sync=0 non_monotonic=0`）、`rt-profile` **120/120**、QEMU ARM **68/68**、QEMU RISC-V **36/36**；SysTick ISR 最长 **44 µs**、最长关中断 **13 µs**、1 kHz Tick 抖动 **±3 µs**、Tickless 误差 **0‰**。**已知限制（不掩饰）**：H7 400 MHz VOS0 未实现（板级 `CLOCK=400MHz` 会回退 64 MHz；64 MHz 测量/回归用 `h743-clk64` feature 覆盖）；F407/F405 仅编译（实机 `NOT VERIFIED`，板未接线）；任务销毁 `exit_current` 关中断约 62 µs；D-Cache 默认不开。
+- **RT-02.4 内核实时性专项优化（2026-12-28，`85eb8d8`，H743 实机，验收全部达标）**：
+  - 验收（H743 实机 64 MHz、无 Cache、非 rt-profile 的 `m1-selftest` 构建）：SysTick ISR 最长 57 → **44 µs**（目标 <50）；最长关中断 16.6 → **13.3 µs**（<15）；1 kHz Tick 抖动 **±3 µs**（±5）；Tickless 误差 **0‰**（≤5‰）；新增两项独立基准：纯 ISR→任务唤醒 **56 µs**、请求 API 往返 **130/133/167 µs**。`tick_load` max 4303 → 3343 cycles；`m1-rt` 关中断 max 1076 → 665 cycles；高优先级响应 max 4356 → 3222 cycles。
+  - 改动：`sched::on_tick` 四阶段化（临界区外扫描、临界区内只改状态并重新判据）；`READY` / `TIMED_MASK` / `MUTEX_WAIT_MASK` / `ELEVATED_MASK` / `CRITICAL_DEPTH` / `SWITCH_PENDING` / `tickstat` / `hires::SEQ` 等单写者状态改普通读改写（去掉热路径 `ldrex/strex`）；就绪优先级索引（`READY_PRIO`，"非空字位图" + 位掩码，`highest_ready_priority()` O(1)）；`pick_next` 先取最高优先级；`next_wakeup` 走 `EARLIEST_TIMEOUT` 保守下界快路；切换路径在无特权 / 无护栏 / 无动态区域时跳过 MPU 维护、不再每拍强制 `CONTROL.FPCA`；`rtprof` 记录去原子（单写者纪律，一次 record ≈130→20 cycles）。
+  - 并发审计（`docs/architecture/rt-02.4-audit.md`）：修复 `EARLIEST_TIMEOUT` 每拍清 0 导致的丢唤醒；修复 `recompute_effective_priorities` 快速路径下改优先级不生效；给出不变式 I1–I7。
+  - 独立项 A′（取指公共成本）：`FLASH_ACR` 复位默认 `0x37`（`LATENCY=7` / `WRHIGHFREQ=3` / 预取关，按 400 MHz 预留）→ 按实际 64 MHz 改为 `LATENCY=2` / `WRHIGHFREQ=1` / `PRFTEN=1`（RM0433 最小合法值，平台 init 自动生效）：受控 A/B `tick_total` avg −24%、`tick_load` max −25%。
+  - 测试：默认 94/94、`m1-selftest` 122/122、`m1-soak` 123/123、`rt-profile` 120/120、QEMU ARM 68/68、RISC-V 36/36、F407/F405 编译 rc=0；证据 `docs/evidence/h743-rt02-*.log`、`qemu-*-selftest-rt02-20261228.log`。文档 `docs/architecture/rt-02-optimization.md` §9–§14、`rt-02.4-audit.md`。
+- **RT-02 实时路径剖析（第一阶段，2026-12-28，`34ef360`）**：新增 `src/kernel/rtprof.rs`（内核分段周期剖析：tick / 调度 / 上下文切换 / 临界区 / 各 IPC 操作，min/avg/p50/p99/max）、`src/selftest/rt02_tests.rs` 微基准与报表、`scripts/rt02-measure.sh`（一条命令构建 + 测量 + 归档）、`docs/architecture/rt-02-profile.md` 与 `rt-02-optimization.md` §1–§8。基线日志 `docs/evidence/h743-rt02-profile-baseline-20261228-0414.log`、`h743-rt02-p0-profile-20261228-0432.log`、`h743-rt02-p1-profile-20261228-0447.log`。第一阶段只审查 + 测量 + 记录基线，默认行为不变（`rt-profile` 仅测量构建开启）。
+- **Flight Readiness M1 内核增强 + TIMER-PWM 收尾（2026-12-27/28，`6853ec7`，H743 实机）**：M1-1 DMA/Cache 一致性（`platform::stm32h743::cache` clean/invalidate、`hal::stm32h743::dma_buffer`、SPI v2 全双工 DMA、MPU Non-Cacheable 路线实机验证）；M1-2 高精度时间（`kernel::hires` + SysTick 快照、tickless 相位修复：75 s soak `err_permille` 10 → 0）；M1-3 实时调度与中断测量（`m1-rt`：关中断、高优先级响应、TIP 有界、10 kHz ISR 压力无丢失唤醒）；M1-4 故障处理（`arch::armv7m::fault` 现场记录 + Bus/Usage/Hard 注入、`kernel::health` 心跳、H743 IWDG1 实机）；M1-5 内存管理（栈告警 90%、水位报告、`scripts/mem-report.py`）；M1-6 设备生命周期（`hal::device` DeviceMonitor 接入 W25N01GV）；TIMER-PWM 收尾（PWM / 输入捕获 / 编码器 / 单脉冲 / DMA 更新 / IRQ 通路）。验证：H743 默认 selftest 94/94、`m1-selftest` 117/117、`m1-soak` 118/118、QEMU ARM 68/68；F407/F405 编译通过、实机 `NOT VERIFIED`（板未接线）。文档 `docs/architecture/flight-readiness-m1-*.md`、`timer-pwm-*.md`。
 
 - **W25N01GV（SPI NAND）驱动 + 实机读写（2026-12-26，分支 `release/1.0-completion`，**H743 实机 PASS**）**：
   - 新增 `src/storage/spi_nand.rs`（`storage-nand` feature）：Winbond W25N01GV 真实器件驱动。几何 2048 B 页 + 64 B spare / 64 页每块 / 1024 块（128 MiB）、片上 ECC；命令字与寄存器号对齐 Linux `spi-nand`（`winbond.c` + `spinand.h`）：`0x9F` READ ID、`0x0F/0x1F` GET/SET FEATURE（0xB0 配置、0xC0 状态）、`0x06` 写使能、`0x13` 页读入 cache、`0x03` 从 cache 读、`0x02/0x84` 编程装载、`0x10` 编程执行、`0xD8` 块擦除；状态位 BUSY/WEL/ERASE_FAIL/PROGRAM_FAIL/ECC(bit5:4)→`EccStatus`；`is_bad_block` 只作提示。

@@ -2,7 +2,7 @@
 
 > **本文件是唯一的当前状态入口。** 当前分支/HEAD、完成度、构建与测试口径都在这里维护；
 > 其它文档一律引用本文件，不再各自维护"当前状态"。
-> 最近一次人工更新：2026-12-26（KestrelOS 1.0 收尾工程 P0）。
+> 最近一次人工更新：2026-12-28（KestrelOS-SKYWARD 1.0.0 发布）。
 > 机器记录：`docs/evidence/results.jsonl`（历史实机运行记录，仅供参照，不代表当前 HEAD）。
 
 ## 0. 使用规则（每次更新必须遵守）
@@ -23,28 +23,30 @@
 
 | 项 | 值 |
 | --- | --- |
-| 项目版本 | `0.1.0`（无 git tag；变更累积在 `CHANGELOG.md` 的 `[Unreleased]`） |
-| 当前分支 | `release/1.0-completion`（由 `main@0d454f2` 切出） |
-| 被测源码（本文件更新时的 HEAD） | `0d454f2`（P0/P1 的文档与配置提交见 `git log`；docs-only 提交不改变被测源码） |
-| 远端 | `https://github.com/NanoNM/KestrelOS.git`；本地 `main` 领先 `origin/main` 20 个提交（尚未推送，见 §9） |
+| 项目版本 | **`1.0.0`** —— 「KestrelOS-SKYWARD 红隼RTOS-1.0-天际」，tag `v1.0-skyward`（变更见 `CHANGELOG.md` `[1.0.0] - 2026-12-28`） |
+| 当前分支 | `KestrelOS1.0-SKYWARD`（由 `release/1.0-completion@85eb8d8` 切出） |
+| 被测源码（本文件更新时的 HEAD） | `85eb8d8`（RT-02.4 优化代码；其后 `ec5f0e8` 起为版本号与发布文档提交，不改源码） |
+| 远端 | `https://github.com/NanoNM/KestrelOS.git`；`release/1.0-completion` 已同步到 `85eb8d8`；发布分支 `KestrelOS1.0-SKYWARD` 与 tag `v1.0-skyward` 随 1.0.0 发布推送（见 §9） |
 | 工具链 | cargo/rustc `1.99.1`；目标 `thumbv7em-none-eabihf`、`riscv32imac-unknown-none-elf` |
-| 探针 | **无探针**（`probe-rs list` 为空，2026-12-26 复核）→ 本轮一切实机项 `NOT VERIFIED` |
+| 探针 | **有探针**：CMSIS-DAP_LU（`probe-rs 0.32.0`，`--chip STM32H743ZI`；2026-12-28 复核）；H743 实机可复测，F407/F405 板未接线 → 仅编译，实机 `NOT VERIFIED` |
 
 ## 2. 测试基线（只列有日志的最近结果）
 
 | 平台/模式 | 结果 | 被测 commit | 证据 |
 | --- | --- | --- | --- |
-| QEMU ARM selftest（默认 + hal + mock 板） | 67/67 | `416e79f` | `docs/evidence/qemu-arm-selftest-port001-s1-2026-12-25.log` |
-| QEMU ARM selftest + `storage-all`（存储断言） | 全部通过（含 8 项 `storage.*` 断言） | 见日志 | `docs/evidence/qemu-arm-selftest-storage-20261226.log` |
-| QEMU RISC-V selftest | 35/35 | `0a5b827` | `docs/evidence/qemu-riscv-selftest-my-led-removed-2026-12-24.log` |
-| H743 release selftest | 71/71 | `dba9255` | `docs/evidence/h743-release-selftest-20261226-064515.log` |
-| H743 release app（BMP388 周期采样） | ran | `dba9255` | `docs/evidence/h743-release-app-20261226-072313.log` |
-| F405 release selftest | 89/89 | `eaef34a` | `docs/evidence/f405-selftest-d3-round3.log` |
-| F405 release app / iwdg 负向 | ran / PASS | `eaef34a` | `docs/evidence/f405-app-dps310-2026-12-23.log`、`f405-iwdg-neg-d-2026-12-23.log` |
-| F407 release selftest | **FAIL** | `e4bc1d5` | `docs/evidence/f407-release-selftest-20261226-074120.log`（**未修复，如实保留**） |
-| H743 W25N01GV SPI NAND（`--app`/`app-nand`） | **PASS**（ID EF AA 21、擦/写/读回 CRC 一致、ECC Clean；500 kHz 与 8 MHz 两档） | 本工作树（未提交前） | `docs/evidence/h743-nand-w25n01gv-rw-8mhz-20261226-192501.log` |
+| H743 release selftest（默认） | **94/94** | `85eb8d8` | `docs/evidence/h743-rt02-default-selftest-20261228-1813.log` |
+| H743 release `m1-selftest`（RT-02.4 验收构建，非 rt-profile，64 MHz + `h743-clk64`） | **122/122** | `85eb8d8` | `docs/evidence/h743-rt02-m1selftest-122of122-20261228-1837.log` |
+| H743 release `m1-selftest,m1-soak`（75 s） | **123/123**（`err_permille=0 lost_sync=0 non_monotonic=0`） | `85eb8d8` | `docs/evidence/h743-rt02-soak-123-of-123-20261228-1836.log` |
+| H743 `rt-profile` 分段归因（最终） | **120/120**（3 项绝对时长判据按口径不在此构建评估） | `85eb8d8` | `docs/evidence/h743-rt02-profile-final-20261228-1812.log` |
+| QEMU ARM selftest（默认 + hal + mock 板） | **68/68** | `85eb8d8` | `docs/evidence/qemu-arm-selftest-rt02-20261228.log` |
+| QEMU RISC-V selftest | **36/36** | `85eb8d8` | `docs/evidence/qemu-riscv-selftest-rt02-20261228.log` |
+| F407 / F405 release（默认 + `m1-selftest`） | 编译 rc=0；实机 **NOT VERIFIED**（板未接线） | `85eb8d8` | — |
+| H743 W25N01GV SPI NAND（`--app`/`app-nand`） | **PASS**（ID EF AA 21、擦/写/读回 CRC 一致、ECC Clean；500 kHz 与 8 MHz 两档） | `734b404` | `docs/evidence/h743-nand-w25n01gv-rw-8mhz-20261226-192501.log` |
+| F407 release selftest（历史，工作树） | 109/109（12-27 21:45，J-Link） | 工作树（后并入 `6853ec7`） | `docs/evidence/f407-release-selftest-20261227-214510.log` |
 
-> 1.0 阶段不要求实机运行，上表只用于说明"曾经验到什么程度"。未列出的组合与模式一律 `NOT VERIFIED`。
+> 上表为 1.0.0 发布时（`85eb8d8`）有日志的最近结果；H743 为实机、QEMU 为仿真，分列不混。
+> 更早的历史数字（F405 89/89 @`eaef34a`、F407 `e4bc1d5` 一次 FAIL 等）留在 `docs/evidence/`，不冒充当前结果。
+> **RT-02.4 验收口径**（非 `rt-profile` 的 `m1-selftest` 构建，64 MHz，无 Cache）：SysTick ISR 最长 **44 µs**（2831 cycles，<50）、最长关中断 **13 µs**（850 cycles，<15）、1 kHz 抖动 **±3 µs**（221 cycles，±5）、Tickless **0‰**（≤5‰）；新增基准：纯 ISR→任务唤醒 56 µs、请求 API 往返 130/133/167 µs。详见 `docs/architecture/rt-02-optimization.md` §9。
 
 ## 3. 编译验收（1.0 的主口径）
 
@@ -78,7 +80,7 @@
 
 - **Kernel**：任务/调度/IPC/时间/内存/保护域均已实现并双 ISA 编译；逐项定级见 P1 报告。
 - **Platform**：STM32F4 与 STM32H743 都覆盖 GPIO/I2C/SPI/UART/TIM/PWM/ADC/RTC/EXTI/IWDG/DMA/Clock（P2 补齐 PWM/ADC/RTC）；
-  H7 的 400 MHz VOS0 仍未实现。
+  H7 的 400 MHz VOS0 仍未实现（RT-02.7 排查中：写 VOS 后 `VOSRDY` 恒 0；64 MHz 基线测量用 `h743-clk64` 覆盖）。
 - **HAL**：GPIO/EXTI/UART(embedded-io)/SPI/I2C/DMA/TIM/PWM(`embedded-hal` 1.0 `SetDutyCycle`)/ADC/RTC/WDG/Delay/Clock 全部实现。
   新外设（PWM/ADC/RTC 及 H7 各外设）**均未实机验证**。
 - **Board**：`kestrel_f405`、`XHH743`（只描述 I2C1，其余接线未知不虚构）、`qemu_mock`。
@@ -98,24 +100,23 @@
 
 ## 7. 阻塞与风险
 
-1. 无探针：任何"实机"结论都不能新增，只能引用历史日志。
-2. F407 release selftest 最近一次实机记录为 FAIL（`e4bc1d5`），原因未在实机上复现；保留记录，不宣称已修。
-3. F4 外设方向 DMA 数据面历史未通过（`Timeout`/`Err(Bus)`），见 `docs/known-issues.md`。
-4. H7 新外设（UART/SPI/TIM/EXTI/IWDG/DMA）**全部未经硬件验证**；引脚 AF 表未离线逐行核对原始 PDF。
+1. F407/F405 板未接线：F407 最近一次实机是 12-27 21:45 的工作树 109/109（`docs/evidence/f407-release-selftest-20261227-214510.log`）；更早 `e4bc1d5` 的 FAIL 记录保留，不宣称已修；M1 / RT-02.4 新增断言未在 F407 实机复测。
+2. H7 400 MHz VOS0 未实现（RT-02.7）：板级 `boards/XHH743/config.rs` 的 `CLOCK=400MHz` 会回退 64 MHz；64 MHz 测量/回归统一加 `h743-clk64` feature（不改用户板级文件）。
+3. RT-02.4 已知余项：任务销毁 `exit_current` 关中断约 62 µs（`release_mutexes_owned_by` + `reclaim::sweep` 全表扫描）；`hi_prio` 50 µs 与任务书原始 20 µs 目标有差距；D-Cache 默认不开（需逐驱动核对 DMA 一致性）。
+4. F4 外设方向 DMA 数据面历史未通过（`Timeout`/`Err(Bus)`），见 `docs/known-issues.md`；H7 外设状态以 `docs/architecture/flight-readiness-m1-completion.md` 与 `docs/evidence/` 为准，引脚 AF 表未离线逐行核对原始 PDF。
 
 ## 8. 下一步（按任务书）
 
-P0–P6 已全部完成并推送 `release/1.0-completion`。后续若继续，建议顺序：① 有探针后按 `docs/architecture/support-matrix.md` §7 逐项做实机验证（当前全部 NOT VERIFIED）；
-② 修 F407 release selftest FAIL；③ 补 H7 400 MHz VOS0；④ 飞控业务（PWM/DShot/RC/姿态）为 DEFERRED。
+P0–P6 与 M1、RT-02 / RT-02.4 已全部完成，并以 `1.0.0`（tag `v1.0-skyward`）发布。后续建议顺序：
+① RT-02.7：H7 400 MHz VOS0 排查（或把板级 `CLOCK` 改回 64 MHz 后重测）；② RT-02.4 余项：`exit_current` 回收结构、`hi_prio` 口径对齐；
+③ F407/F405 接板后补实机回归；④ 飞控业务（PWM/DShot/RC/姿态）为 DEFERRED。
 
 ## 9. 远端状态
 
 - `origin/main` 落后本地 `main` 20 个提交（本地 `main` 未推送，`main` 未被本轮改动）。
-- `release/1.0-completion` **已推送**（2026-12-26）：`git push -u origin release/1.0-completion` 成功，
-  `git ls-remote origin release/1.0-completion` = `1c00a4580760acb415fa6e1be0aec4d62cb05709`（与本地 HEAD 一致；2026-12-26 增补 3 个提交：H743 SPI 两个 bug 修复 + W25N01GV 驱动/接线/实机演示 + 文档）。
-  GitHub 给出创建 PR 提示：<https://github.com/NanoNM/KestrelOS/pull/new/release/1.0-completion>。
-- 该分支上的阶段提交：`69610ea`(P0) → `7ea8042`(P1) → `fd3480c`(P2) → `5159759`(P3) → `d0b4e2c`(P4)
-  → `070b914`(P5) → `bd3c9d9`(P6) → `7c97b39`(收尾文档)。
+- `release/1.0-completion` **已推送**并同步到 `85eb8d8`（含 `6853ec7` M1、`34ef360` RT-02、`85eb8d8` RT-02.4）。
+- **1.0.0 发布**：分支 `KestrelOS1.0-SKYWARD`（`ec5f0e8` 版本号 + `[1.0.0]` CHANGELOG/STATUS 发布文档）与 tag `v1.0-skyward`
+  → 发布时 `git push origin KestrelOS1.0-SKYWARD`、`git push origin v1.0-skyward`，推送后以 `git ls-remote` 复核。
 - 不直接改写 `main`（`main` 保持 `0d454f2`，除非最终合并时再处理）。
 
 ## 10. 参考入口
@@ -131,3 +132,6 @@ P0–P6 已全部完成并推送 `release/1.0-completion`。后续若继续，�
 | `docs/dependency-selection.md` | 组件选型与许可证 |
 | `docs/compile-matrix.md` | 编译矩阵与日志索引 |
 | `docs/known-issues.md` | 全部 KI 与历史证据 |
+| `docs/architecture/rt-02-optimization.md` | RT-02 / RT-02.4 实时性优化记录与验收（§9–§14） |
+| `docs/architecture/rt-02.4-audit.md` | RT-02.4 并发审计与不变式 I1–I7 |
+| `docs/architecture/rt-02-profile.md` | RT-02 第一阶段分段剖析报告 |
