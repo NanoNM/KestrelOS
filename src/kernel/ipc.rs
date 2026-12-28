@@ -501,6 +501,9 @@ impl<const CAP: usize, const WORDS: usize> Default for Queue<CAP, WORDS> {
 pub static TICK_EVENTS: Queue<8, 1> = Queue::new();
 
 /// 节拍事件因队列满被丢弃的次数。
+///
+/// RT-02.4：只有节拍中断写它（`publish_tick` / `publish_skipped` 都在中断里），
+/// 所以用普通读-算-写即可（原来是 `fetch_add`，每次一条 `ldrex/strex`）。
 static TICK_DROPS: AtomicU32 = AtomicU32::new(0);
 
 /// 读取节拍事件丢弃次数。
@@ -529,13 +532,19 @@ pub fn publish_tick(tick: u32) -> bool {
         return false;
     }
     if !TICK_EVENTS.can_accept_fast() {
-        TICK_DROPS.fetch_add(1, Ordering::Relaxed);
+        TICK_DROPS.store(
+            TICK_DROPS.load(Ordering::Relaxed).wrapping_add(1),
+            Ordering::Relaxed,
+        );
         return false;
     }
     match TICK_EVENTS.try_send(&[tick]) {
         Ok(()) => true,
         Err(_) => {
-            TICK_DROPS.fetch_add(1, Ordering::Relaxed);
+            TICK_DROPS.store(
+                TICK_DROPS.load(Ordering::Relaxed).wrapping_add(1),
+                Ordering::Relaxed,
+            );
             false
         }
     }

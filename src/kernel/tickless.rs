@@ -125,6 +125,12 @@ fn prepare_inner() -> Option<u32> {
 /// （那一拍 +1）→ 合计 `bulk` 拍，并且随后的 `sched::on_tick()` 会一次性把所有到期任务唤醒。
 #[inline]
 pub fn on_tick_isr() -> Option<u32> {
+    // RT-02.4：先做一次普通 load。绝大多数拍里没有"批量等待"（BULK_IN_FLIGHT == 0），
+    // 这样省掉一次原子读改写（`swap` 是 ldrex/strex，64 MHz 无 Cache 下值几十到上百周期）。
+    // 只有确实处在批量等待中才去交换清零。
+    if BULK_IN_FLIGHT.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
     let bulk = BULK_IN_FLIGHT.swap(0, Ordering::AcqRel);
     if bulk == 0 {
         None

@@ -478,7 +478,11 @@ impl Task {
     /// 记一次换出（只应由调度器在临界区内调用）。
     #[inline]
     pub fn bump_switches_out(&self) {
-        self.switches_out.fetch_add(1, Ordering::Relaxed);
+        // RT-02.4：只有 `sched::on_context_saved`（在临界区内、且同一时刻只有一个任务被换出）
+        // 写这个计数器，因此普通 load/store 就够 —— 每次切换省掉一条 `ldrex/strex`。
+        // 读者（诊断/自测）只会看到"换出前或换出后"的完整 32 位值。
+        let v = self.switches_out.load(Ordering::Relaxed);
+        self.switches_out.store(v.wrapping_add(1), Ordering::Relaxed);
     }
 
     /// 该任务是否启用了每任务栈底护栏（K12）。
@@ -516,7 +520,10 @@ impl Task {
     /// 记 1 tick 的 CPU 时间（只应由调度器在节拍记账里调用）。
     #[inline]
     pub fn bump_cpu_ticks(&self) {
-        self.cpu_ticks.fetch_add(1, Ordering::Relaxed);
+        // RT-02.4：只有节拍 ISR（`sched::on_tick`）写这个计数器，所以不需要原子读改写：
+        // 普通 load/store 就够（32 位对齐，读者只会看到旧值或新值）。
+        let c = self.cpu_ticks.load(Ordering::Relaxed);
+        self.cpu_ticks.store(c.wrapping_add(1), Ordering::Relaxed);
     }
 
     /// 当前任务通知值（K7）。

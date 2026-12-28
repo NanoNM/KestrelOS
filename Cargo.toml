@@ -97,6 +97,9 @@ h743-fast-fetch = []
 # RT-02 测量用：在分段剖析窗口里临时打开 I-Cache + D-Cache（窗口结束写回并关掉）。
 # 仅用于量化"数据访问命中 Cache"的上限收益，不代表默认配置改用 D-Cache。
 rt02-measure-dcache = []
+# RT-02.7 排查期：强制 H743 构建使用平台默认 64 MHz（HSE→PLL1）时钟，覆盖板级 `CLOCK`。
+# 板上 `boards/XHH743/config.rs` 改成 400 MHz 做提频试验时，用它仍能跑 64 MHz 基线测量/回归。
+h743-clk64 = []
 
 # ---- HAL 门面（选型 A：embedded-hal 1.0 trait + 平台实现 + QEMU/主机 mock）----
 # 打开后编译 `src/hal/`（门面 + 平台实现 + mock）以及自测断言 `hal.*` / `m7.hal_stm32f4`。

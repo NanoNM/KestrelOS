@@ -172,3 +172,9 @@
 {"platform":"f407","build":"release","mode":"selftest","result":"FAIL","commit":"d43d19a","date":"2026-12-27","log":"docs/evidence/f407-release-selftest-20261227-203005.log","note":"hw.sh"}
 {"platform":"f407","build":"release","mode":"selftest","result":"FAIL","commit":"d43d19a","date":"2026-12-27","log":"docs/evidence/f407-release-selftest-20261227-210508.log","note":"hw.sh"}
 {"platform":"f407","build":"release","mode":"selftest","result":"109/109","commit":"d43d19a","date":"2026-12-27","log":"docs/evidence/f407-release-selftest-20261227-214510.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"34ef360","date":"2026-12-28","log":"docs/evidence/h743-release-app-20261228-160018.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"selftest","result":"122/122","commit":"34ef360","date":"2026-12-28","log":"docs/evidence/h743-rt02-m1selftest-122of122-20261228-1837.log","note":"hw.sh rt02.4 m1-selftest working-tree"}
+{"platform":"h743","build":"release","mode":"selftest","result":"94/94","commit":"34ef360","date":"2026-12-28","log":"docs/evidence/h743-rt02-default-selftest-20261228-1813.log","note":"hw.sh rt02.4 default working-tree"}
+{"platform":"h743","build":"release","mode":"selftest","result":"123/123","commit":"34ef360","date":"2026-12-28","log":"docs/evidence/h743-rt02-soak-123-of-123-20261228-1836.log","note":"hw.sh rt02.4 m1-soak working-tree"}
+{"platform":"qemu-arm","build":"release","mode":"selftest","result":"68/68","commit":"34ef360","date":"2026-12-28","log":"docs/evidence/qemu-arm-selftest-rt02-20261228.log","note":"run.sh rt02.4 working-tree"}
+{"platform":"qemu-riscv","build":"release","mode":"selftest","result":"36/36","commit":"34ef360","date":"2026-12-28","log":"docs/evidence/qemu-riscv-selftest-rt02-20261228.log","note":"run.sh rt02.4 working-tree"}

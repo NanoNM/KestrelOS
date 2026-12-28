@@ -1,4 +1,4 @@
-﻿//! 内核与架构端口之间的唯一契约：**函数指针**，不是类型或寄存器。
+//! 内核与架构端口之间的唯一契约：**函数指针**，不是类型或寄存器。
 //!
 //! # 为什么用钩子而不是直接调用 `arch`
 //!
@@ -133,6 +133,14 @@ pub fn is_installed() -> bool {
 }
 
 /// 当前嵌套临界区深度。只有最外层退出时才允许真正请求切换。
+///
+/// # 为什么用普通存取（RT-02.4）
+///
+/// 读写都发生在**中断已屏蔽**的区段里（`save_fn()` 先屏蔽、再改深度；退出时先减深度、
+/// 再恢复屏蔽），单核上因此不存在并发写者。原来用 `fetch_add/fetch_sub/swap` 是为了
+/// "绝不写错"的保险，但每一次都是一条 `ldrex/strex`（H743 无 D-Cache 时几十到上百周期），
+/// 而临界区是节拍与切换路径上最热的入口。改成普通读-算-写后语义完全不变，
+/// 唯一约束是：**不得在未屏蔽中断时修改深度**（本模块内所有调用点都满足）。
 static CRITICAL_DEPTH: PerCpu<AtomicU32> = PerCpu::new(AtomicU32::new(0));
 
 /// 在临界区内被请求、尚未提交给端口的切换。
@@ -140,7 +148,7 @@ static SWITCH_PENDING: PerCpu<AtomicBool> = PerCpu::new(AtomicBool::new(false));
 
 /// 直接调用端口注册的切换钩子（不做延迟）。
 fn invoke_switch_hook() {
-    let hook = SWITCH_HOOK.load(Ordering::Acquire);
+    let hook = SWITCH_HOOK.load(Ordering::Relaxed);
     if hook == 0 {
         // 启动早期（尚未安装端口）不切换：此时还不存在第二个任务。
         // 用 debug 断言把"忘了装钩子"变成开发期可见的错误。
@@ -167,8 +175,8 @@ fn invoke_switch_hook() {
 ///   让后续任务在 `MIE = 0` 下运行 —— 表现为"一切正常，但定时器再也不触发"。
 #[inline]
 pub fn request_switch() {
-    if CRITICAL_DEPTH.get().load(Ordering::Acquire) > 0 {
-        SWITCH_PENDING.get().store(true, Ordering::Release);
+    if CRITICAL_DEPTH.get().load(Ordering::Relaxed) > 0 {
+        SWITCH_PENDING.get().store(true, Ordering::Relaxed);
         return;
     }
     invoke_switch_hook();
@@ -188,8 +196,8 @@ pub fn request_switch() {
 /// 当前取值：改几个原子量、往固定环形缓冲拷一条消息。**没有循环等待**。
 #[inline]
 pub fn critical<T>(f: impl FnOnce() -> T) -> T {
-    let save = IRQ_SAVE_HOOK.load(Ordering::Acquire);
-    let restore = IRQ_RESTORE_HOOK.load(Ordering::Acquire);
+    let save = IRQ_SAVE_HOOK.load(Ordering::Relaxed);
+    let restore = IRQ_RESTORE_HOOK.load(Ordering::Relaxed);
     if save == 0 || restore == 0 {
         debug_assert!(false, "{}", crate::text::ASSERT_PORT_NOT_INSTALLED);
         return f();
@@ -206,13 +214,17 @@ pub fn critical<T>(f: impl FnOnce() -> T) -> T {
     // 增减深度，不碰中断寄存器；从中断里调用 `critical` 时 `save_fn()` 读到的本来就是
     // 屏蔽态，忽略其令牌也是正确的。
     let token = save_fn();
-    let prev_depth = CRITICAL_DEPTH.get().fetch_add(1, Ordering::AcqRel);
+    let depth_cell = CRITICAL_DEPTH.get();
+    let prev_depth = depth_cell.load(Ordering::Relaxed);
+    depth_cell.store(prev_depth + 1, Ordering::Relaxed);
     let result = f();
-    let depth = CRITICAL_DEPTH.get().fetch_sub(1, Ordering::AcqRel) - 1;
+    let depth = depth_cell.load(Ordering::Relaxed) - 1;
+    depth_cell.store(depth, Ordering::Relaxed);
     if prev_depth == 0 {
         restore_fn(token);
-        if depth == 0 && SWITCH_PENDING.get().swap(false, Ordering::AcqRel) {
+        if depth == 0 && SWITCH_PENDING.get().load(Ordering::Relaxed) {
             // 最外层临界区已退出、中断已恢复：此刻才是安全的切换点。
+            SWITCH_PENDING.get().store(false, Ordering::Relaxed);
             invoke_switch_hook();
         }
     }

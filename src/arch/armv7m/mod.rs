@@ -523,6 +523,24 @@ pub mod cpu {
             }
             #[cfg(feature = "rt-profile")]
             crate::kernel::rtprof::record(crate::kernel::rtprof::SEG_CRITICAL, used);
+            // RT-02.4 诊断：把"超长临界区"发生在**哪个上下文**记下来（任务下标 + IPSR + tick）。
+            // 只记超过阈值（1500 周期 ≈ 23 µs，高于达标线 15 µs，正常系统不会触发）的那一次
+            // （覆盖式，取最大），用来定位"哪段临界区把关中断拉长了"。
+            // 阈值刻意放高：本块自身在 BASEPRI 仍屏蔽时执行（≈ 十几个周期），不能反过来污染
+            // 正常路径的关中断时长。
+            if used > 1500 && used >= LONG_CRIT_USED.load(Ordering::Relaxed) {
+                let ipsr: u32;
+                // SAFETY: 读 IPSR 是纯 CPU 状态读。
+                unsafe {
+                    core::arch::asm!("mrs {}, ipsr", out(reg) ipsr, options(nomem, nostack));
+                }
+                LONG_CRIT_USED.store(used, Ordering::Relaxed);
+                LONG_CRIT_CTX.store(
+                    (crate::kernel::sched::current_index() as u32) | (ipsr << 8),
+                    Ordering::Relaxed,
+                );
+                LONG_CRIT_TICK.store(crate::kernel::time::ticks(), Ordering::Relaxed);
+            }
         }
         // SAFETY: `token` 来自 `irq_save` 读到的旧 BASEPRI 值（0 或内核阈值）；
         // 写回它只是恢复进入临界区之前的中断屏蔽状态。
@@ -574,6 +592,9 @@ pub mod cpu {
                 (*s).1 = 0;
                 (*s).2 = 0;
             }
+            LONG_CRIT_USED.store(0, Ordering::Relaxed);
+            LONG_CRIT_CTX.store(0, Ordering::Relaxed);
+            LONG_CRIT_TICK.store(0, Ordering::Relaxed);
             irq_restore(prev);
         }
     }
@@ -603,6 +624,33 @@ pub mod cpu {
 
     #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
     static IRQ_OFF_STATS: IrqOffStats = IrqOffStats(core::cell::UnsafeCell::new((0, 0, 0)));
+
+    /// RT-02.4 诊断：最近一次"超长临界区"（> 2400 周期）的上下文。
+    ///
+    /// `(used_cycles, task_index | ipsr << 8, tick)`。只用于定位问题，不参与任何判定。
+    #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+    static LONG_CRIT_USED: AtomicU32 = AtomicU32::new(0);
+    #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+    static LONG_CRIT_CTX: AtomicU32 = AtomicU32::new(0);
+    #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+    static LONG_CRIT_TICK: AtomicU32 = AtomicU32::new(0);
+
+    /// 读 [`LONG_CRIT_*`] 诊断（`(used_cycles, task|ipsr<<8, tick)`）。
+    #[inline]
+    pub fn long_critical() -> (u32, u32, u32) {
+        #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+        {
+            (
+                LONG_CRIT_USED.load(Ordering::Relaxed),
+                LONG_CRIT_CTX.load(Ordering::Relaxed),
+                LONG_CRIT_TICK.load(Ordering::Relaxed),
+            )
+        }
+        #[cfg(not(any(feature = "m1-selftest", feature = "rt-profile")))]
+        {
+            (0, 0, 0)
+        }
+    }
 
     /// 请求一次重新调度：挂起 PendSV，由它在异常返回边界完成切换。
     #[inline]

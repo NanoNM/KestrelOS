@@ -234,6 +234,19 @@ pub fn init_with(spec: &crate::platform::config::ClockSpec) {
         cache::enable_icache_only();
     }
 
+    // RT-02.4 独立项 A'：64 MHz 下把 `FLASH_ACR` 的等待周期从复位默认 7 降到 RM0433 要求的
+    // 最小合法值 2（+ WRHIGHFREQ=1 + PRFTEN=1）。只对"实际运行在 ≤100 MHz 的非高频方案"生效：
+    // 400 MHz 路径自己的 ACR 在 `clock::init` 里已按 6/2 写好，不能被覆盖；若 400 MHz 尝试失败
+    // 回退到 64 MHz，则 `sysclk_hz` 是 64 MHz，这里照样按 64 MHz 重设（按**实际频率**判断，
+    // 而不是按"打算跑多少"）。
+    //
+    // 这不是"顺手改个时钟"：复位默认值（7 等待周期、WRHIGHFREQ=3）是给 400 MHz 预留的，
+    // 在 64 MHz 下等于每条 Flash 取指多等 5 个周期 —— 是所有内核代码路径的公共成本。
+    // 详见 `clock::tune_flash_for_64mhz` 的注释与 `docs/architecture/rt-02-optimization.md`。
+    if sysclk_hz <= 100_000_000 {
+        let _ = clock::tune_flash_for_64mhz();
+    }
+
     // 启动 DWT 周期计数器（纯测量设施：不参与调度，关掉也不影响运行）。
     armv7m::cpu::enable_cycle_counter();
     // M1-2：把 DWT 周期计数器接流给高精度时钟（微秒时间基）。

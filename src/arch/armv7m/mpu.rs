@@ -226,14 +226,37 @@ pub fn set_region(index: u32, base: usize, bytes: usize, ap: u32, executable: bo
     // 而"写了 RASR 就要 dsb+isb"—— 这两条屏障是切换路径上最贵的部分。值没变就什么都别写。
     // 语义完全不变：区域寄存器的最终内容与无条件写一致（写入是幂等的）。
     if rd(MPU_RBAR) as usize & !0x1Fu32 as usize == base && rd(MPU_RASR) == rasr {
+        ARMED_MASK.store(ARMED_MASK.load(Ordering::Relaxed) | (1 << index), Ordering::Relaxed);
         return true;
     }
     wr(MPU_RBAR, base as u32);
     wr(MPU_RASR, rasr);
+    ARMED_MASK.store(ARMED_MASK.load(Ordering::Relaxed) | (1 << index), Ordering::Relaxed);
     // 配置寄存器写入后需要屏障，保证后续访问看到新权限。
     // SAFETY: 纯屏障。
     unsafe { core::arch::asm!("dsb", "isb", options(nomem, nostack)) };
     true
+}
+
+/// 当前被占用的区域位图（bit i = 区域 i 的 `RASR.ENABLE` 为 1）。
+///
+/// RT-02.4：上下文切换每拍都要为"每任务动态区域"（0/4/5）决定装/撤。原来每次切换都要
+/// 走 `clear_region(4)`、`clear_region(5)` 各读一次 `RASR`；用这个位图可以先做一次
+/// 无锁判空：没有任何动态区域在用 → 整段 MPU 维护跳过（`ctx_switch_priv` 实测 ~600 周期
+/// 的内容只剩 CONTROL 检查）。
+///
+/// 位图在 [`set_region`]/[`clear_region`] 里维护（两者是区域寄存器的唯一写者），
+/// 普通读-算-写：调用方都在临界区/单线程上下文里。
+static ARMED_MASK: AtomicU32 = AtomicU32::new(0);
+
+/// 由"每任务"切换维护的区域（栈底护栏 0、非特权栈 4、非特权数据 5）。
+pub const DYN_REGION_MASK: u32 =
+    (1 << GUARD_REGION) | (1 << USER_STACK_REGION) | (1 << USER_DATA_REGION);
+
+/// 当前是否有任何"每任务"区域处于使能状态（RT-02.4：切换路径的快判）。
+#[inline]
+pub fn dyn_regions_armed() -> bool {
+    ARMED_MASK.load(Ordering::Relaxed) & DYN_REGION_MASK != 0
 }
 
 /// 读回区域 `index` 当前的 `(基址, RASR)`（自测用来证明"区域真的装对了"）。
@@ -257,10 +280,12 @@ pub fn clear_region(index: u32) -> bool {
     wr(MPU_RNR, index);
     // RT-02（P1-2）：已经关着就不要再写一次（写 RASR 要跟 dsb+isb，切换路径上很贵）。
     if rd(MPU_RASR) == 0 {
+        ARMED_MASK.store(ARMED_MASK.load(Ordering::Relaxed) & !(1 << index), Ordering::Relaxed);
         return true;
     }
     // 写 RASR 前必须先用 RNR 选中区域；不改基址。
     wr(MPU_RASR, 0);
+    ARMED_MASK.store(ARMED_MASK.load(Ordering::Relaxed) & !(1 << index), Ordering::Relaxed);
     // SAFETY: 纯屏障。
     unsafe { core::arch::asm!("dsb", "isb", options(nomem, nostack)) };
     true

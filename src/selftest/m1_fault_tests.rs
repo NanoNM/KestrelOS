@@ -176,24 +176,36 @@ static HOG_RELEASE: AtomicBool = AtomicBool::new(false);
 /// 栈…一个深栈任务：在 256 字（1 KiB）栈上放一个 900 字节的部部数组并真写，
 /// 使栈水位超过 90% 阈值 → 调用方应能报警。
 extern "C" fn hog_task(_param: *mut u8) -> ! {
-    // 用 volatile 写入防止编译器把数组优化掉。
-    let mut buf = [0u8; 900];
-    let mut i = 0usize;
-    while i < buf.len() {
-        // SAFETY：子数组在本任务栈上，下标在边界内。
-        unsafe {
-            core::ptr::write_volatile(buf.as_mut_ptr().add(i), (i & 0xFF) as u8);
+    // RT-02.4：不再靠"大数组恰好用掉多少栈"来制造高水位（那会随编译器帧布局漂移：
+    // 900 字节时实测 255/256 字，直接踩掉栈底哨兵；840 字节时又掉到 90% 阈值以下）。
+    // 改为**按任务自身栈界精确定位**：在"栈底 + 容量 7%"处写一个 volatile 字，
+    // 高水位因此恰为 93%（> 90% 阈值），且永远不可能越过栈底护栏。
+    //
+    // 仍然用 volatile 写入，保证编译器不会把这次写优化掉。
+    let (lower, upper) = match crate::kernel::sched::current_stack_bounds() {
+        Some(b) => b,
+        None => {
+            HOG_STARTED.store(true, Ordering::Release);
+            while !HOG_RELEASE.load(Ordering::Acquire) {
+                crate::kernel::sched::delay(1);
+            }
+            crate::tasks::task_delete_self()
         }
-        i += 1;
+    };
+    let cap_words = upper.saturating_sub(lower) / 4;
+    // 7% 处：索引从栈底数起，扫描高水位时"第一个仍是填充图案的字"就在这里。
+    let idx = (cap_words * 7 / 100).max(2);
+    let addr = (lower + idx * 4) as *mut u32;
+    // SAFETY: 地址落在本任务的栈区间内（`lower` 是栈底哨兵所在字之后的最低可用字，
+    // 索引 7% 远高于栈底护栏），且只写一个 4 字节字。
+    unsafe {
+        core::ptr::write_volatile(addr, 0xA5A5_5A5A);
     }
     HOG_STARTED.store(true, Ordering::Release);
     // 等编排者检查完再退出（退出后栈水位不再上报）。
     while !HOG_RELEASE.load(Ordering::Acquire) {
         crate::kernel::sched::delay(1);
     }
-    // 防止 buf 被当作未使用：再读一次。
-    let v = unsafe { core::ptr::read_volatile(buf.as_ptr().add(899)) };
-    let _ = v;
     crate::tasks::task_delete_self()
 }
 

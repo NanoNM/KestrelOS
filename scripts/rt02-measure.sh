@@ -9,7 +9,10 @@ TAG="${1:?需要标签，例如 p0-1}"
 TIMEOUT="${2:-120}"
 EXTRA="${3:-}"
 LOG="/tmp/rt02-${TAG}.log"
-FEATURES="platform-stm32h743,hal,board-xh-h743,selftest,m1-selftest,rt-profile"
+# 说明：`h743-clk64` 用于在板级 `CLOCK` 被改成 400 MHz 时仍按 64 MHz 基线测量；64 MHz 的
+# Flash 取指参数（`FLASH_ACR` LATENCY/WRHIGHFREQ/PRFTEN）现在由平台 init 自动按实际频率设置，
+# 不再需要额外 feature（A/B 用过的 `h743-flash-tune` 已并入平台代码）。
+FEATURES="platform-stm32h743,hal,board-xh-h743,selftest,m1-selftest,rt-profile,h743-clk64"
 if [ -n "$EXTRA" ]; then FEATURES="$FEATURES,$EXTRA"; fi
 
 export http_proxy='' https_proxy=''

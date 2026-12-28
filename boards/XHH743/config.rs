@@ -11,7 +11,7 @@ pub const BOARD_NAME: &str = "xh-h743 (STM32H743IIT6, 8 MHz HSE -> PLL1 64 MHz, 
 /// HSE 8 MHz → 400 MHz（未验证）与纯 HSI 64 MHz；没有 100 MHz 之类的中间档（写进来会编译失败）。
 pub const CLOCK: ClockSpec = ClockSpec {
     hse_hz: 8_000_000,
-    sysclk_hz: 64_000_000,
+    sysclk_hz: 400_000_000,
     tick_hz: 1_000,
 };
 

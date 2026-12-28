@@ -128,13 +128,18 @@ pub fn on_tick(tick_cycles: u32) {
     // 快照记录「本拍完成后的 tick 数」（`ticks()` 在 `time::on_tick()` 里才 +1）。
     // 这是 2026-12-28 实机修正：快照若用增量前的 tick 数，基准会早一拍，
     // `micros()` 会被单调兜底钳到整毫秒（el_us 恰好 3000 而不是 3025）→ 亚节拍分辨率丢失。
+    //
+    // RT-02.4：序号改成普通读-算-写（写者唯一 = 节拍中断），省掉两次 `ldrex/strex`；
+    // 两次 `Release` 屏障保留 —— 它们是 seqlock 正确性的核心（读者据此判断"读到的
+    // ticks/cycles 是不是同一份快照"），不能省。
     let t = crate::kernel::time::ticks().wrapping_add(1);
-    SEQ.fetch_add(1, Ordering::Relaxed); // 奇：写入中
+    let s = SEQ.load(Ordering::Relaxed);
+    SEQ.store(s.wrapping_add(1), Ordering::Relaxed); // 奇：写入中
     core::sync::atomic::fence(Ordering::Release);
     SNAP_TICKS.store(t, Ordering::Relaxed);
     SNAP_CYCLES.store(tick_cycles, Ordering::Relaxed);
     core::sync::atomic::fence(Ordering::Release);
-    SEQ.fetch_add(1, Ordering::Relaxed); // 偶：写完
+    SEQ.store(s.wrapping_add(2), Ordering::Relaxed); // 偶：写完
 }
 
 /// 读快照的 seqlock 读者：返回 `(ticks, cycles)`。写入中时重试。
@@ -220,10 +225,10 @@ pub fn elapsed_micros(since: u64) -> u64 {
     micros().saturating_sub(since)
 }
 
-/// 自最近一次 SysTick 快照以来的微秒数。
+/// 自最近一次节拍快照以来的微秒数。
 ///
-/// 这就是「ISR（SysTick）入口 → 当前时刻」的延迟：包含中断入口、调度器处理、
-/// PendSV 切换到被唤醒任务的全部时间。任务在 `delay(1)` 返回后立即调用它，就得到
+/// 这就是「节拍 ISR 入口 → 当前时刻」的延迟：包含中断入口、调度器处理、
+/// 上下文切换到被唤醒任务的全部时间。任务在 `delay(1)` 返回后立即调用它，就得到
 /// 「ISR→任务唤醒延迟」。
 ///
 /// 快照过期（> 2 拍）时退化为 `(ticks - snap_ticks) * 每拍微秒数`。

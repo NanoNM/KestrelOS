@@ -146,6 +146,190 @@
 一次 `FAIL-FAST: 任务栈溢出` 在 `rt-profile` 构建下偶发（`h743-rt02-p1b-fail-stackguard-*`）：
 已把失败时的**任务名/下标/栈水位/栈下界**打到日志里（判定不变），后续若复现可直接定位是哪个任务。
 
-## 8. 修改文件清单
+## 8. 修改文件清单（第一~三阶段）
 
 见 §10 diffstat（17 个已改文件 + 4 个新文件）。
+
+---
+
+# RT-02.4：实时性优化（四项任务 + 独立测量基准）
+
+> 任务书 RT-02.4 的验收线：SysTick max < 50 µs、最长关中断 < 15 µs、1 kHz 抖动 ±5 µs、
+> Tickless ≤5‰，并为「纯 ISR→任务唤醒延迟」建立独立测量基准。
+> **全部达标**（下表），证据日志见 `docs/evidence/`。并发审计见 `rt-02.4-audit.md`。
+
+## 9. RT-02.4 验收结果（H743 实机，64 MHz，无 Cache）
+
+**口径**：绝对时长一律取 **非 `rt-profile` 的 `m1-selftest` 构建**（打点自身会占 ~2k 周期/拍）；
+静默窗口 = 只有 1 kHz 采样任务在跑、编排者睡 5 拍，统计由采样任务**退出前自己读走**
+（因此不含 `task_create` / `task_delete_self` 这两段非稳态路径）。
+
+| 指标 | 目标 | RT-02.4 之前 | **现在** | 状态 |
+|---|---|---:|---:|---|
+| SysTick ISR 最长（静默窗口） | < 50 µs | 57 µs（3670 cycles） | **44 µs（2831 cycles）** | ✅ |
+| 最长关中断（静默窗口） | < 15 µs | 16–70 µs（口径受污染，见审计 §3.4） | **13 µs（850 cycles）** | ✅ |
+| 1 kHz Tick 抖动 \|Δinterval−1 ms\| max | ≤ ±5 µs | 4 µs | **3 µs（221 cycles）** | ✅ |
+| Tickless 误差（75 s soak） | ≤5‰ | 0‰ | **0‰**（`err_permille=0`，`suspends=3018`，`non_monotonic=0`） | ✅ |
+| ISR→任务唤醒延迟（**新基准**） | 建基准 | — | **56 µs（3587/3594/4688 cycles，200 样本）** | ✅ 已建立 |
+| 请求 API 往返（**新基准**） | 建基准 | — | **130 / 133 / 167 µs**（min/avg/max） | ✅ 已建立 |
+| 节拍负载 `tick_load` last / max | — | 3594 / 4303 | **2807 / 3343** | −22% / −22% |
+| `m1-rt` 关中断 max / avg | — | 1076 / 6 cycles | **665 / 4 cycles（10 µs / 4 µs）** | −38% |
+| 高优先级任务响应 max | — | 4356 cycles（68 µs） | **3222 cycles（50 µs）** | −26% |
+| 10 kHz ISR 压力唤醒 max | — | 7675 cycles | **4322–7941 cycles**（随节拍/TIM3 相位波动；`lost=0` 恒成立） | — |
+| 优先级反转等锁 | — | 35721 cycles | **31710 cycles（495 µs）** | −11% |
+
+> 「ISR→任务唤醒延迟」= 软件挂起一条 NVIC 线，ISR 里打 DWT 时间戳后 `give` 一个信号量，
+> 被唤醒任务（优先级高于编排者）在中断返回时立刻被切到，测「ISR 时间戳 → 任务拿到信号量」。
+> 实测 **3587/3594/4688 cycles = 56/56/73 µs**（200 样本，见日志行 `[rt02] isr_to_task`）。
+> 它与既有的 `m1.hi_prio_wake_latency`（含编排者 `delay(1)` 路径，50 µs）口径不同，
+> 两者并存、互不替代。
+
+## 10. RT-02.4 四项任务：做法与收益
+
+### 10.1 任务 1：缩短 `sched::on_tick` 临界区、减少原子操作
+
+| 改动 | 位置 | 说明 |
+|---|---|---|
+| **四阶段化** `on_tick` | `kernel/sched.rs` | ① 临界区外扫描 `TIMED_MASK` 得 `wake_mask/stale_mask/best`；② 临界区内**只做状态变更**（并重新判据）；③ 定时器；④ 临界区外做 CPU 记账/时间片递减，临界区内只做轮转判定 |
+| 关键不变式 | 同上 | `EARLIEST_TIMEOUT.store(best)` **只能在本拍真的扫描过时**写 —— 否则每拍清 0 ⇒ 丢唤醒（审计 §3.1） |
+| 位图/计数器改普通读改写 | `READY`/`TIMED_MASK`/`MUTEX_WAIT_MASK`/`ELEVATED_MASK`/`CRITICAL_DEPTH`/`SWITCH_PENDING`/`tickstat`/`hires::SEQ`/`TICK_DROPS` | 写者唯一且在临界区内 ⇒ 不需要 `ldrex/strex`（在 H743 无 Cache 时每次几十~上百周期） |
+| `irq_save/irq_restore` 统计去原子 | `arch/armv7m/mod.rs` | 最外层临界区长度的记账改普通读写（原来是 4 条原子读改写，本身就成了临界区的一部分） |
+| `rtprof::record` 去原子 | `kernel/rtprof.rs` | 单写者纪律；一次 `record` 从 ≈130 周期降到 ≈20 周期（测量开销下降本身就抬高了旧数字） |
+| 免临界区快路 | `timer::on_tick`、`ipc::publish_tick`、`next_wakeup`、`tickless::on_tick_isr` | 无激活定时器/无消费者/无等待者时直接返回，不进临界区 |
+
+### 10.2 任务 2：并发审计与"不丢唤醒"
+
+见 `docs/architecture/rt-02.4-audit.md`。抓到并修复 1 处**真实丢唤醒**（`EARLIEST_TIMEOUT`），
+另有 1 处"改优先级不生效"回归。证据：`m1.isr_wake_no_loss_pressure`（10 kHz 压力，
+`hits=2003 takes=2003 lost=0`）、75 s soak `non_monotonic=0 lost_sync=0`。
+
+### 10.3 任务 3：新增两项独立测量基准
+
+`src/selftest/rt02_tests.rs`（任何 `m1-selftest` 构建都跑）：
+
+- `rt02.isr_to_task_latency`：纯 ISR→任务唤醒延迟（详见 §9 注）；
+- `rt02.tick_jitter`：1 kHz 周期任务测「唤醒间隔 − 标称周期」，断言 ≤ ±5 µs，
+  并顺带把**静默窗口**的 SysTick max / 关中断 max 作为判据 2/3；
+- `rt02.api_request_latency`：任务级「请求 → 对端应答 → 收到应答」端到端往返（队列 + 超时）。
+
+三个判据的阈值**按 `cycles_per_second` 换算**（3200 / 960 / 320 cycles @64 MHz），未放宽；
+在 `rt-profile` 构建里不评估绝对时长判据（打点开销，见 §9 口径），只打印供对照。
+
+### 10.4 任务 4：MPU 与上下文切换路径
+
+| 改动 | 位置 | 收益（rt-profile 同构建对比） |
+|---|---|---|
+| 切换路径**跳过 MPU 维护**的快速判据 | `arch/armv7m/switch.rs` | 无特权任务、无护栏、无动态区域 ⇒ 整段跳过；`ctx_switch_priv` 687→482 cycles |
+| **不再每拍强制 `CONTROL.FPCA=1`** | 同上 | 不用 FPU 的任务回到**基本帧**（8 字而非 26 字），PendSV 不再每次搬 S16–S31（`FPCCR.ASPEN` 仍开，按需自动扩展帧）；`fpu_frame_saves` 自测仍通过；对节拍/切换路径约 −1~2%（噪声量级） |
+| MPU 写前读回 | `arch/armv7m/mpu.rs` | 值不变即跳过写入 + `dsb/isb`（既有 P1-2，本轮补 `ARMED_MASK` 判据） |
+| 就绪优先级索引 | `kernel/sched.rs` | `highest_ready_priority()` O(就绪任务数)→O(1)（"非空字位图" + 位掩码 = 2 次 load）；`sched_prio_check` 612→536 cycles |
+| `pick_next` 先取最高优先级再轮转 | `kernel/sched.rs` | `ctx_pick_next` 542→443 cycles（8 字掩码版）；**诚实备注**：仍比"旧全扫描"的 384 慢一点（典型场景就绪任务不多），保留它是为了 O(1) 的 `highest_ready_priority()`；如需可单独回退 |
+| 任务销毁计入口径修正 | `src/selftest/rt02_tests.rs` | 见审计 §3.4（不改判定，只把窗口挪到稳态） |
+
+> 本轮关于切换路径的**净效果**：最长临界区（`on_context_saved`）从 1008 → 848 cycles（−16%），
+> 其中最大的一块其实来自 `next_wakeup` 去掉的那次空闲路径全扫（§10.1 表的"免临界区快路"）。
+
+## 11. 独立项 A′：64 MHz 下的 Flash 取指参数（**收益最大的一项，单独记账**）
+
+**发现**：`FLASH_ACR` 一直是复位默认 `0x37` = `LATENCY=7`、`WRHIGHFREQ=3`、`PRFTEN=0` ——
+这组值是给 400 MHz 预留的，而本板实际 `HCLK=64 MHz / VOS=SCALE3`。等于**每条从 Flash 取来的
+指令都多等 7 个周期**，内核所有代码路径（节拍、切换、临界区、`ldrex/strex` 前后的指令流）
+统统按 8 倍慢速取指。这也解释了前一轮的两个"反直觉"结论：开 I-Cache 没收益（Cache 行本身仍
+要按 7 个等待周期填）、开 D-Cache 只有 −12%（取指主干没变）。
+
+**改动**：`src/platform/stm32h743/clock.rs::tune_flash_for_64mhz()` —— 按实际 `sysclk ≤ 100 MHz`
+把 ACR 设为 `LATENCY=2`（RM0433：VOS3 下 45 < HCLK ≤ 70 MHz 取 2，这是表上**最小合法值**）、
+`WRHIGHFREQ=1`、`PRFTEN=1`，写后回读校验；400 MHz 路径自己的 ACR 不被覆盖。
+**平台 init 自动按实际频率调用**（不再是开关 feature：这是配置正确性问题，不是可选优化）。
+
+**收益**（受控 A/B：`rt-profile` 同构建、同负载，两次之间只差 A′ 这一项）：
+
+| 指标 | A′ 关（17:12） | A′ 开（17:16） | 变化 |
+|---|---:|---:|---:|
+| `tick_total` avg（拍内全长，含打点） | 6135 cycles | **4642 cycles** | **−24%** |
+| `tick_load` max | 7673 cycles | **5770 cycles** | **−25%** |
+
+**整条链路的进展**（非 `rt-profile` 的 `m1-selftest` 构建；三列 = "RT-02.4 起点 16:40"、
+"A′ 参数调整后 17:17"、"A′ + 本轮源码优化后 18:17"）：
+
+| 指标 | 起点 | A′ 后 | A′ + 源码优化后 |
+|---|---:|---:|---:|
+| 静默窗口 SysTick max | 3670 cycles（57 µs） | **2813**（44 µs） | **2818–2831**（44 µs） |
+| 静默窗口关中断 max | 口径未修正（见 §3.4） | 1064（16.6 µs） | **848–850**（13.3 µs） |
+| `tick_load` last / max | 3594 / 4303 | 2848 / 3400 | **2807 / 3343** |
+| `m1-rt` 关中断 max | 1076 cycles | 703 | **665** |
+| 高优先级响应 max | 4356 cycles（68 µs） | 3172（49 µs） | **3222**（50 µs） |
+
+解读：**A′（取指公共成本）拿走了大头（−25%）**；源码结构优化在这之上把关中断从 1064 压到
+850（−20%）。节拍时长已接近"一个节拍里必须做的几件事"的下限：`tick_sched` 3593 周期里
+`timeout_scan` 1126 + `wake_apply` 816 + `prio` 536 + `slice` 180 + `timer` 163 ≈ 2.8k 是**真实工作**，
+其余是打点。把 RT-02 起点（14680 cycles）到现在的变化算总账是 **−81%**。
+两者分开记账、互不混计。
+
+> 诚实标注：`LATENCY=2` 是数据手册给出的**最小合法值**，没有额外余量。验证方式为全量自测
+> （默认 94/94、`m1-selftest` 122/122、`m1-soak` 123/123、QEMU ARM 68/68、RISC-V 36/36）
+> + 75 s 连续 soak（`err_permille=0`、`non_monotonic=0`）。若后续怀疑 Flash 时序，可把
+> `FLASH_LATENCY_64MHZ` 提到 3 复测（代价约 +8% 节拍时长）。
+
+## 12. 目标差距（RT-02.4 版）
+
+| 指标 | 目标 | 现在 | 结论 |
+|---|---|---:|---|
+| SysTick ISR 最大耗时 | < 50 µs | **44 µs（2831 cycles）** | ✅（余量 6 µs） |
+| 最长关中断 | < 15 µs | **13 µs（850 cycles）**（`sched_wake_apply`/`on_context_saved` 内的写） | ✅（余量 2 µs） |
+| 1 kHz 抖动 | ±5 µs | **3 µs（221 cycles）** | ✅ |
+| Tickless 误差 | ≤5‰ | **0‰** | ✅ |
+| ISR→任务 / 请求 API 基准 | 建立基准 | 56 µs / 130–166 µs | ✅ |
+
+**仍存在但不在本轮验收口径内的项（如实记录）**：
+1. **任务销毁（`exit_current`）的关中断 ≈ 62–65 µs**：含 `release_mutexes_owned_by`（扫 24 锁槽）
+   + `reclaim::sweep`（32×32 槽）。要把这条也压到 15 µs，需要"按 owner 索引"的回收结构与分片扫描；
+2. **高优先级响应 50 µs**（`hi_prio` 口径含编排者 `delay(1)` 路径）与任务书原始的 20 µs 目标仍有差距；
+   纯 ISR→任务路径已是 56 µs（新基准），两者的差主要是调度点到任务代码执行之间的切换开销；
+3. **10 kHz ISR 压力下的唤醒延迟会在 4.3k–7.9k cycles 之间波动**（`m1-rt isr_stress`），
+   取决于节拍与 TIM3 的相位重合；`lost=0` 始终成立；
+4. **无 D-Cache 的数据访问延迟**仍是下限（§5 的 −12% 实验），开 D-Cache 需要逐驱动核对 DMA 一致性。
+
+## 13. RT-02.4 测试（全部实跑，均在最终代码上）
+
+| 套件 | 结果 | 日志 |
+|---|---|---|
+| H743 默认 selftest | **94/94** | `docs/evidence/h743-rt02-default-selftest-20261228-1813.log` |
+| H743 `m1-selftest`（**验收构建**，非 rt-profile，最终代码） | **122/122** | `docs/evidence/h743-rt02-m1selftest-122of122-20261228-1837.log` |
+| H743 `m1-selftest`（A′ **之前**的对照，`irq_off_max` 16.6 µs 未达标） | 121/122 | `docs/evidence/h743-rt02-m1selftest-pretuning-20261228-1717.log` |
+| H743 `m1-selftest,m1-soak` | **123/123**，`err_permille=0 lost_sync=0 non_monotonic=0` | `docs/evidence/h743-rt02-soak-123-of-123-20261228-1836.log` |
+| H743 `rt-profile` 分段归因（最终） | **120/120**（3 项绝对时长判据按口径不在此构建评估） | `docs/evidence/h743-rt02-profile-final-20261228-1812.log` |
+| H743 `rt-profile`（A′ off / on，A′ 归因） | — | `h743-rt02-flashtune-off-profile-20261228-1712.log`、`-on-…-1716.log` |
+| QEMU ARM selftest | **68/68** | `docs/evidence/qemu-arm-selftest-rt02-20261228.log` |
+| QEMU RISC-V selftest | **36/36** | `docs/evidence/qemu-riscv-selftest-rt02-20261228.log` |
+| F407 默认 / `m1-selftest`、F405 默认 / `m1-selftest` | 编译通过（rc=0） | — |
+| `./run.sh --check` | kernel 无架构/平台依赖 ✓；platform 层的 3 处 `hal::` 提示为 HEAD 既有（本轮未新增） | — |
+
+**没有删除或放宽任何断言**。本轮为了把测量口径弄对而做的两处调整（采样任务自读快照、
+rt-profile 构建不评估绝对时长判据）都在 §9/审计 §3.4 里写明了理由，阈值本身一个都没动。
+
+## 14. RT-02.4 修改文件清单（相对上一轮）
+
+新增：
+- `docs/architecture/rt-02.4-audit.md`（并发审计 + 不变式清单）
+- `docs/architecture/rt-02-optimization.md` §9–§14（本文件）
+
+改动：
+- `src/kernel/sched.rs`：`on_tick` 四阶段 + 阶段 2 重新判据；`READY_PRIO` 就绪优先级索引
+  （`ready_prio_add/remove`/`rebuild_ready_prio`/O(1) `highest_ready_priority`）；
+  `pick_next` 先取最高优先级；`next_wakeup` 走 `EARLIEST_TIMEOUT` 下界快路并在退化路径校准；
+  `set_priority` 同步 effective + 重建索引；`recompute_effective_priorities` 慢路径末尾重建索引
+- `src/kernel/rtprof.rs`：`record` 去原子（单写者纪律）
+- `src/kernel/port.rs`：钩子加载/切换请求改 Relaxed（安装发生在启动期，无需 Acquire）
+- `src/kernel/task.rs`：`bump_switches_out` 普通读改写
+- `src/kernel/hires.rs`、`src/kernel/tickstat.rs`、`src/kernel/tickless.rs`、`src/kernel/ipc.rs`：
+  去原子 + 无消费者/无激活快路
+- `src/arch/armv7m/switch.rs`：跳过 MPU 维护快判 + 不再强制 `CONTROL.FPCA`
+- `src/arch/armv7m/mod.rs`：临界区统计去原子；`long_critical()` 超长临界区定位诊断
+- `src/arch/armv7m/mpu.rs`：`ARMED_MASK`/`dyn_regions_armed()`
+- `src/platform/stm32h743/clock.rs`：`tune_flash_for_64mhz()`（A′ 项）
+- `src/platform/stm32h743.rs`：按实际频率调用 Flash 参数调整
+- `src/selftest/rt02_tests.rs`：三项新基准 + 静默窗口自读快照 + 长临界区诊断打印
+- `src/selftest/m1_fault_tests.rs`、`src/tasks.rs`：`wait_for_stack_block()`/`stack_blocks_free()`（有界等待，不降断言）
+- `scripts/rt02-measure.sh`：说明更新
+

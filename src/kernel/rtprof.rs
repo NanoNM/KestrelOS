@@ -13,8 +13,9 @@
 //!
 //! # 代价（测量自己会拖慢测量）
 //!
-//! 每次 [`record`] 是 4 条原子读改写（sum / min / max / 直方图桶），`stamp` 是一次周期计数器读。
-//! 在一个节拍中断里插 8 个分段 ≈ 几十条额外指令。因此：
+//! 每次 [`record`] 是若干条**普通**存读（sum / 极值 / 直方图桶），`stamp` 是一次周期计数器读；
+//! 实测一次 `record` ≈ 20 周期（早期原子版 ≈ 130 周期，会把 `tick_total` 抬高近一倍）。
+//! 在一个节拍中断里插 8 个分段仍是可观开销，因此：
 //!
 //! - **只在 `rt-profile` 构建里插点**（`#[cfg(feature = "rt-profile")]`），默认/回归构建零开销；
 //! - 优化前后都用**同一个** `rt-profile` 构建对比，测量开销两边相同，差值才是真实收益；
@@ -32,10 +33,8 @@
 //! 没有 64 位原子），**窗口内累计超过 2^32 周期会回绕**：64 MHz 下 ≈ 67 s。自测窗口远短于此，
 //! 需要长时间统计时先读一次再 [`reset`]。
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
 /// 分段数量上限（调用方按常量下标写，越界自动忽略）。
-pub const STAGES: usize = 32;
+pub const STAGES: usize = 40;
 
 /// 直方图桶数（0–31 = 线性 32 周期/桶；32–39 = 2 的幂桶）。
 pub const BUCKETS: usize = 40;
@@ -100,7 +99,7 @@ pub const SEG_OP_BLOCK_PATH: usize = 24;
 pub const SEG_OP_WAKE_PATH: usize = 25;
 /// 调度器：`block_current` 全程。
 pub const SEG_SCHED_BLOCK: usize = 26;
-/// 调度器：`on_tick` 里"请求切换"（PendSV 置位）。
+/// 调度器：`on_tick` 里"请求切换"（向端口发出重新调度请求）。
 pub const SEG_SCHED_REQUEST: usize = 27;
 /// 上下文切换：`on_context_saved` 内的选任务段。
 pub const SEG_CTX_PICK: usize = 28;
@@ -110,6 +109,8 @@ pub const SEG_CTX_SAVE: usize = 29;
 pub const SEG_TICK_ENTRY: usize = 30;
 /// 空闲任务：`cpu::idle()`（wfi）之外的空闲循环体。
 pub const SEG_IDLE_LOOP: usize = 31;
+/// `sched::on_tick`：把"本拍唤醒"落到状态机上的临界区段（阶段 2）。
+pub const SEG_SCHED_WAKE_APPLY: usize = 32;
 
 /// 分段名字（打印/报告用）。
 pub fn stage_name(stage: usize) -> &'static str {
@@ -146,37 +147,54 @@ pub fn stage_name(stage: usize) -> &'static str {
         SEG_CTX_SAVE => "ctx_save_account",
         SEG_TICK_ENTRY => "tick_entry",
         SEG_IDLE_LOOP => "idle_loop",
+        SEG_SCHED_WAKE_APPLY => "sched_wake_apply",
         _ => "?",
     }
 }
 
 // ---------------------------------------------------------------------------
-// 存储：每个分段 4 条原子量 + 一张直方图（全部静态，无堆）
+// 存储：每个分段 sum + 极值 + 一张直方图（全部静态，无堆；普通存取）
 // ---------------------------------------------------------------------------
 
-struct Stage {
-    sum: AtomicU32,
-    hist: [AtomicU32; BUCKETS],
-}
-
-impl Stage {
-    const NEW: Self = Self {
-        sum: AtomicU32::new(0),
-        hist: [const { AtomicU32::new(0) }; BUCKETS],
-    };
-}
-
 pub struct Segment {
-    sum: AtomicU32,
-    hist: [AtomicU32; BUCKETS],
+    /// `sum` / `hist` 也改成**普通读-算-写**（不再是原子读改写）。
+    ///
+    /// # 为什么可以（单写者纪律）
+    ///
+    /// 每个分段在任一时刻只可能有一个执行流在写：
+    /// - 节拍分段只在节拍中断里写；节拍与上下文切换异常同为最低优先级、互不抢占；
+    /// - 操作分段只在任务上下文写，同一时刻只有一个任务在跑；
+    /// - `critical_section` 的写发生在中断仍屏蔽的区段里（`irq_restore` 里写），
+    ///   且只记最外层 —— 不可能与节拍中断或别的任务交错；
+    /// - 不同分段之间互不干扰（各写各的 `Segment`）。
+    ///
+    /// 原来每次 `record` 是 **2 条原子读改写**（`sum` + 桶），在 64 MHz 无 Cache 的 H743 上
+    /// 实测一次 `record` 的总代价 ≈ 130 周期：这比 `tick_tickless_hook` 那种 3 条指令的
+    /// 分段本身还贵 40 倍，导致"分段数字"里混着大量测量开销、`tick_total` 被抬高近一倍
+    /// （实测 6685 vs 真实 ~3670）。改普通存取后单次 `record` ≈ 20 周期，分段数字才解释得通。
+    sum: core::cell::Cell<u32>,
+    hist: [core::cell::Cell<u32>; BUCKETS],
+    /// 精确的 min/max（直方图只能给桶边界，调优时需要真实极值）。
+    extremes: core::cell::UnsafeCell<(u32, u32)>,
 }
 
 impl Segment {
     const NEW: Self = Self {
-        sum: AtomicU32::new(0),
-        hist: [const { AtomicU32::new(0) }; BUCKETS],
+        sum: core::cell::Cell::new(0),
+        hist: [const { core::cell::Cell::new(0) }; BUCKETS],
+        extremes: core::cell::UnsafeCell::new((u32::MAX, 0)),
     };
+
+    /// 取 min/max 的可变引用（调用方必须满足"无并发写者"，见字段文档）。
+    #[inline]
+    fn extremes(&self) -> *mut (u32, u32) {
+        self.extremes.get()
+    }
 }
+
+// SAFETY: 并发纪律见 `Segment` 的字段文档：每个分段任一时刻只有一个写者；读侧（`snapshot`）
+// 只在自测的编排者任务里单线程调用（此时没有别的任务在写同一分段）。
+unsafe impl Sync for Segment {}
 
 static TABLE: [Segment; STAGES] = [const { Segment::NEW }; STAGES];
 
@@ -219,17 +237,27 @@ pub fn stamp() -> u32 {
 
 /// 记一次分段耗时。
 ///
-/// 只有 **2 条原子读改写**（`sum` + 直方图桶）—— min/max 由直方图推出（桶边界），
-/// 这样每个打点只花两次内存往返。实测 64 MHz 下，一次原子读改写就值数十到上百个周期，
-/// 打点本身必须先便宜下来，否则"测量"会把被测物压死。
+/// 全部是普通读-算-写（见 [`Segment`] 的"单写者纪律"）：实测一次 `record` ≈ 20 周期
+/// （对比原子版 ≈ 130 周期）。打点仍然不是免费的，但已经比它所测量的多数分段小一个量级。
 #[inline]
 pub fn record(stage: usize, cycles: u32) {
     if stage >= STAGES {
         return;
     }
     let s = &TABLE[stage];
-    s.sum.fetch_add(cycles, Ordering::Relaxed);
-    s.hist[bucket(cycles)].fetch_add(1, Ordering::Relaxed);
+    // 极值：普通存取（无并发写者）。
+    unsafe {
+        let e = &mut *s.extremes();
+        if cycles < e.0 {
+            e.0 = cycles;
+        }
+        if cycles > e.1 {
+            e.1 = cycles;
+        }
+    }
+    s.sum.set(s.sum.get().wrapping_add(cycles));
+    let b = bucket(cycles);
+    s.hist[b].set(s.hist[b].get().wrapping_add(1));
 }
 
 /// 从时间戳 `t0` 到现在的耗时记入 `stage`。
@@ -242,9 +270,15 @@ pub fn record_since(stage: usize, t0: u32) {
 /// 清空全部分段统计（窗口测量开始前调用）。
 pub fn reset() {
     for s in TABLE.iter() {
-        s.sum.store(0, Ordering::Relaxed);
+        s.sum.set(0);
         for h in s.hist.iter() {
-            h.store(0, Ordering::Relaxed);
+            h.set(0);
+        }
+        // SAFETY: 见 [`Segment::extremes`] 的并发纪律。
+        unsafe {
+            let e = &mut *s.extremes();
+            e.0 = u32::MAX;
+            e.1 = 0;
         }
     }
 }
@@ -270,18 +304,16 @@ pub fn snapshot(stage: usize) -> Snapshot {
         return Snapshot { count: 0, sum: 0, min: 0, max: 0, p50: 0, p99: 0, avg: 0 };
     }
     let s = &TABLE[stage];
-    let sum = s.sum.load(Ordering::Relaxed);
+    let sum = s.sum.get();
+    // SAFETY: 见 [`Segment`] 的并发纪律（读侧单线程）。
+    let (min, max) = unsafe { *s.extremes() };
     let mut count: u32 = 0;
     let mut hist = [0u32; BUCKETS];
-    let mut first = BUCKETS;
     let mut last = 0usize;
     for (i, h) in s.hist.iter().enumerate() {
-        let v = h.load(Ordering::Relaxed);
+        let v = h.get();
         hist[i] = v;
         if v != 0 {
-            if first == BUCKETS {
-                first = i;
-            }
             last = i;
         }
         count = count.saturating_add(v);
@@ -304,9 +336,8 @@ pub fn snapshot(stage: usize) -> Snapshot {
     Snapshot {
         count,
         sum,
-        // 桶边界：min 取首个非空桶的下界（精确到 32 周期），max 取末个非空桶的上界（保守）。
-        min: if count == 0 { 0 } else if first < 32 { (first as u32) * 32 } else { bucket_lower(first) },
-        max: if count == 0 { 0 } else { bucket_upper(last) },
+        min: if count == 0 { 0 } else { min },
+        max: if count == 0 { 0 } else { max },
         p50: quantile(1, 2),
         p99: quantile(99, 100),
         avg: if count == 0 { 0 } else { sum / count },

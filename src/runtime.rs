@@ -140,21 +140,31 @@ pub fn boot() -> ! {
 /// - 无 Board 的构建（selftest / realtime / negative / demo）：平台 `DEFAULT_CLOCK`
 ///   （取值与改造前的平台常量一致）。
 fn boot_clock() -> crate::platform::config::ClockSpec {
-    #[cfg(any(
-        feature = "board-kestrel-f405",
-        feature = "board-qemu-mock",
-        feature = "board-xh-h743"
-    ))]
+    // RT-02.7 排查期开关：`h743-clk64` 强制 H743 构建用平台默认的 64 MHz（HSE→PLL1）时钟。
+    // 用途：板上 `boards/XHH743/config.rs` 的 `CLOCK` 被改成 400 MHz 做提频试验时，
+    // 仍要能跑"64 MHz 结构优化基线"的测量与回归 —— 不改用户改过的板级文件，只在构建层覆盖。
+    #[cfg(feature = "h743-clk64")]
     {
-        crate::board::CLOCK
+        return crate::platform::current::DEFAULT_CLOCK;
     }
-    #[cfg(not(any(
-        feature = "board-kestrel-f405",
-        feature = "board-qemu-mock",
-        feature = "board-xh-h743"
-    )))]
+    #[cfg(not(feature = "h743-clk64"))]
     {
-        crate::platform::current::DEFAULT_CLOCK
+        #[cfg(any(
+            feature = "board-kestrel-f405",
+            feature = "board-qemu-mock",
+            feature = "board-xh-h743"
+        ))]
+        {
+            crate::board::CLOCK
+        }
+        #[cfg(not(any(
+            feature = "board-kestrel-f405",
+            feature = "board-qemu-mock",
+            feature = "board-xh-h743"
+        )))]
+        {
+            crate::platform::current::DEFAULT_CLOCK
+        }
     }
 }
 
