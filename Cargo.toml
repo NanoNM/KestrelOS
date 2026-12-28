@@ -1,6 +1,6 @@
 [package]
 name = "KestrelOS"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 # 许可证：AGPL-3.0-only（最严格的一类开源协议：网络服务也触发源码开放义务）。
 # 全文见仓库根目录 LICENSE。改协议要同步 README「许可」一节。
