@@ -125,7 +125,7 @@ pub mod text;
 
 pub mod console;
 pub mod runtime;
-pub mod selftest;
+#[cfg(feature = "selftest")]\npub mod selftest;
 
 /// SEGGER RTT 调试传输（独立的协议实现，不属于平台层；见模块文档）。
 /// 目前由 `platform-stm32h743` 与 STM32F4 家族选作控制台后端

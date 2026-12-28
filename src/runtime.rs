@@ -127,7 +127,19 @@ pub fn boot() -> ! {
         not(feature = "iwdg-negative"),
         not(feature = "app"),
         not(feature = "selftest"),
-        not(feature = "realtime")
+        not(feature = "realtime"),
+        feature = "skyward-mini"
+    ))]
+    {
+        // SKYWARD Mini：只启动内核调度器。Flight 作为上层应用在此配置之上接入。
+        crate::tasks::start_scheduler()
+    }
+    #[cfg(all(
+        not(feature = "iwdg-negative"),
+        not(feature = "app"),
+        not(feature = "selftest"),
+        not(feature = "realtime"),
+        not(feature = "skyward-mini")
     ))]
     {
         crate::demo::start()

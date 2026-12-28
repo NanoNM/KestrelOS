@@ -119,6 +119,11 @@ board-qemu-mock = ["hal"]
 lang-zh = []
 lang-en = []
 
+# ---- 产品配置：SKYWARD Mini ----
+# 精简固件入口：保留 Kernel/Architecture/Platform/HAL/Board，关闭 demo/selftest，
+# 上电完成平台初始化后注册 idle 并启动调度器；业务任务由上层 Flight 应用创建。
+skyward-mini = []
+
 # ---- 运行模式 ----
 # 打开后固件启动即运行自测套件、打印 PASS/FAIL 并以退出码结束 QEMU；
 # 不打开则运行常驻演示（原有 M1–M4 基线与调度/IPC 演示）。
