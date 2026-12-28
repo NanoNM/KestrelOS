@@ -54,6 +54,19 @@ pub mod storage;
 pub mod critical;
 
 // ---------------------------------------------------------------------------
+// SKYWARD Mini 是 KestrelOS 的专用产品配置，不是独立内核分支。
+#[cfg(all(
+    feature = "skyward-mini",
+    any(feature = "app", feature = "selftest", feature = "realtime", feature = "iwdg-negative")
+))]
+compile_error!("skyward-mini 不能与 app/selftest/realtime/iwdg-negative 运行模式同时启用");
+
+#[cfg(all(
+    feature = "skyward-mini",
+    not(any(feature = "board-kestrel-f405", feature = "board-xh-h743"))
+))]
+compile_error!("skyward-mini 必须选择真实 Board：F405/F407 使用 board-kestrel-f405；H743 使用 board-xh-h743");
+
 // Board feature 约束（M1.1）：一次构建只能选一个 Board；mock 板不能用于硬件；
 // app 构建必须显式选 Board（错误信息直接指出该选哪个 feature）。
 // ---------------------------------------------------------------------------

@@ -6,7 +6,7 @@ SKYWARD Mini 是 KestrelOS 的专用精简产品配置，不是独立内核分�
 
 - 保留：Kernel、Architecture、Platform、HAL、Board、任务/调度 API。
 - 启动：平台初始化与时基检查后，注册 idle 任务并启动调度器。
-- 不编译：demo、自测运行模式和实时性探针。
+- 不启动：demo、自测运行模式和实时性探针；自测模块仍保留在源码树中供标准构建使用。
 - 不默认启用：存储子系统及其可选依赖。
 - 飞控功能属于上层 SKYWARD Flight，不进入 Kernel。
 

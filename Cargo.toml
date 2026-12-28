@@ -120,7 +120,7 @@ lang-zh = []
 lang-en = []
 
 # ---- 产品配置：SKYWARD Mini ----
-# 精简固件入口：保留 Kernel/Architecture/Platform/HAL/Board，关闭 demo/selftest，
+# 精简固件入口：保留 Kernel/Architecture/Platform/HAL/Board，不启动 demo/selftest，
 # 上电完成平台初始化后注册 idle 并启动调度器；业务任务由上层 Flight 应用创建。
 skyward-mini = []
 
