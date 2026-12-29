@@ -10,7 +10,7 @@
 
 use super::DeviceSlot;
 use crate::board::{self, HalI2cBus, I2c1Resource, HAL_DELAY};
-use crate::drivers::official::bmp388::{Config,Bmp388,Error as BMPError};
+use crate::drivers::official::barometer::bmp388::{Config,Bmp388,Error as BMPError};
 use crate::hal::{SharedI2c, SharedSlot};
 
 use crate::tasks::*;

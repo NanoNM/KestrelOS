@@ -178,3 +178,4 @@
 {"platform":"h743","build":"release","mode":"selftest","result":"123/123","commit":"34ef360","date":"2026-12-28","log":"docs/evidence/h743-rt02-soak-123-of-123-20261228-1836.log","note":"hw.sh rt02.4 m1-soak working-tree"}
 {"platform":"qemu-arm","build":"release","mode":"selftest","result":"68/68","commit":"34ef360","date":"2026-12-28","log":"docs/evidence/qemu-arm-selftest-rt02-20261228.log","note":"run.sh rt02.4 working-tree"}
 {"platform":"qemu-riscv","build":"release","mode":"selftest","result":"36/36","commit":"34ef360","date":"2026-12-28","log":"docs/evidence/qemu-riscv-selftest-rt02-20261228.log","note":"run.sh rt02.4 working-tree"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"a918c42","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-143837.log","note":"hw.sh"}

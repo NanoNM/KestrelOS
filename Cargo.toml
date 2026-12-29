@@ -220,7 +220,14 @@ embedded-sdmmc = { version = "0.10", optional = true, default-features = false }
 # Task 4：参数存储的无堆序列化。
 postcard = { version = "1.1", optional = true, default-features = false }
 serde = { version = "1", optional = true, default-features = false, features = ["derive"] }
+# paste = { version = "1", optional = true }
+paste = "1"
+bilge = "0.5.0"
+bytemuck = { version = "1", features = ["derive"] }
 
+
+[dev-dependencies]
+embedded-hal-mock = "0.11"
 # 裸机固件没有 unwind 运行时；panic 一律直接停机（由 src/lib.rs 的 panic handler 打印后停机）。
 [profile.dev]
 panic = "abort"

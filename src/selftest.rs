@@ -6991,7 +6991,7 @@ mod m34d {
     //! 测出来的行为就与真实器件不一致了。
 
     use super::Tally;
-    use crate::drivers::official::dps310::{
+    use crate::drivers::official::barometer::dps310::{
         calc, calib, regs, ChannelConfig, Coefficients, Config, ConfigError, Dps310, Error,
         Mode, Oversampling, PollPolicy, Rate,
     };
@@ -7678,7 +7678,7 @@ mod m34d {
         let degenerate_rejected = matches!(
             bad_cal.init(),
             Err(Error::Calibration(
-                crate::drivers::official::dps310::CalibrationError::DegenerateRead
+                crate::drivers::official::barometer::dps310::CalibrationError::DegenerateRead
             ))
         );
         let not_initialized = !bad_cal.is_initialized() && bad_cal.state().is_faulted();
@@ -7700,7 +7700,7 @@ mod m34d {
         let coef_not_ready = matches!(
             never_ready.init(),
             Err(Error::Calibration(
-                crate::drivers::official::dps310::CalibrationError::NotReady
+                crate::drivers::official::barometer::dps310::CalibrationError::NotReady
             ))
         ) && !never_ready.is_initialized();
 
@@ -7806,14 +7806,14 @@ mod m34d {
         let none_ready = matches!(
             dev.poll_raw(),
             Err(Error::NotReady(
-                crate::drivers::official::dps310::Activity::Temperature
+                crate::drivers::official::barometer::dps310::Activity::Temperature
             ))
         );
         set_ready(true, false);
         let temp_only = matches!(
             dev.poll_raw(),
             Err(Error::NotReady(
-                crate::drivers::official::dps310::Activity::Pressure
+                crate::drivers::official::barometer::dps310::Activity::Pressure
             ))
         );
         set_ready(true, true);
@@ -7839,7 +7839,7 @@ mod m34d {
         let idle_not_ready = matches!(
             idle.poll_raw(),
             Err(Error::NotReady(
-                crate::drivers::official::dps310::Activity::Sensor
+                crate::drivers::official::barometer::dps310::Activity::Sensor
             ))
         );
 
@@ -7865,14 +7865,14 @@ mod m34d {
         let stage1 = matches!(
             single.poll_raw(),
             Err(Error::NotReady(
-                crate::drivers::official::dps310::Activity::Temperature
+                crate::drivers::official::barometer::dps310::Activity::Temperature
             ))
         ) && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_MEASURE_TEMP;
         set_ready(true, false);
         let stage2 = matches!(
             single.poll_raw(),
             Err(Error::NotReady(
-                crate::drivers::official::dps310::Activity::Pressure
+                crate::drivers::official::barometer::dps310::Activity::Pressure
             ))
         ) && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_MEASURE_PRS;
         set_ready(true, true);
@@ -7935,7 +7935,7 @@ mod m34d {
         let timed_out = matches!(
             dev.read_raw(),
             Err(Error::Timeout(
-                crate::drivers::official::dps310::Activity::Temperature
+                crate::drivers::official::barometer::dps310::Activity::Temperature
             ))
         );
         // 预算 32 次：每轮读 1 次 0x08（最后一轮之后不再延时），因此读事务数 = 32（±1 的记账见下）
@@ -7948,7 +7948,7 @@ mod m34d {
         let pressure_timeout = matches!(
             dev.read_raw(),
             Err(Error::Timeout(
-                crate::drivers::official::dps310::Activity::Pressure
+                crate::drivers::official::barometer::dps310::Activity::Pressure
             ))
         );
         let pressure_polls = stub::reads() - reads_before2;
@@ -7972,7 +7972,7 @@ mod m34d {
         let single_timeout = matches!(
             single.read_raw(),
             Err(Error::Timeout(
-                crate::drivers::official::dps310::Activity::Temperature
+                crate::drivers::official::barometer::dps310::Activity::Temperature
             ))
         ) && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_MEASURE_TEMP;
 
