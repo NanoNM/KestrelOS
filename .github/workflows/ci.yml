@@ -1,0 +1,30 @@
+# KestrelOS CI（SSOT 第二步）：每次 push/PR 跑一次 QEMU 双 ISA 自测 + 状态一致性检查。
+# 实机（F407/H743）结果无法在 CI 里产生：由 scripts/hw.sh 在本机运行后自动记录到 docs/evidence/results.jsonl 并人工确认 STATUS.md。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  qemu-and-status:
+    runs-on: ubuntu-latest
+    env:
+      KESTREL_NO_RECORD: "1" # CI 不写 results.jsonl（避免与仓库记录冲突）
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install Rust stable + targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf,riscv32imac-unknown-none-elf
+      - name: Install QEMU (ARM + RISC-V)
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm qemu-system-misc
+      - name: Status consistency check (SSOT gate)
+        run: ./scripts/status.sh --check
+      - name: ARM QEMU selftest + kernel purity check
+        run: ./run.sh --check --selftest
+      - name: RISC-V QEMU selftest (second-ISA regression)
+        run: ./run.sh --arch riscv --selftest
