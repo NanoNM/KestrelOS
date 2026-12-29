@@ -109,6 +109,11 @@ F407 的 DPS310 测试需要对应传感器实际连接；未连接传感器时�
 
 ## 快速开始
 
+### SKYWARD Mini（最小系统）
+
+保留 Kernel / Arch / Platform / HAL / Board / Drivers，不编译 demo、自测和应用示例。构建命令、运行方式与边界见 [SKYWARD Mini 架构说明](docs/architecture/skyward-mini.md)。实机可执行 `./scripts/hw.sh --chip h743 --mini` 或 `--chip f407 --mini`。
+
+
 ### 环境依赖
 
 - macOS / Linux
