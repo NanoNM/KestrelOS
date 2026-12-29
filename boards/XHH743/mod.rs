@@ -144,8 +144,14 @@ impl Board {
             i2c1: I2c1Resource {
                 pins: peripherals.i2c1,
             },
+            spi1: Spi1Resource {
+                pins: peripherals.spi1,
+            },
             spi3: Spi3Resource {
                 pins: peripherals.spi3,
+            },
+            spi4: Spi4Resource {
+                pins: peripherals.spi4,
             },
             pwm_pa3: PwmResource {
                 pins: peripherals.pwm_pa3,
@@ -186,8 +192,12 @@ impl Board {
 pub struct BoardResources {
     /// I2C1（PB6/PB7，BMP388 @0x76）。
     pub i2c1: I2c1Resource,
+    /// SPI1（PA5 SCK / PA6 MISO / PA7 MOSI + PA4 片选；ICM42688 SPI IMU）。
+    pub spi1: Spi1Resource,
     /// SPI3（PC10 SCK / PC11 MISO / PB2 MOSI + PA15 片选；W25N01GV SPI NAND）。
     pub spi3: Spi3Resource,
+    /// SPI4（PE12 SCK / PE13 MISO / PE14 MOSI + PE11 片选；ICM42688 SPI IMU）。
+    pub spi4: Spi4Resource,
     /// PWM 输出：PA3 = TIM2_CH4（AF1）。
     pub pwm_pa3: PwmPa3Resource,
     /// 高级定时器互补对：TIM1_CH1 = PA8 / CH1N = PA7（均 AF1）。
@@ -492,11 +502,11 @@ fn port_of(pin: crate::platform::Pin) -> Result<u8, HalError> {
 /// 板上挂的是 **W25N01GV**（Winbond 1 Gbit SPI NAND，128 MiB / 页 2048+64 / 64 页每块）；
 /// 驱动在 `crate::storage::spi_nand`（`storage-nand` feature）。**注意**：接线由用户声明，
 /// 片选极性（低有效）与时钟频率（8 MHz）没有示波器证据，属 `NOT VERIFIED` 的物理假设。
-pub struct Spi3Resource {
+pub struct SpiResource {
     pins: SpiPins,
 }
 
-impl Spi3Resource {
+impl SpiResource {
     /// 占用的实例（只读诊断）。
     pub fn instance(&self) -> crate::platform::stm32h743::spi::Instance {
         self.pins.instance
@@ -558,17 +568,20 @@ impl Spi3Resource {
         self.into_device(cfg)
     }
 }
+pub type Spi1Resource = SpiResource;
+pub type Spi3Resource = SpiResource;
+pub type Spi4Resource = SpiResource;
 
 // ---------------------------------------------------------------------------
 // 资源包装（!Copy/!Clone；消费式初始化）
 // ---------------------------------------------------------------------------
 
 /// I2C1 资源包装（`!Copy`）。`into_i2c(cfg)` 占用 I2C1 实例 + PB6/PB7。
-pub struct I2c1Resource {
+pub struct I2cResource {
     pins: I2cPins,
 }
 
-impl I2c1Resource {
+impl I2cResource {
     /// 占用的实例（只读诊断）。
     pub fn instance(&self) -> i2c::Instance {
         self.pins.instance
@@ -602,3 +615,4 @@ impl I2c1Resource {
         self.into_i2c(cfg)
     }
 }
+pub type I2c1Resource = I2cResource;

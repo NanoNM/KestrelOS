@@ -60,8 +60,12 @@ pub struct PwmPins {
 pub struct BoardPeripherals {
     /// I2C1（PB6/PB7；BMP388 气压计 @0x76 挂在这条总线上，见 `devices.rs`）。
     pub i2c1: I2cPins,
+    /// SPI1（PA5/PA6/PA7 + 片选 PA4；ICM42688 六轴传感器挂在这条总线上，见 `devices.rs`）。
+    pub spi1: SpiPins,
     /// SPI3（PC10/PC11/PB2 + 片选 PA15；W25N01GV 1 Gbit SPI NAND 挂在这条总线上）。
     pub spi3: SpiPins,
+    /// SPI4（PE12/PE13/PE14 + 片选 PE11；ICM42688 六轴传感器挂在这条总线上，见 `devices.rs`）。
+    pub spi4: SpiPins,
     /// PWM 输出（首个实机测试引脚 PA3 = TIM2_CH4 / AF1）。
     pub pwm_pa3: PwmPins,
     /// PWM 输出：PA0 = TIM2_CH1（AF1，与 PA3 同实例共享周期）。
@@ -122,6 +126,15 @@ pub const BOARD_PERIPHERALS: BoardPeripherals = BoardPeripherals {
         sda: pins::I2C1_SDA,
         default_cfg: I2cConfig::new(DEFAULT_I2C_HZ),
     },
+    spi1: SpiPins {
+        instance: spi::Instance::Spi1,
+        sck: pins::SPI1_SCK,
+        miso: pins::SPI1_MISO,
+        mosi: pins::SPI1_MOSI,
+        cs: pins::SPI1_CS,
+        // SPI1 的内核时钟是 per_ck（64 MHz），div_log2=3 → /8 → 8 MHz。
+        default_cfg: spi::Config::mode0(3),
+    },
     spi3: SpiPins {
         instance: spi::Instance::Spi3,
         sck: pins::SPI3_SCK,
@@ -131,6 +144,15 @@ pub const BOARD_PERIPHERALS: BoardPeripherals = BoardPeripherals {
         // SPI3 的内核时钟是 per_ck（64 MHz），div_log2=3 → /8 → 8 MHz。
         // 2026-12-26 实机：W25N01GV 在 8 MHz 下复位/读 ID/擦写/读回全部通过（见
         // docs/evidence/h743-nand-w25n01gv-*.log）。手册允许更高，但没有波形证据前不加速。
+        default_cfg: spi::Config::mode0(3),
+    },
+    spi4: SpiPins {
+        instance: spi::Instance::Spi4,
+        sck: pins::SPI4_SCK,
+        miso: pins::SPI4_MISO,
+        mosi: pins::SPI4_MOSI,
+        cs: pins::SPI4_CS,
+        // SPI4 的内核时钟是 per_ck（64 MHz），div_log2=3 → /8 → 8 MHz。
         default_cfg: spi::Config::mode0(3),
     },
     pwm_pa3: PwmPins {

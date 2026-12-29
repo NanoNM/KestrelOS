@@ -12,6 +12,15 @@ pub const I2C1_SCL: Pin = Pin::new(Port::B, 6);
 pub const I2C1_SDA: Pin = Pin::new(Port::B, 7);
 
 // ---------------------------------------------------------------------------
+// SPI1 + ICM42688（SPI 六轴传感器，2026-12-26 用户声明的板级接线）
+// ---------------------------------------------------------------------------
+
+pub const SPI1_SCK: Pin = Pin::new(Port::A, 5);
+pub const SPI1_MISO: Pin = Pin::new(Port::A, 6);
+pub const SPI1_MOSI: Pin = Pin::new(Port::A, 7);
+pub const SPI1_CS: Pin = Pin::new(Port::A, 4); 
+pub const GYRO_INT: Pin = Pin::new(Port::B, 0); // ICM42688 INT1
+// ---------------------------------------------------------------------------
 // SPI3 + W25N01GV（SPI NAND，2026-12-26 用户声明的板级接线）
 // ---------------------------------------------------------------------------
 //
@@ -27,6 +36,21 @@ pub const SPI3_MISO: Pin = Pin::new(Port::C, 11);
 pub const SPI3_MOSI: Pin = Pin::new(Port::B, 2);
 /// SPI3 软件片选（普通 GPIO 输出，低有效）：**PA15**（复位后是 JTDI，SWD 调试不受影响）。
 pub const SPI3_CS: Pin = Pin::new(Port::A, 15);
+
+// ---------------------------------------------------------------------------
+// spi4 + icm42688（SPI 六轴传感器，2026-12-26 用户声明的板级接线）
+// ---------------------------------------------------------------------------
+
+/// SPI4 时钟（AF5）：**PE12**。
+pub const SPI4_SCK: Pin = Pin::new(Port::E, 12);
+/// SPI4 数据入（AF5）：**PE13**。
+pub const SPI4_MISO: Pin = Pin::new(Port::E, 13);
+/// SPI4 数据出（AF5）：**PE14**。    
+pub const SPI4_MOSI: Pin = Pin::new(Port::E, 14);   
+/// SPI4 软件片选（普通 GPIO 输出，低有效）：**PE11**。
+pub const SPI4_CS: Pin = Pin::new(Port::E, 11);
+/// ICM42688 INT1（普通 GPIO 输入，低有效）：**PE15**。
+pub const GYRO_INT4: Pin = Pin::new(Port::E, 15);
 
 // ---------------------------------------------------------------------------
 // PWM（首个实机 PWM 引脚，设计书 §八）

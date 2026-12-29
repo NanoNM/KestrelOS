@@ -1,0 +1,26 @@
+================================
+19:30:59.418: Kestrel RTOS
+19:30:59.418: 架构：ARM Cortex-M7 / STM32H743IIT6 core board (SWD, HSE 8 MHz -> PLL 64 MHz)
+19:30:59.418: 里程碑 M1：启动成功
+19:30:59.418: ================================
+19:30:59.418:   [diag] h7_high_speed_failed acr=0x00000037 d3cr=0x0000c000
+19:30:59.418:   [diag] h7_flash_64mhz acr_before=0x00000037 want=0x00000112 acr_after=0x00000012
+19:30:59.418: 里程碑 M2：节拍源已启动（1000 Hz）
+19:30:59.418: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+19:30:59.418: ================================================
+19:30:59.418: Kestrel 应用固件（FreeRTOS 风格 task_create API）
+19:30:59.418: 应用目录：applications/   板级：xh-h743 (STM32H743IIT6, 8 MHz HSE -> PLL1 64 MHz, RTT console)
+19:30:59.418: ================================================
+19:30:59.418: [baro] BMP388 @0x76 目标配置: Config { pressure_osr: X4, temperature_osr: X2, rate: Hz50, filter: Coeff3, mode: Normal, poll: PollPolicy { max_attempts: 100, interval_us: 100 } }
+19:30:59.418: [imu1] CHIP_ID=0x47
+19:30:59.418: [baro] BMP388 识别成功 CHIP_ID=0x50
+19:30:59.418: [baro] 温度: 32.10 °C | 气压: 102352.15 Pa
+19:30:59.901: [imu1] ACC=Some((-0.7326257, -0.6787562, 9.830592)) GYRO=Some((0.00479369, 0.007190535, -0.006924219)) TEMP=397.46C
+19:30:59.901: [imu1] drained=2 overflow=0 read_errors=0
+19:30:59.901: [baro] 温度: 32.10 °C | 气压: 102353.59 Pa
+19:31:00.829: [imu1] ACC=Some((-0.7302315, -0.6667852, 9.811439)) GYRO=Some((0.00479369, 0.006524745, -0.007323693)) TEMP=395.53C
+19:31:00.829: [imu1] drained=2 overflow=0 read_errors=0
+19:31:00.829: [baro] 温度: 32.11 °C | 气压: 102353.96 Pa
+19:31:01.869: [imu1] ACC=Some((-0.7182605, -0.6691794, 9.813833)) GYRO=Some((0.004926848, 0.006924219, -0.0062584286)) TEMP=401.33C
+19:31:01.869: [imu1] drained=2 overflow=0 read_errors=0
+19:31:01.869: [baro] 温度: 32.10 °C | 气压: 102361.23 Pa

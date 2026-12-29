@@ -14,12 +14,13 @@
 #   ./scripts/hw.sh --neg usage-fault
 #   ./scripts/hw.sh --iwdg-neg
 #   ./scripts/hw.sh --chip h743 --app
+#   ./scripts/hw.sh --chip h743 --app --app-imu1
 #   ./scripts/hw.sh --debug --app
 #   ./scripts/hw.sh --timeout 5 --app
 #   ./scripts/hw.sh --log f407-app.log
 #   ./scripts/hw.sh --uart-loopback
 #   ./scripts/hw.sh --spi-loopback
-#   ./scripts/hw.sh --driver-hw      # 驱动级硬件自测（需板上真实 DPS310 @I2C1 0x76；不属系统必要功能自测）
+#   ./scripts/hw.sh --driver-hw
 #   ./scripts/hw.sh --verify
 #   ./scripts/hw.sh --build-only
 #   ./scripts/hw.sh --no-build
@@ -36,6 +37,7 @@
 # - 设置 KESTREL_NO_RECORD=1 可关闭自动记录。
 # - RTT 和烧录输出均实时显示，并同时保存日志。
 # - selftest 模式保留 KI-037 最多 3 次 attach 重连机制。
+# - --app-imu1 仅用于 H743 app 模式，启用 ICM42688 IMU 示例。
 
 set -u
 cd "$(dirname "$0")/.."
@@ -55,6 +57,7 @@ UNDER_RESET=0
 SPI_LOOPBACK=0
 UART_LOOPBACK=0
 DRIVER_HW=0
+APP_IMU1=0
 
 usage() {
     awk 'NR>=2 { if ($0 !~ /^#/) exit; print }' "$0"
@@ -74,6 +77,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --app) MODE=app ;;
+        --app-imu1) APP_IMU1=1 ;;
         --selftest) MODE=selftest ;;
         --realtime) MODE=realtime ;;
         --neg)
@@ -130,6 +134,13 @@ MODE_BUILD_ONLY="${MODE_BUILD_ONLY:-0}"
 # ---- 芯片 → probe-rs 芯片名 / Cargo feature ----
 chip_map "$CHIP" || exit 2
 
+if [[ "$APP_IMU1" -eq 1 ]]; then
+    if [[ "$CHIP" != "h743" || "$MODE" != "app" ]]; then
+        echo "!! --app-imu1 仅支持 H743 的 app 模式" >&2
+        exit 2
+    fi
+fi
+
 if [[ "$CHIP" == "f407" && "$MODE" == "iwdg-neg" ]]; then
     echo "!! --iwdg-neg 目前仅支持 F405（chip f405），F407 不提供 IWDG 正负向测试。" >&2
     exit 2
@@ -149,7 +160,8 @@ fi
 if [[ "$UART_LOOPBACK" -eq 1 ]]; then
     FEATURES="$FEATURES,uart-loopback-wired"
 fi
-# 驱动级硬件自测（用户自测）：不开时 selftest 不编译 `m34d.dps310_hw`。
+
+# 驱动级硬件自测（用户自测）：不开时 selftest 不编译 m34d.dps310_hw。
 if [[ "$DRIVER_HW" -eq 1 ]]; then
     FEATURES="$FEATURES,driver-hw-selftest"
 fi
@@ -162,6 +174,11 @@ case "$MODE" in
     iwdg-neg) FEATURES="$FEATURES,iwdg-negative" ;;
     demo)     : ;;
 esac
+
+# H743 ICM42688 IMU 应用独立 Feature。
+if [[ "$APP_IMU1" -eq 1 ]]; then
+    FEATURES="$FEATURES,app-imu1"
+fi
 
 TARGET="$TARGET"
 ELF="target/$TARGET/$PROFILE/KestrelOS"
@@ -226,8 +243,6 @@ sleep 0.2
 
 echo "  [FLASH] 正在烧录固件..."
 
-# 第一次下载。
-# pipefail 保证 probe-rs 的真实退出码不会被 tee 掩盖。
 if ! (
     set -o pipefail
     probe-rs download "${PROBE_ARGS[@]}" "$ELF" 2>&1 | tee "$DL_LOG"
@@ -306,14 +321,8 @@ cleanup() {
 
 trap cleanup EXIT
 
-# KI-037：selftest 最多 3 次 attach 尝试。
 ATTACH_ATTEMPTS_MAX=3
 
-# ---- 实时 RTT attach ----
-# attach_once <日志文件> <等待关键字正则> <超时秒>
-#
-# probe-rs 输出通过 tee 实时显示到终端并保存到日志。
-# ATTACH_PID 保存 probe-rs 进程 PID，便于超时或命中结论后结束连接。
 attach_once() {
     local f="$1"
     local pat="$2"
@@ -342,12 +351,10 @@ attach_once() {
         sleep 0.2
     done
 
-    # 结束 attach，等待进程退出。
     kill -TERM "$ATTACH_PID" 2>/dev/null || true
     wait "$ATTACH_PID" 2>/dev/null || true
     ATTACH_PID=""
 
-    # 给 tee 留出时间完成最后的数据写入。
     sleep 0.1
 
     if grep -aqE "$pat" "$f" 2>/dev/null; then
@@ -357,8 +364,6 @@ attach_once() {
     return "$result"
 }
 
-# attach_session_lost <日志文件>
-# 检查本次 attach 是否出现目标自复位导致的会话丢失签名。
 attach_session_lost() {
     grep -aq 'Firmware exited unexpectedly\|Error: Exception' "$1" 2>/dev/null
 }
@@ -471,12 +476,10 @@ else
         sleep "$SLEEP"
     fi
 
-    # 结束 attach。
     kill -TERM "$ATTACH_PID" 2>/dev/null || true
     wait "$ATTACH_PID" 2>/dev/null || true
     ATTACH_PID=""
 
-    # 等待 tee 将最后的数据写入日志。
     sleep 0.1
 fi
 
@@ -596,7 +599,6 @@ if [[ "${KESTREL_NO_RECORD:-0}" != "1" &&
             ;;
     esac
 
-    # 默认日志保存到 docs/evidence。
     REC_LOG="${LOG_FILE:-}"
 
     if [[ -z "$REC_LOG" ]]; then

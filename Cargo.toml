@@ -151,6 +151,8 @@ app-timer-ic = []
 app-timer-encoder = []
 # 单脉冲演示（TIM1）。
 app-timer-onepulse = []
+# ---- 运行模式：XH-H743 的 ICM42688 IMU 演示（SPI1）----
+app-imu1 = []
 
 # ---- 运行模式：IWDG 负向测试（破坏性：停止喂狗 → 等 IWDG 硬件复位 → 复位后校验）----
 # 独立固件，**不进** 常规 selftest（那里只跑正向喂狗 `m7.iwdg_feed`）。

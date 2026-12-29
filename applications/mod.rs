@@ -36,6 +36,10 @@ mod pwm_f4_app;
 #[path = "examples/xhh7app.rs"]
 mod xhh7app;
 
+#[cfg(all(feature = "board-xh-h743", feature = "app-imu1"))]
+#[path = "examples/icm426xx.rs"]
+mod icm426xx;
+
 /// W25N01GV（SPI3）实机读写演示：`app` + `app-nand` + `board-xh-h743` + `storage-nand`。
 #[cfg(all(feature = "board-xh-h743", feature = "app-nand"))]
 #[path = "examples/nand_file_app.rs"]
@@ -135,7 +139,9 @@ pub fn main(board: Board) -> ! {
     #[cfg(feature = "board-xh-h743")]
     let crate::board::BoardResources {
         i2c1,
+        spi1,
         spi3,
+        spi4,
         pwm_pa3,
         pwm_pa0,
         pwm_pa1,
@@ -197,6 +203,15 @@ pub fn main(board: Board) -> ! {
         }
         None => crate::kprintln!("[app] Board 器件表里没有 bmp388 条目，跳过气压计任务"),
     }
+
+    #[cfg(all(feature = "board-xh-h743", feature = "app-imu1"))]
+    {
+        if !icm426xx::start(spi1, spi4) {
+            crate::kprintln!("!! ICM42688 任务创建失败");
+            crate::console::halt()
+        }
+    }
+
     // W25N01GV 演示：只用 SPI3（PC10/PC11/PB2 + 片选 PA15），I2C1 保持未消费。
     #[cfg(all(feature = "board-xh-h743", feature = "app-nand"))]
     {

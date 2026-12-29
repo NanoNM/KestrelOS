@@ -179,3 +179,27 @@
 {"platform":"qemu-arm","build":"release","mode":"selftest","result":"68/68","commit":"34ef360","date":"2026-12-28","log":"docs/evidence/qemu-arm-selftest-rt02-20261228.log","note":"run.sh rt02.4 working-tree"}
 {"platform":"qemu-riscv","build":"release","mode":"selftest","result":"36/36","commit":"34ef360","date":"2026-12-28","log":"docs/evidence/qemu-riscv-selftest-rt02-20261228.log","note":"run.sh rt02.4 working-tree"}
 {"platform":"h743","build":"release","mode":"app","result":"ran","commit":"a918c42","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-143837.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-161322.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-161946.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-162347.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-162629.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-164823.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-184442.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-185204.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-185746.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-185935.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-190833.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-191141.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-191453.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-191733.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-192136.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-192301.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-192354.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-192447.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-193000.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-193102.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-193640.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-195542.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-200136.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-201107.log","note":"hw.sh"}
+{"platform":"h743","build":"release","mode":"app","result":"ran","commit":"bb3ab70","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-222852.log","note":"hw.sh"}
