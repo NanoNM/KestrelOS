@@ -57,9 +57,9 @@ pub mod critical;
 // SKYWARD Mini 是 KestrelOS 的专用产品配置，不是独立内核分支。
 #[cfg(all(
     feature = "skyward-mini",
-    any(feature = "app", feature = "selftest", feature = "realtime", feature = "iwdg-negative")
+    any(feature = "app", feature = "selftest", feature = "realtime", feature = "negative", feature = "iwdg-negative")
 ))]
-compile_error!("skyward-mini 不能与 app/selftest/realtime/iwdg-negative 运行模式同时启用");
+compile_error!("skyward-mini 不能与 app/selftest/realtime/negative/iwdg-negative 运行模式同时启用");
 
 #[cfg(all(
     feature = "skyward-mini",
@@ -138,6 +138,7 @@ pub mod text;
 
 pub mod console;
 pub mod runtime;
+#[cfg(feature = "selftest")]
 pub mod selftest;
 
 /// SEGGER RTT 调试传输（独立的协议实现，不属于平台层；见模块文档）。
@@ -148,7 +149,7 @@ pub mod rtt;
 
 /// IWDG 正/负向测试体系（阶段 C/D：正向喂狗留常规 selftest，负向做独立破坏性固件模式）。
 /// 只在 STM32F405 上提供（其余平台没有 IWDG 驱动）。
-#[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
+#[cfg(all(feature = "iwdg-negative", feature = "arch-armv7m", feature = "platform-stm32f405"))]
 pub mod iwdg_test;
 
 /// FreeRTOS 风格的任务编写门面（`task_create` / `delay_ms` / `start_scheduler`…）。
@@ -166,7 +167,7 @@ pub mod application;
 #[cfg(feature = "negative")]
 pub mod negative;
 
-#[cfg(not(feature = "selftest"))]
+#[cfg(not(any(feature = "selftest", feature = "skyward-mini", feature = "app", feature = "realtime", feature = "negative", feature = "iwdg-negative")))]
 pub mod demo;
 
 /// 实时性实测探针（`realtime` feature）：用硬件周期计数器量节拍周期、唤醒延迟、切换开销。
