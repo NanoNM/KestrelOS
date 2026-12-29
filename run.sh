@@ -128,74 +128,74 @@ ELF="target/$TARGET/$PROFILE/$BIN_NAME"
 if [[ "$DO_CHECK" -eq 1 ]]; then
     echo "== kernel 架构解耦检查（应无输出）=="
     # 滤掉 `//!` 行文档（它们陈述约束本身）。真正命中说明 kernel 代码引用了具体架构。
-    if grep -rnE "cortex_m|SYST|SCB|PendSV|NVIC|PSP|mepc|mcause|mstatus|mtvec|mtime|CSR|riscv" src/kernel/ | grep -v '://!'; then
+    if grep -rnE "cortex_m|SYST|SCB|PendSV|NVIC|PSP|mepc|mcause|mstatus|mtvec|mtime|CSR|riscv" src/kernel/ | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
         echo "!! kernel 中出现架构相关符号" >&2
         exit 1
     fi
-    if grep -rnE "qemu|stm32|mps2|artery" src/kernel/ | grep -v '://!'; then
+    if grep -rnE "qemu|stm32|mps2|artery" src/kernel/ | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
         echo "!! kernel 中出现平台/芯片相关符号" >&2
         exit 1
     fi
     echo "OK: kernel 无架构/平台依赖"
     echo "== HAL 分层纯度检查（应无输出）=="
     # 内核与架构层不得依赖 HAL（HAL 是给驱动/应用用的门面，内核只认 platform/arch 自己的门面）。
-    if grep -rnE "hal::|embedded_hal" src/kernel/ src/arch/ | grep -v '://!'; then
+    if grep -rnE "hal::|embedded_hal" src/kernel/ src/arch/ | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
         echo "!! kernel/arch 中出现 HAL 依赖" >&2
         exit 1
     fi
     # HAL 门面与 mock 必须与寄存器/架构无关（只有 stm32f4 平台实现才允许碰寄存器）。
     # M1.2：检查覆盖 src/hal/ 下全部平台无关文件（新增 lock/pin/i2c 等自动纳入；平台适配器已拆到 src/hal/stm32f4/ 目录，不在本循环里）。
     for f in src/hal/*.rs; do
-        if grep -nE "0x400|0xE000|cortex_m|volatile|core::arch" "$f" | grep -v '://!'; then
+        if grep -nE "0x400|0xE000|cortex_m|volatile|core::arch" "$f" | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
             echo "!! HAL 门面/mock 中出现寄存器或架构相关符号（$f）" >&2
             exit 1
         fi
         # 平台无关 HAL 不得反向依赖 Board（M1.2 分层约束）。
-        if grep -nE "board::|crate::board" "$f" | grep -v '://!'; then
+        if grep -nE "board::|crate::board" "$f" | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
             echo "!! HAL 门面/mock 中出现 Board 依赖（$f）" >&2
             exit 1
         fi
     done
     # M2-05：platform 层不得依赖 HAL/Board（HAL 适配器可以依赖 platform，反之不行）。
-    if grep -rnE "hal::|embedded_hal|crate::board|board::" src/platform/ | grep -v '://!'; then
+    if grep -rnE "hal::|embedded_hal|crate::board|board::" src/platform/ | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
         echo "!! platform 中出现 HAL/Board 依赖" >&2
         exit 1
     fi
     # M2：HAL 的 STM32F4 适配器不得依赖 Board（HAL 只认 Platform/Arch，Board 依赖 HAL）。
-    if grep -rnE "board::|crate::board" src/hal/stm32f4/ | grep -v '://!'; then
+    if grep -rnE "board::|crate::board" src/hal/stm32f4/ | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
         echo "!! HAL 适配器中出现 Board 依赖" >&2
         exit 1
     fi
     echo "OK: arch/kernel 不依赖 HAL；HAL 门面与 mock 无寄存器/架构依赖；platform 不依赖 HAL/Board"
     echo "== Board/Driver 分层纯度检查（应无输出）=="
     # Driver 层不得出现平台/寄存器/芯片符号（只能依赖 hal trait）。
-    if grep -rnE "platform::|stm32|qemu|0x400|0xE000|volatile|cortex_m" drivers/ | grep -v '://!'; then
+    if grep -rnE "platform::|stm32|qemu|0x400|0xE000|volatile|cortex_m" drivers/ | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
         echo "!! drivers 中出现平台/寄存器/芯片相关符号" >&2
         exit 1
     fi
     # M3-4-C：Driver 不得依赖 Board（分层方向 Board → Driver → HAL；驱动只认 hal trait）。
-    if grep -rnE "crate::board|board::" drivers/ | grep -v '://!'; then
+    if grep -rnE "crate::board|board::" drivers/ | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
         echo "!! drivers 中出现 Board 依赖" >&2
         exit 1
     fi
     # Board 层不得直接操作寄存器（允许引用 platform 的引脚/实例类型，不允许 volatile 地址）。
-    if grep -rnE "0x400|0xE000|read_volatile|write_volatile|core::arch" boards/ | grep -v '://!'; then
+    if grep -rnE "0x400|0xE000|read_volatile|write_volatile|core::arch" boards/ | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
         echo "!! boards 中出现寄存器访问" >&2
         exit 1
     fi
     # M3-4-C：Board 不得依赖 Driver（器件连接事实用字符串名表达，不出现驱动类型/模块路径）。
-    if grep -rnE "crate::drivers|drivers::" boards/ | grep -v '://!'; then
+    if grep -rnE "crate::drivers|drivers::" boards/ | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
         echo "!! boards 中出现 Driver 依赖" >&2
         exit 1
     fi
     # Application 层不得直接操作平台寄存器驱动或写引脚（应经 Board/HAL）。
-    if grep -rnE "platform::stm32|read_volatile|write_volatile|Pin::new" applications/ | grep -v '://!'; then
+    if grep -rnE "platform::stm32|read_volatile|write_volatile|Pin::new" applications/ | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
         echo "!! applications 中出现平台/寄存器/裸引脚声明" >&2
         exit 1
     fi
     # M1.2：Application 不得自行获取整块 Board，也不得绕过 Board/HAL 适配器直接构造硬件句柄
     # （资源只能由 runtime 注入的 Board 经 split() 得到）。
-    if grep -rnE "Board::claim|Board::take|hal::stm32f4|hal::mock|board::pins|BOARD_PERIPHERALS" applications/ | grep -v '://!'; then
+    if grep -rnE "Board::claim|Board::take|hal::stm32f4|hal::mock|board::pins|BOARD_PERIPHERALS" applications/ | grep -vE ':[[:space:]]*//!|:[[:space:]]*///'; then
         echo "!! applications 中出现自行获取 Board / 直连 HAL 适配器 / 板级原始引脚" >&2
         exit 1
     fi

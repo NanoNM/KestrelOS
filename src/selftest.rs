@@ -3554,14 +3554,22 @@ fn check_clock_tree(tally: &mut Tally) {
     tally.check("m7.clock_tree_hse_pll", ok);
 }
 
-/// H743 时钟树（HSE 8 MHz → PLL1 → 64 MHz）：寄存器回读 + DWT 实测 + 回退探针。
+/// H743 时钟树（HSE 8 MHz → PLL1）：寄存器回读 + DWT 实测 + 回退探针。
+///
+/// **校验对象是"本次构建的启动时钟声明"**（`runtime::boot_clock()`：有 Board 时取
+/// `boards/<board>/config.rs` 的 `CLOCK`，无 Board 时取平台 `DEFAULT_CLOCK`；`h743-clk64`
+/// 覆盖同样生效），而不是写死平台的 64 MHz —— 板级声明改成 400 MHz 时，这里必须按
+/// 400 MHz 的方案（VOS0 / ACR 6+2 / 总线分频）校验，否则会拿 64 MHz 的期望值去比实测值，
+/// 报"失败"但硬件其实是好的。
 ///
 /// 只在 `platform-stm32h743` 构建里编译（QEMU/F4 不计入断言数量）。
 #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32h743"))]
 fn check_h7_clock(tally: &mut Tally) {
-    use crate::platform::stm32h743::{clock, DEFAULT_CLOCK, TARGET_TICK_HZ};
+    use crate::platform::stm32h743::{clock, TARGET_TICK_HZ};
 
-    let plan = clock::plan_for(&DEFAULT_CLOCK);
+    // 被测时钟声明 = 本次启动真正用的那一份（板级 `CLOCK` 或平台默认值）。
+    let spec = crate::runtime::boot_clock();
+    let plan = clock::plan_for(&spec);
     let info = clock::info();
     let r = clock::registers();
     let hse_rdy = r.cr & (1 << 17) != 0;
@@ -3574,16 +3582,26 @@ fn check_h7_clock(tally: &mut Tally) {
     let rge = (r.pllcfgr >> 2) & 0x3;
     let divp1en = r.pllcfgr & (1 << 16) != 0;
 
-    // 回退探针：退回 HSI → 0 超时跑**标准 64 MHz 声明** → 必须 HseTimeout；随后 init 恢复默认方案。
-    // （用标准声明而不是 DEFAULT_CLOCK：高频方案的前置条件失败会先报错误 5，与"晶振起不来"混在一起。）
+    // 回退探针：退回 HSI → 0 超时跑**标准 64 MHz 声明** → 必须 HseTimeout；随后 init 恢复。
+    // （用标准声明而不是被测声明：高频方案的前置条件失败会先报错误 5，与"晶振起不来"混在一起。）
     let std_spec = crate::platform::config::ClockSpec {
         hse_hz: clock::HSE_HZ,
         sysclk_hz: clock::SYSCLK_PLL_HZ,
         tick_hz: TARGET_TICK_HZ,
     };
     let fallback_ok = clock::selftest_fallback_probe(&std_spec);
-    let restored = clock::init(&DEFAULT_CLOCK).is_ok()
-        && clock::sysclk_hz() == DEFAULT_CLOCK.sysclk_hz;
+    // 恢复**被测声明**（不是平台默认值）：否则板级是 400 MHz 时这里会把机器悄悄降回 64 MHz。
+    // 并且要连 SysTick 重装值一起按新频率对齐 —— 时钟树切换本身不动 SysTick，只切时钟会让
+    // 节拍周期跟着错（400 MHz 的 400000-1 在 64 MHz 下 = 6.25 ms 一拍，DWT 标定立刻露馅）。
+    let restored = match clock::init(&spec) {
+        Ok(info) => {
+            crate::arch::armv7m::cpu::retune_tick_period(
+                (info.sysclk_hz / spec.tick_hz).saturating_sub(1),
+            );
+            clock::sysclk_hz() == spec.sysclk_hz
+        }
+        Err(_) => false,
+    };
 
     // DWT 实测：32 拍窗口的周期数 / 拍 → 应等于 sysclk_hz() / tick。
     const WINDOW: u32 = 32;
@@ -3644,7 +3662,7 @@ fn check_h7_clock(tally: &mut Tally) {
     let plan_ok = match plan {
         Some(p) => {
             p.hse_hz == clock::HSE_HZ
-                && p.sysclk_hz == DEFAULT_CLOCK.sysclk_hz
+                && p.sysclk_hz == spec.sysclk_hz
                 && divm1 == p.m
                 && divn1 == p.n - 1
                 && divp1 == p.p - 1
@@ -3653,7 +3671,7 @@ fn check_h7_clock(tally: &mut Tally) {
     };
 
     let ok = info.source == clock::ClockSource::HsePll
-        && info.sysclk_hz == DEFAULT_CLOCK.sysclk_hz
+        && info.sysclk_hz == spec.sysclk_hz
         && hse_rdy
         && pll_rdy
         && sws_pll

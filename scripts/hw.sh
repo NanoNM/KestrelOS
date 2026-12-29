@@ -9,6 +9,7 @@
 # 用法：
 #   ./scripts/hw.sh
 #   ./scripts/hw.sh --app
+#   ./scripts/hw.sh --mini       # SKYWARD Mini：只启动内核调度器
 #   ./scripts/hw.sh --selftest
 #   ./scripts/hw.sh --realtime
 #   ./scripts/hw.sh --neg usage-fault
@@ -77,6 +78,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --app) MODE=app ;;
+        --mini) MODE=mini ;;
         --app-imu1) APP_IMU1=1 ;;
         --selftest) MODE=selftest ;;
         --realtime) MODE=realtime ;;
@@ -168,6 +170,7 @@ fi
 
 case "$MODE" in
     app)      FEATURES="$FEATURES,app" ;;
+    mini)     FEATURES="$FEATURES,skyward-mini" ;;
     selftest) FEATURES="$FEATURES,selftest" ;;
     realtime) FEATURES="$FEATURES,realtime" ;;
     neg)      FEATURES="$FEATURES,negative,neg-$NEG_CASE" ;;

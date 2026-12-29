@@ -1,8 +1,8 @@
 # KestrelOS 项目索引
 
 > **用途**：开发者与 AI Agent 的统一导航入口。先读本文件，再按任务读取权威文档和源码。
-> **项目分支**：`KestrelOS1.0-SKYWARD`
-> **本次索引基准 HEAD**：`93dcc8736afde9eb46648adbfda894c68a45cff3`（2026-12-29，含 ICM426xx 驱动目录）
+> **项目分支**：`refactor/skyward-minimal-os`（SKYWARD Mini 拆分工作分支）
+> **SKYWARD Mini 基线**：`main` @ `53ee762fe5a421983674477c3ad0dee19f9f9e38`；当前拆分进度见 `refactor/skyward-minimal-os`。
 > **维护原则**：本文件只负责导航与边界提示；当前状态看 `STATUS.md`，设计约束看架构文档，验证结论看证据日志。
 
 ## 1. 首先阅读什么
@@ -22,6 +22,7 @@
 | 应用开发 | `docs/architecture/application-development.md`、`docs/app-writing-guide.md` |
 | 新平台/新板移植 | `docs/porting-guide.md`、`docs/architecture/platform-design.md`、`docs/architecture/board-design.md` |
 | 驱动开发 | `docs/architecture/driver-design.md`、`docs/architecture/m3-4-driver-design.md` |
+| SKYWARD Mini 最小系统 | `docs/architecture/skyward-mini.md` |
 | 存储子系统 | `docs/architecture/storage-design.md`、`docs/architecture/vfs-usage.md` |
 | 历史上下文 | `AI_CONTEXT.md`、`KestrelOS_handover.md`（仅作历史参考，必须与当前源码和 STATUS 核对） |
 

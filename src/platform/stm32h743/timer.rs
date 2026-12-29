@@ -154,11 +154,16 @@ impl Instance {
         }
     }
 
-    /// 最大周期 tick（32 位计数器 → `ARR` 全 1）。
+    /// 最大自动重装值（TIM2/TIM5 32 位；TIM3/TIM4 以及高级定时器 TIM1/TIM8 都是 16 位）。
+    ///
+    /// 与 F4 实现（`src/platform/stm32f4/timer.rs::max_period`）保持同一张位宽表。
+    /// 注意：TIM3/TIM4 真实 ARR 只有 16 位 —— 若误报 32 位，在 200 MHz 定时器时钟下
+    /// 请求 1 kHz 会算出 ARR=199999 并被硬件截断成 3391（实际输出 58.9 kHz），
+    /// 所以 `configure_pwm` 的预分频搜索必须拿到正确的上限才能自动选 PSC。
     pub fn max_period(self) -> u32 {
         match self {
-            // TIM2/TIM5 是 32 位；TIM1/TIM8（以及 TIM3/TIM4）是 16 位。
-            Instance::Tim2 | Instance::Tim3 | Instance::Tim4 | Instance::Tim5 => u32::MAX,
+            Instance::Tim2 | Instance::Tim5 => u32::MAX,
+            Instance::Tim3 | Instance::Tim4 => 0xFFFF,
             Instance::Tim1 | Instance::Tim8 => 0xFFFF,
         }
     }

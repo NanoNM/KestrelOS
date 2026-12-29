@@ -20,9 +20,11 @@ use crate::kernel::{sched, time};
 use crate::text::*;
 
 /// 计时自检的采样窗口（tick）。
+#[cfg(not(feature = "skyward-mini"))]
 const SAMPLE_TICKS: u32 = 200;
 
 /// 允许的相对偏差，单位万分之一（200 bp = 2%）。
+#[cfg(not(feature = "skyward-mini"))]
 const MAX_DEVIATION_BP: u32 = 200;
 
 /// 启动固件：初始化平台、做上电自检、进入所选运行模式。永不返回。
@@ -48,6 +50,7 @@ pub fn boot() -> ! {
     }
     crate::kprintln!("{}", TickSourceStarted { hz: time::ticks_per_second() });
 
+    #[cfg(not(feature = "skyward-mini"))]
     timing_check();
 
     // 运行模式互斥：app > selftest > realtime > demo。
@@ -151,7 +154,10 @@ pub fn boot() -> ! {
 /// - 有 Board 的构建：`board::CLOCK`（**唯一时钟事实源**，`boards/<board>/config.rs` 声明）；
 /// - 无 Board 的构建（selftest / realtime / negative / demo）：平台 `DEFAULT_CLOCK`
 ///   （取值与改造前的平台常量一致）。
-fn boot_clock() -> crate::platform::config::ClockSpec {
+///
+/// `pub(crate)`：自测（`selftest::check_h7_clock`）要按**同一个声明**校验实测时钟树，
+/// 否则板级声明与平台默认值不同时会误判（且恢复也可能落到另一档频率上）。
+pub(crate) fn boot_clock() -> crate::platform::config::ClockSpec {
     // RT-02.7 排查期开关：`h743-clk64` 强制 H743 构建用平台默认的 64 MHz（HSE→PLL1）时钟。
     // 用途：板上 `boards/XHH743/config.rs` 的 `CLOCK` 被改成 400 MHz 做提频试验时，
     // 仍要能跑"64 MHz 结构优化基线"的测量与回归 —— 不改用户改过的板级文件，只在构建层覆盖。
@@ -184,6 +190,7 @@ fn boot_clock() -> crate::platform::config::ClockSpec {
 ///
 /// 只有平台提供宿主参考时钟时才做数值比对（ARM 半主机 `SYS_ELAPSED`）。
 /// RISC-V QEMU `virt` 没有可用的同类接口，于是**明确跳过**而不是伪造通过。
+#[cfg(not(feature = "skyward-mini"))]
 fn timing_check() {
     let Some(t0_ns) = crate::platform::host_nanoseconds() else {
         crate::kprintln!("{}", M2_HOST_CLOCK_UNAVAILABLE);
