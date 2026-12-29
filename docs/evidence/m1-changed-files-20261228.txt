@@ -1,0 +1,195 @@
+ M Cargo.toml
+ M applications/mod.rs
+ M boards/XHH743/mod.rs
+ M boards/XHH743/peripherals.rs
+ M boards/XHH743/pins.rs
+ M boards/kestrel_f405/mod.rs
+ M boards/kestrel_f405/peripherals.rs
+ M boards/kestrel_f405/pins.rs
+ M docs/evidence/results.jsonl
+ M link/stm32f407/memory.x
+ M scripts/hw.sh
+ M src/arch/armv7m/fault.rs
+ M src/arch/armv7m/irq.rs
+ M src/arch/armv7m/mod.rs
+ M src/arch/armv7m/mpu.rs
+ M src/hal/mod.rs
+ M src/hal/pin.rs
+ M src/hal/stm32f4/mod.rs
+ M src/hal/stm32f4/ownership.rs
+ M src/hal/stm32f4/pwm.rs
+ M src/hal/stm32h743/mod.rs
+ M src/hal/stm32h743/ownership.rs
+ M src/hal/stm32h743/pwm.rs
+ M src/hal/stm32h743/spi.rs
+ M src/hal/timer.rs
+ M src/kernel/mod.rs
+ M src/kernel/tickless.rs
+ M src/platform/stm32f4.rs
+ M src/platform/stm32f4/pinmux.rs
+ M src/platform/stm32f4/rcc.rs
+ M src/platform/stm32f4/timer.rs
+ M src/platform/stm32h743.rs
+ M src/platform/stm32h743/dma.rs
+ M src/platform/stm32h743/pinmux.rs
+ M src/platform/stm32h743/rcc.rs
+ M src/platform/stm32h743/spi.rs
+ M src/platform/stm32h743/timer.rs
+ M src/rtt.rs
+ M src/runtime.rs
+ M src/selftest.rs
+ M src/tasks.rs
+?? applications/examples/pwm_adv_app.rs
+?? applications/examples/pwm_f4_app.rs
+?? applications/examples/pwm_multi_app.rs
+?? applications/examples/pwm_pa3_app.rs
+?? applications/examples/timer_encoder_app.rs
+?? applications/examples/timer_ic_app.rs
+?? applications/examples/timer_onepulse_app.rs
+?? docs/architecture/flight-readiness-m1-audit.md
+?? docs/architecture/flight-readiness-m1-completion.md
+?? docs/architecture/flight-readiness-m1-device.md
+?? docs/architecture/flight-readiness-m1-dma-cache.md
+?? docs/architecture/flight-readiness-m1-fault.md
+?? docs/architecture/flight-readiness-m1-realtime.md
+?? docs/architecture/flight-readiness-m1-time.md
+?? docs/architecture/timer-pwm-audit.md
+?? docs/architecture/timer-pwm-design.md
+?? docs/architecture/timer-pwm-final-audit.md
+?? docs/architecture/timer-pwm-final-design.md
+?? docs/architecture/timer-pwm-final-evidence.md
+?? docs/architecture/timer-pwm-final-matrix.md
+?? docs/architecture/timer-pwm-matrix.md
+?? docs/architecture/timer-pwm-remaining-blockers.md
+?? docs/architecture/timer-pwm-review-p2.md
+?? docs/evidence/f407-release-app-20261227-165603.log
+?? docs/evidence/f407-release-selftest-20261227-190308.log
+?? docs/evidence/f407-release-selftest-20261227-191017.log
+?? docs/evidence/f407-release-selftest-20261227-194205.log
+?? docs/evidence/f407-release-selftest-20261227-203005.log
+?? docs/evidence/f407-release-selftest-20261227-210508.log
+?? docs/evidence/f407-release-selftest-20261227-2119-stage.log
+?? docs/evidence/f407-release-selftest-20261227-214510.log
+?? docs/evidence/f407-selftest-regression-attempt-20261228-0055-no-board.log
+?? docs/evidence/h743-app-timer-encoder-20261227-1603.log
+?? docs/evidence/h743-app-timer-ic-20261227-1600.log
+?? docs/evidence/h743-app-timer-onepulse-20261227-1603.log
+?? docs/evidence/h743-m1-accuracy-112-of-112-20261228-0155.log
+?? docs/evidence/h743-m1-dcache-long-window-116-of-116-20261228-0220.log
+?? docs/evidence/h743-m1-dcache-window-114-of-114-20261228-0207.log
+?? docs/evidence/h743-m1-device-106-of-106-20261228-0125.log
+?? docs/evidence/h743-m1-dma-irq-113-of-113-20261228-0202.log
+?? docs/evidence/h743-m1-dma-timeout-injection-108-of-108-20261228-0135.log
+?? docs/evidence/h743-m1-fault-105-of-105-20261228-0119.log
+?? docs/evidence/h743-m1-fault-inject-bus-20261228-0225.log
+?? docs/evidence/h743-m1-fault-inject-hard-20261228-0227.log
+?? docs/evidence/h743-m1-fault-inject-usage-20261228-0226.log
+?? docs/evidence/h743-m1-isr-stress-115-of-115-20261228-0214.log
+?? docs/evidence/h743-m1-iwdg-107-of-107-20261228-0130.log
+?? docs/evidence/h743-m1-mpu-noncache-117-of-117-20261228-0310.log
+?? docs/evidence/h743-m1-periph-irq-devmon-110-of-110-20261228-0144.log
+?? docs/evidence/h743-m1-rt-102-of-102-20261228-0111.log
+?? docs/evidence/h743-m1-selftest-116-of-116-20261228-0230.log
+?? docs/evidence/h743-m1-selftest-116-of-116-20261228-0248.log
+?? docs/evidence/h743-m1-selftest-116-of-116-20261228-0303-after-tickless-fix.log
+?? docs/evidence/h743-m1-soak-117-of-117-20261228-0240.log
+?? docs/evidence/h743-m1-soak-118-of-118-20261228-0314.log
+?? docs/evidence/h743-m1-soak-tickless-fixed-117-of-117-20261228-0259.log
+?? docs/evidence/h743-m1-spi3-dma-97-of-97-20261228-0051.log
+?? docs/evidence/h743-m1-stack-alarm-111-of-111-20261228-0149.log
+?? docs/evidence/h743-m1-time-99-of-99-20261228-0106.log
+?? docs/evidence/h743-pwm-adv-tim1-20261226-212509.log
+?? docs/evidence/h743-pwm-multi-tim2-20261226-211834.log
+?? docs/evidence/h743-pwm-pa3-scope-1to8-20261226-204327.log
+?? docs/evidence/h743-pwm-pa3-scope-8steps-20261226-205831.log
+?? docs/evidence/h743-release-app-20261226-173737.log
+?? docs/evidence/h743-release-app-20261226-192143.log
+?? docs/evidence/h743-release-app-20261227-150639.log
+?? docs/evidence/h743-release-app-20261227-152003.log
+?? docs/evidence/h743-release-app-20261227-152015.log
+?? docs/evidence/h743-release-app-20261227-152030.log
+?? docs/evidence/h743-release-app-20261227-165747.log
+?? docs/evidence/h743-release-app-20261227-170313.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0053.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0108-after-hires.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0120-after-m1-4.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0127-after-m1-6.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0133-after-iwdg.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0138-after-dma-refactor.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0146-after-m1-6-wiring.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0150-after-stack-alarm.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0157-after-accuracy.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0205-after-dma-irq.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0210-after-dcache.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0216-after-isr-stress.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0222-after-rtt-cache.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0231-after-fault-inject.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0244.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0301-after-tickless-fix.log
+?? docs/evidence/h743-selftest-default-94-of-94-20261228-0314-after-mpu-noncache.log
+?? docs/evidence/h743-selftest-timer-pwm-75-of-78-20261226-202522.log
+?? docs/evidence/h743-selftest-timer-pwm-78-20261226-202830.log
+?? docs/evidence/h743-selftest-timer-pwm-79-20261226-203251.log
+?? docs/evidence/h743-selftest-timer-pwm-80-20261226-203458.log
+?? docs/evidence/h743-selftest-timer-pwm-83-20261226-210610.log
+?? docs/evidence/h743-selftest-timer-pwm-84-20261226-211428.log
+?? docs/evidence/h743-selftest-timer-pwm-85-20261226-213143.log
+?? docs/evidence/h743-selftest-timer-pwm-86-20261226-213340.log
+?? docs/evidence/h743-selftest-timer-pwm-87-20261226-213556.log
+?? docs/evidence/h743-selftest-timer-pwm-88-20261226-213902.log
+?? docs/evidence/h743-selftest-timer-pwm-90-of-91-20261226-221411.log
+?? docs/evidence/h743-selftest-timer-pwm-94-of-94-20261227-1558.log
+?? docs/evidence/m1-5-mem-report-f407-20261228-0128.log
+?? docs/evidence/m1-5-mem-report-f407-20261228-0319.log
+?? docs/evidence/m1-5-mem-report-h743-20261228-0128.log
+?? docs/evidence/m1-5-mem-report-h743-20261228-0319.log
+?? docs/evidence/m1-changed-files-20261228.txt
+?? docs/evidence/m1-diffstat-20261228.txt
+?? docs/evidence/qemu-arm-selftest-20261227-1915.log
+?? docs/evidence/qemu-arm-selftest-20261227-2115.log
+?? docs/evidence/qemu-arm-selftest-20261227-2130.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0057.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0107-after-hires.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0120-after-m1-4.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0128-after-m1-6.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0138-after-dma-refactor.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0146-after-m1-6-wiring.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0150-after-stack-alarm.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0157-after-accuracy.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0205-after-dma-irq.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0210-after-dcache.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0216-after-isr-stress.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0222-after-rtt-cache.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0231-after-fault-inject.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0245.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0302-after-tickless-fix.log
+?? docs/evidence/qemu-arm-selftest-68-of-68-20261228-0315-after-mpu-noncache.log
+?? docs/evidence/qemu-arm-selftest-irq-path-20261227-1520.log
+?? docs/evidence/qemu-arm-selftest-timer-pwm-20261226-2120.log
+?? docs/evidence/qemu-arm-selftest-timer-pwm-20261226-2138.log
+?? docs/evidence/qemu-arm-selftest-timer-pwm-20261226-2208.log
+?? docs/evidence/qemu-arm-selftest-timer-pwm-20261226-2232.log
+?? docs/evidence/qemu-arm-selftest-timer-pwm-20261227-1533.log
+?? docs/evidence/timer-pwm-f4-feature-matrix-20261227-1530.log
+?? docs/evidence/timer-pwm-feature-matrix-20261226-212729.log
+?? docs/evidence/timer-pwm-p1-20261226-200904.log
+?? docs/evidence/timer-pwm-p2-20261226-201402.log
+?? docs/evidence/timer-pwm-p2b-20261226-201812.log
+?? docs/evidence/timer-pwm-p2c-20261226-202043.log
+?? docs/evidence/timer-pwm-p2d-20261226-202450.log
+?? docs/evidence/timer-pwm-p3a-20261226-203201.log
+?? scripts/mem-report.py
+?? src/hal/device.rs
+?? src/hal/pwm.rs
+?? src/hal/stm32f4/timer_irq.rs
+?? src/hal/stm32f4/timer_p3.rs
+?? src/hal/stm32f4/timer_p3b.rs
+?? src/hal/stm32h743/dma_buffer.rs
+?? src/hal/stm32h743/timer_dma.rs
+?? src/hal/stm32h743/timer_irq.rs
+?? src/hal/stm32h743/timer_p3.rs
+?? src/hal/stm32h743/timer_p3b.rs
+?? src/kernel/health.rs
+?? src/kernel/hires.rs
+?? src/platform/stm32h743/cache.rs
+?? src/selftest/

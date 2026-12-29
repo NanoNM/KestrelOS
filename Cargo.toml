@@ -1,6 +1,6 @@
 [package]
 name = "KestrelOS"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 # 许可证：AGPL-3.0-only（最严格的一类开源协议：网络服务也触发源码开放义务）。
 # 全文见仓库根目录 LICENSE。改协议要同步 README「许可」一节。
@@ -54,11 +54,57 @@ spi-loopback-wired = []
 # H6 自测开关：外部把 USART1 的 PA9(TX) 与 PA10(RX) 短接后才打开 —— 断言 `m7.uart_loopback`
 # 判"收到 == 发出"。不短接时只判 `m7.uart_config`（寄存器/波特率/发送完成）。
 uart-loopback-wired = []
+# 驱动级硬件自测开关（**用户自测**，不进系统必要功能自测）：只有板上**真实装着对应器件**时才打开 ——
+# 打开后 selftest 才编译并运行 `m34d.dps310_hw`（真实 DPS310 @I2C1 PB8/PB7 0x76 的身份/校准/温度/
+# 压力/稳定性）。不打开时该断言不编译：**没有传感器的板子不应因"器件不在"被判自测失败**，
+# 系统必要功能自测（调度/内存/IPC/HAL/Timer-PWM 等）也不依赖外部器件。
+#   cargo build --release --no-default-features \
+#     --features platform-stm32f407,hal,board-kestrel-f405,selftest,driver-hw-selftest
+driver-hw-selftest = []
+# Flight Readiness M1 专项实机断言（DMA/Cache 一致性、SPI3 DMA 真实收发）。默认关闭：
+# 这组断言会占用 SPI3 + 片选 PA15 与 DMA1 流，需要板上真实 W25N01GV，
+# 因此不进入默认 selftest。
+#   cargo build --release --no-default-features \
+#     --features platform-stm32h743,hal,board-xh-h743,selftest,m1-selftest
+m1-selftest = []
+
+# M1-4 故障注入（破坏性：故障会停机，仅用于「故障处理器打印 + 现场记录」验证）：
+#   cargo build --release --no-default-features \
+#     --features platform-stm32h743,hal,board-xh-h743,selftest,m1-fault-inject-bus
+# 另有 m1-fault-inject-hard（关 USGFAULTENA 后执行 UDF → 升级 HardFault）。
+# 说明：这些开关互斥使用；打开后**不会**执行常规 selftest（见 src/runtime.rs）。
+m1-fault-inject-bus = []
+m1-fault-inject-usage = []
+m1-fault-inject-hard = []
+
+# M1-2 长时间 soak（75 s，跨 CYCCNT 32 位回绕）：与 m1-selftest 同时开启。
+#   ./scripts/hw.sh --chip h743 --selftest --timeout 180
+m1-soak = []
+
+# RT-02 实时路径分段剖析（DWT 逐段计时，min/avg/P50/P99/max）：诊断用，默认关闭。
+# 打开后节拍中断/上下文切换/临界区路径会插入打点（每次 4 条原子读改写），
+# 因此**不能**用它报"无测量开销"的数字；优化前后对比都用同一个 `rt-profile` 构建。
+#   cargo build --release --no-default-features \
+#     --features platform-stm32h743,hal,board-xh-h743,selftest,m1-selftest,rt-profile
+rt-profile = []
+
+# RT-02 独立项 A：H743 取指配置（I-Cache + Flash 预取）。**只动取指**，不动 D-Cache
+# （D-Cache 与 DMA 的一致性走 M1-1 已建立的 clean/invalidate 或 MPU 路线，见 docs/architecture/rt-02-*.md）。
+# 这是 CPU/Flash 配置项，**不是**内核源码结构优化：收益单独记录，不得与源码优化的收益混计。
+#   cargo build --release --no-default-features \
+#     --features platform-stm32h743,hal,board-xh-h743,selftest,m1-selftest,rt-profile,h743-fast-fetch
+h743-fast-fetch = []
+# RT-02 测量用：在分段剖析窗口里临时打开 I-Cache + D-Cache（窗口结束写回并关掉）。
+# 仅用于量化"数据访问命中 Cache"的上限收益，不代表默认配置改用 D-Cache。
+rt02-measure-dcache = []
+# RT-02.7 排查期：强制 H743 构建使用平台默认 64 MHz（HSE→PLL1）时钟，覆盖板级 `CLOCK`。
+# 板上 `boards/XHH743/config.rs` 改成 400 MHz 做提频试验时，用它仍能跑 64 MHz 基线测量/回归。
+h743-clk64 = []
 
 # ---- HAL 门面（选型 A：embedded-hal 1.0 trait + 平台实现 + QEMU/主机 mock）----
 # 打开后编译 `src/hal/`（门面 + 平台实现 + mock）以及自测断言 `hal.*` / `m7.hal_stm32f4`。
 # `src/kernel/`、`src/arch/` 不依赖它（./run.sh --check 检查）。
-hal = ["dep:embedded-hal"]
+hal = ["dep:embedded-hal", "dep:embedded-io"]
 
 # ---- Board（选板；一次构建恰好一个；M1.1 起互斥/合法性由 src/lib.rs compile_error! 强制）----
 # 板级只描述硬件资源（引脚/外设实例/能力声明），不写寄存器；一个 board 可服务多个 platform。
@@ -73,6 +119,11 @@ board-qemu-mock = ["hal"]
 lang-zh = []
 lang-en = []
 
+# ---- 产品配置：SKYWARD Mini ----
+# 精简固件入口：保留 Kernel/Architecture/Platform/HAL/Board，不启动 demo/selftest，
+# 上电完成平台初始化后注册 idle 并启动调度器；业务任务由上层 Flight 应用创建。
+skyward-mini = []
+
 # ---- 运行模式 ----
 # 打开后固件启动即运行自测套件、打印 PASS/FAIL 并以退出码结束 QEMU；
 # 不打开则运行常驻演示（原有 M1–M4 基线与调度/IPC 演示）。
@@ -82,6 +133,26 @@ selftest = []
 # 打开后 boot() 调用 src/application.rs 的 main()（FreeRTOS 风格写任务）。
 # 与 selftest 互斥（同时开会 compile_error，见 src/application.rs 顶部检查）。
 app = []
+
+# ---- 运行模式：XH-H743 的 W25N01GV（SPI3）文件读写演示 ----
+# 需要同时开 `app` + `board-xh-h743` + `storage-nand`：
+#   cargo build --release --no-default-features --features platform-stm32h743,hal,app,board-xh-h743,storage-nand,app-nand
+app-nand = []
+# PA3 PWM 演示（示波器验收用）；需同时开 app + board-xh-h743，例如：
+#   cargo build --release --no-default-features --features platform-stm32h743,hal,app,board-xh-h743,app-pwm
+app-pwm = []
+# TIM2 多通道 PWM 演示（PA0/PA1/PA3）。
+app-pwm-multi = []
+# TIM1 互补 PWM + 死区 + MOE 门控演示（PA8/PA7）。
+app-pwm-adv = []
+# 输入捕获演示（PA0=TIM5_CH1）。
+app-timer-ic = []
+# 编码器演示（PA0/PA1=TIM5_CH1/CH2）。
+app-timer-encoder = []
+# 单脉冲演示（TIM1）。
+app-timer-onepulse = []
+# ---- 运行模式：XH-H743 的 ICM42688 IMU 演示（SPI1）----
+app-imu1 = []
 
 # ---- 运行模式：IWDG 负向测试（破坏性：停止喂狗 → 等 IWDG 硬件复位 → 复位后校验）----
 # 独立固件，**不进** 常规 selftest（那里只跑正向喂狗 `m7.iwdg_feed`）。
@@ -106,6 +177,26 @@ neg-stack-overflow = ["negative"]
 # KI-034（仅 ARMv7-M）：未定义指令触发 UsageFault → 诊断处理器打印 FAIL-FAST 后停机
 neg-usage-fault = ["negative"]
 
+# ---- 存储子系统（Task 4）：块设备 / 文件系统 / VFS / NAND 管理 ----
+# 全部是**可选**依赖：不打开下面的 feature 时，整个 `src/storage/` 不参与编译，
+# 默认（QEMU ARM）与全部硬件目标的行为完全不变。选型与许可证见
+# `docs/architecture/storage-design.md` 与 `docs/dependency-selection.md`。
+#   storage          ：统一块设备抽象 + RAM NOR 模拟 + VFS + 参数存储（无文件系统）
+#   storage-nor      ：SPI NOR 驱动 + LittleFS 文件系统引擎（littlefs-rust-core）
+#   storage-sdcard   ：TF/SD 卡 SPI 驱动 + FAT32 文件系统引擎（embedded-sdmmc）
+#   storage-nand     ：NAND 介质抽象 + ECC + 坏块管理 + 磨损均衡（自研管理，无第三方 NAND 库）
+storage = ["dep:embedded-storage", "dep:heapless", "hal"]
+storage-nor = ["storage", "dep:littlefs-rust-core"]
+storage-sdcard = ["storage", "dep:embedded-sdmmc"]
+storage-nand = ["storage"]
+# 参数存储：用 postcard + serde 做无堆序列化（M13 参数存储的落地方式）
+storage-params = ["storage", "dep:postcard", "dep:serde"]
+# 一键全开（存储子系统验收用）
+storage-all = ["storage-nor", "storage-sdcard", "storage-nand", "storage-params"]
+
+# ---- Task 3：critical-section 适配（让第三方 crate 用到的 critical-section 走本内核临界区）----
+cs-impl = ["dep:critical-section"]
+
 # 依赖全部是可选的：只有对应架构 feature 打开时才会被编译和链接。
 # RISC-V 端口刻意不依赖任何第三方 crate（启动、陷阱、串口都是本项目自己写的），
 # 这样"第二个 ISA 能跑通"证明的是内核抽象本身，而不是某个现成框架。
@@ -115,7 +206,30 @@ cortex-m = { version = "0.7.7", optional = true }
 # `src/arch/armv7m/irq.rs` 提供自己的向量区（全部指向统一分发器 + handler 注册表）。
 cortex-m-rt = { version = "0.7.5", optional = true, features = ["device"] }
 embedded-hal = { version = "1.0.0", optional = true }
+# Task 3：标准字节流 trait（Read/Write/Seek）。应用层与驱动层只用它，不再用自建串口 trait。
+embedded-io = { version = "0.7", optional = true }
+# Task 3：让第三方 crate 用到的 critical-section 落到本内核的临界区实现（见 src/critical.rs）。
+critical-section = { version = "1.2", optional = true, features = ["restore-state-u32"] }
+# Task 4：标准块设备 / NOR Flash trait（ReadNorFlash / NorFlash）。
+embedded-storage = { version = "0.3", optional = true }
+# Task 4：无堆容器（VFS 路径与目录项名字）。
+heapless = { version = "0.9", optional = true }
+# Task 4：LittleFS v2 的纯 Rust no_std 实现（按 C 源码逐函数移植，含 lfs_format）。
+# 官方 C 版 littlefs2 crate 需要 arm-none-eabi-gcc 编译 C，本仓库不引入 C 工具链。
+littlefs-rust-core = { version = "0.1", optional = true, default-features = false }
+# Task 4：SD 卡 SPI 模式驱动 + FAT32（含长文件名、目录/文件读写删）。
+embedded-sdmmc = { version = "0.10", optional = true, default-features = false }
+# Task 4：参数存储的无堆序列化。
+postcard = { version = "1.1", optional = true, default-features = false }
+serde = { version = "1", optional = true, default-features = false, features = ["derive"] }
+# paste = { version = "1", optional = true }
+paste = "1"
+bilge = "0.5.0"
+bytemuck = { version = "1", features = ["derive"] }
 
+
+[dev-dependencies]
+embedded-hal-mock = "0.11"
 # 裸机固件没有 unwind 运行时；panic 一律直接停机（由 src/lib.rs 的 panic handler 打印后停机）。
 [profile.dev]
 panic = "abort"

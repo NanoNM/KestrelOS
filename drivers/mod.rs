@@ -24,4 +24,5 @@
 //!   M3-4-D 处于硬件事实阻塞状态；不得按常见飞控配置推测型号。
 
 pub mod device;
+pub mod thirdParty;
 pub mod official;

@@ -1,0 +1,11 @@
+﻿== Timer/PWM P1 编译验收（2026-12-26T20:09:04）==
+组合 features=platform-stm32f405,hal,selftest,board-kestrel-f405 rc=0
+      Finished `release` profile [optimized] target(s) in 0.10s
+组合 features=platform-stm32f407,hal,app,board-kestrel-f405 rc=0
+      Finished `release` profile [optimized] target(s) in 10.76s
+组合 features=platform-stm32h743,hal,selftest,board-xh-h743 rc=0
+      Finished `release` profile [optimized] target(s) in 0.07s
+组合 features=platform-stm32h743,hal,app,board-xh-h743 rc=0
+      Finished `release` profile [optimized] target(s) in 7.80s
+组合 features=platform-qemu-mps2-an386,hal,selftest,board-qemu-mock rc=0
+      Finished `release` profile [optimized] target(s) in 0.08s

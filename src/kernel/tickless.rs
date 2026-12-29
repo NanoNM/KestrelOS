@@ -83,6 +83,15 @@ pub fn bulk_in_flight() -> u32 {
 /// 返回 `Some(n)` 后调用方应当立刻执行 `wfi` 之类的空闲等待；醒来后必须调用 [`resume`]。
 /// 返回 `None` 表示"照常逐拍节拍"，调用方照旧空闲等待即可。
 pub fn prepare() -> Option<u32> {
+    #[cfg(feature = "rt-profile")]
+    let p0 = crate::kernel::rtprof::stamp();
+    let r = prepare_inner();
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_IDLE_PREPARE, p0);
+    r
+}
+
+fn prepare_inner() -> Option<u32> {
     if !port::tickless_installed() || !sched::is_started() {
         return None;
     }
@@ -116,6 +125,12 @@ pub fn prepare() -> Option<u32> {
 /// （那一拍 +1）→ 合计 `bulk` 拍，并且随后的 `sched::on_tick()` 会一次性把所有到期任务唤醒。
 #[inline]
 pub fn on_tick_isr() -> Option<u32> {
+    // RT-02.4：先做一次普通 load。绝大多数拍里没有"批量等待"（BULK_IN_FLIGHT == 0），
+    // 这样省掉一次原子读改写（`swap` 是 ldrex/strex，64 MHz 无 Cache 下值几十到上百周期）。
+    // 只有确实处在批量等待中才去交换清零。
+    if BULK_IN_FLIGHT.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
     let bulk = BULK_IN_FLIGHT.swap(0, Ordering::AcqRel);
     if bulk == 0 {
         None
@@ -153,6 +168,8 @@ pub fn note_credited(n: u32) {
 /// - 提前被别的中断唤醒（如外部中断唤醒了更高优先级任务）：由端口算出已经过去的拍数，
 ///   补记到 `ticks()` 并唤醒所有到期任务。
 pub fn resume(programmed: u32) {
+    #[cfg(feature = "rt-profile")]
+    let p0 = crate::kernel::rtprof::stamp();
     let was_bulk = BULK_IN_FLIGHT.swap(0, Ordering::AcqRel) != 0;
     let elapsed = if was_bulk {
         // 还没到期：读端口算已过的拍数（不会超过 programmed）。
@@ -160,7 +177,13 @@ pub fn resume(programmed: u32) {
     } else {
         0
     };
-    port::tick_rearm();
+    // 只有「被提前唤醒」时定时器还停在拉长的周期里，必须恢复逐拍。
+    // 正常批量到期时 SysTick ISR（KI-036 路径）已经把 SysTick 恢复成逐拍；这里再写一次会
+    // 把「节拍边界 → ISR 返回 → 调度 → 空闲循环」这段时间从硬件相位里抹掉，长期累积就是
+    // tick 比硬件慢（2026-12-28 M1 soak 实测 ~1%，见 flight-readiness-m1-time.md）。
+    if was_bulk {
+        port::tick_rearm();
+    }
     if elapsed > 0 {
         let first = time::ticks();
         time::advance(elapsed);
@@ -171,4 +194,6 @@ pub fn resume(programmed: u32) {
             port::request_switch();
         }
     }
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_IDLE_RESUME, p0);
 }

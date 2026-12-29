@@ -277,6 +277,16 @@ pub fn reclaim_stack_blocks() -> usize {
     })
 }
 
+/// 当前栈池里**空闲**的栈块数（诊断/自测用）。
+///
+/// 自测套件里有很多用例各自创建任务；某个用例刚 `task_delete_self` 的任务要等它在下一个
+/// 异常边界被真正换下、TCB 标记退役之后，它的栈块才能被 [`reclaim_stack_blocks`] 归还。
+/// 用例在创建前想知道"现在到底有没有块"，不必再把这一瞬态当成失败（RT-02 期间实时性
+/// 打点改变了各处时序，这类瞬态就显形了）。
+pub fn stack_blocks_free() -> usize {
+    APP_TASK_POOL - POOL_USED.load(Ordering::Acquire).count_ones() as usize
+}
+
 /// 按 FreeRTOS `xTaskCreate` 的习惯创建一个任务（从静态栈池分配栈与槽位）。
 ///
 /// 参数顺序与 `xTaskCreate` 对齐：`entry, name, stack_words, param, priority`。
@@ -692,6 +702,56 @@ pub fn task_stats(index: usize) -> Option<TaskStats> {
 /// 与 [`TaskStats::cpu_ticks`] 同源，供只需要 CPU 占用、不想扫描栈水位的调用者使用（O(1)）。
 pub fn cpu_ticks(index: usize) -> Option<u32> {
     sched::task_at(index).map(|t| t.cpu_ticks())
+}
+
+// ---------------------------------------------------------------------------
+// M1-5：运行期栈阈值告警
+// ---------------------------------------------------------------------------
+
+/// 栈使用率告警阈值（百分比）。超过它的任务会被 [`stack_alarms`] 报出来。
+///
+/// 90% 是「余量已经不够一次最坏中断嵌套」的经验阈值（M1-5 任务书要求「栈边界可检测」）。
+pub const STACK_ALARM_PERCENT: u32 = 90;
+/// 一次最多报告多少个告警任务（避免调用方需要堆）。
+pub const MAX_STACK_ALARMS: usize = 8;
+
+/// 栈告警报告：`(任务数, 告警数)` + 每个告警任务的 `(名字, 已用字, 容量字)`。
+///
+/// 运行期用法（例如 1 Hz 的健康检查任务）：
+///
+/// ```ignore
+/// let mut entries: [(&'static str, usize, usize); MAX_STACK_ALARMS] =
+///     [("-", 0, 0); MAX_STACK_ALARMS];
+/// let (tasks, alarms) = tasks::stack_alarms(&mut entries);
+/// if alarms > 0 { /* 上报/降级/触发安全动作 */ }
+/// ```
+///
+/// 返回 `(统计的存活任务数, 告警任务数)`；告警数可能大于写入 `entries` 的条数
+/// （`entries` 只装前 [`MAX_STACK_ALARMS`] 个）。扫描栈水位是 O(栈字数)，不要放在高频循环里。
+pub fn stack_alarms(entries: &mut [(&'static str, usize, usize)]) -> (usize, usize) {
+    let n = sched::task_count();
+    let mut tasks = 0usize;
+    let mut alarms = 0usize;
+    for i in 0..n {
+        let Some(t) = sched::task_at(i) else { continue };
+        if t.is_retired() {
+            continue;
+        }
+        let cap = t.stack_capacity_words();
+        if cap == 0 {
+            continue;
+        }
+        tasks += 1;
+        let used = t.stack_high_water_words();
+        let percent = (used as u32 * 100) / cap as u32;
+        if percent >= STACK_ALARM_PERCENT {
+            if alarms < entries.len() {
+                entries[alarms] = (t.name(), used, cap);
+            }
+            alarms += 1;
+        }
+    }
+    (tasks, alarms)
 }
 
 /// K12（ARM）：为任务 `index` 打开**每任务栈底护栏**：它运行期间 MPU 区域 0 指向

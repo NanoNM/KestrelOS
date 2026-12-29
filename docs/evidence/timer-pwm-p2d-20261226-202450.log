@@ -1,0 +1,5 @@
+﻿== Timer/PWM P2.6 寄存器级自测（7 条断言）编译验收：未实机运行 ==
+组合 features=platform-stm32h743,hal,selftest,board-xh-h743 rc=0
+组合 features=platform-stm32f405,hal,selftest,board-kestrel-f405 rc=0
+组合 features=platform-qemu-mps2-an386,hal,selftest,board-qemu-mock rc=0
+组合 features=platform-stm32h743,hal,app,board-xh-h743,app-pwm rc=0

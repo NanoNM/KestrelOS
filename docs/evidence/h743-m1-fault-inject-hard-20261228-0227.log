@@ -1,0 +1,20 @@
+===== probe-rs attach 尝试 1/3（selftest）=====
+================================
+02:27:41.916: Kestrel RTOS
+02:27:41.916: 架构：ARM Cortex-M7 / STM32H743IIT6 core board (SWD, HSE 8 MHz -> PLL 64 MHz)
+02:27:41.916: 里程碑 M1：启动成功
+02:27:41.916: ================================
+02:27:41.916: 里程碑 M2：节拍源已启动（1000 Hz）
+02:27:41.916: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+02:27:41.916: [m1-fault-inject] 触发 HardFault：先关掉 USGFAULTENA，再执行 UDF（故障升级）
+02:27:41.916: FAIL-FAST: HardFault：无法细分的故障（或由未处理的故障升级而来），内核已捕获并停机
+02:27:41.916:   CFSR          : 0x00010000
+02:27:41.916:   HFSR          : 0x40000000
+02:27:41.916:   DFSR          : 0x00000001
+02:27:41.916:   MMFAR         : 不可用（CFSR.MMARVALID=0）
+02:27:41.916:   BFAR          : 不可用（CFSR.BFARVALID=0）
+
+===== probe-rs attach 尝试 2/3（selftest）=====
+
+===== probe-rs attach 尝试 3/3（selftest）=====
+

@@ -78,11 +78,20 @@ static TICKS_PER_SECOND: AtomicU32 = AtomicU32::new(0);
 /// 不要在这里加入日志输出、回调分发或任何可能耗时的工作。
 #[inline]
 pub fn on_tick() {
+    // RT-02：分段剖析把「节拍自增」与「节拍事件发布」分开计时（仅 `rt-profile` 构建）。
+    #[cfg(feature = "rt-profile")]
+    let p_incr = crate::kernel::rtprof::stamp();
     let now = TICK_COUNT.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_TICK_TIME, p_incr);
     // 同时把这一拍发布到有界异步通道（`kernel::ipc::TICK_EVENTS`）。
     // 这是 ISR → 任务的非阻塞 IPC：队列满时显式丢弃并计数，绝不阻塞中断。
     // 它发生在这里而不是架构端口里，因此两个 ISA 共用同一语义。
+    #[cfg(feature = "rt-profile")]
+    let p_ipc = crate::kernel::rtprof::stamp();
     let _ = crate::kernel::ipc::publish_tick(now);
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_TICK_IPC, p_ipc);
 }
 
 /// K10 tickless：一次补记 `n` 拍（`n ≥ 1`）。用于空闲期间节拍定时器被重新编程为多拍后到期：

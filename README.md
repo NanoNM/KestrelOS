@@ -8,10 +8,12 @@
 
 <p align="center">
   从零编写的 Rust <code>no_std</code> 实时操作系统内核<br>
-  单核 · 静态内存 · 固定优先级抢占 · 有界异步 IPC · Cortex-M / RISC-V
+  单核 · 静态内存 · 固定优先级抢占 · 有界异步 IPC · Cortex-M / RISC-V<br>
+  <b>当前版本：v1.0.0「KestrelOS-SKYWARD 红隼RTOS-1.0-天际」</b>
 </p>
 
 <p align="center">
+  <img alt="Release: v1.0.0 SKYWARD" src="https://img.shields.io/badge/release-v1.0.0%20%C2%B7%20SKYWARD-blueviolet">
   <img alt="Language: Rust" src="https://img.shields.io/badge/language-Rust-orange">
   <img alt="no_std" src="https://img.shields.io/badge/no__std-yes-blue">
   <img alt="Targets" src="https://img.shields.io/badge/targets-thumbv7em%20%7C%20riscv32imac-informational">
@@ -24,6 +26,8 @@
 ## 简介
 
 KestrelOS 是一个从零编写的 Rust `no_std` 实时操作系统内核，面向资源受限的嵌入式设备，尤其是无人机飞控等实时控制场景。
+
+> **当前版本：`1.0.0` —— 「KestrelOS-SKYWARD 红隼RTOS-1.0-天际」**（2026-12-28，tag `v1.0-skyward`，分支 `KestrelOS1.0-SKYWARD`）。首个正式发布版本：双 ISA 内核、分层 HAL / Platform / Board / Driver、存储子系统、Flight Readiness M1 与 RT-02.4 实时性专项优化。变更见 [`CHANGELOG.md`](CHANGELOG.md) 的 `[1.0.0]`，验收快照见 [`STATUS.md`](STATUS.md)。
 
 内核提供：
 
@@ -57,18 +61,51 @@ KestrelOS 是一个从零编写的 Rust `no_std` 实时操作系统内核，面�
 | --- | --- | --- | --- |
 | QEMU mps2-an386 | Cortex-M4 | `platform-qemu-mps2-an386` | 内核功能、自测、应用运行 |
 | QEMU virt | RISC-V RV32IMAC | `platform-qemu-virt-riscv32` | 第二 ISA 内核回归、应用运行 |
-| STM32F407 | Cortex-M4F | `platform-stm32f407` | release/debug 实机自测、RTT、DWT 实时性探针 |
-| STM32H743 | Cortex-M7 | `platform-stm32h743` | release 实机验证、RTT、I2C1、BMP388 连续采样 |
+| STM32F407 | Cortex-M4F | `platform-stm32f407` | release/debug 实机自测、RTT、DWT 实时性探针（最近一次实机 109/109，12-27；M1 / RT-02.4 新增断言未在 F407 实机复测） |
+| STM32H743 | Cortex-M7 | `platform-stm32h743` | release 实机：默认 selftest **94/94**、`m1-selftest` **122/122**、`m1-soak` **123/123**、`rt-profile` **120/120**；I2C1 + BMP388、SPI3 + W25N01GV NAND、SPI3 DMA（轮询/中断 + D-Cache 一致性）、MPU Non-Cacheable、TIM PWM / 输入捕获 / 编码器 / 单脉冲、IWDG1 健康门控、HSE→PLL1 64 MHz 已实机验证；USART / EXTI / ADC / RTC 等已实现并编译通过（实机状态见 `docs/evidence/`，多数 `NOT VERIFIED`） |
 
 真实芯片验证使用 SEGGER J-Link、probe-rs 和 RTT。
 
 当前已完成的硬件验证包括：
 
-- **STM32F407：** 内核、调度和实时性实机验证。
+- **STM32F407：** 内核、调度和实时性实机验证（历史数据；M1 / RT-02.4 阶段板未接线，新增断言仅编译）。
 - **STM32F405：** HAL 相关自测及板级资源验证。
-- **STM32H743IIT6：** 启动、系统节拍、I2C1 和 BMP388 传感器连续采样验证。
+- **STM32H743IIT6：** 启动、系统节拍、I2C1 + BMP388 连续采样、SPI3 + W25N01GV NAND 读写、SPI3 DMA（轮询/中断）与 MPU Non-Cacheable、TIM PWM / 输入捕获 / 编码器 / 单脉冲、IWDG1 健康门控喂狗、RT-02.4 实时性测量。
 
 F407 的 DPS310 测试需要对应传感器实际连接；未连接传感器时的无应答不能作为驱动功能通过的证据。各平台的具体测试结论以 `STATUS.md` 和实机证据日志为准。
+
+### KestrelOS 1.0.0 发布说明（SKYWARD，2026-12-28）
+
+- **发布**：`1.0.0` —— 「KestrelOS-SKYWARD 红隼RTOS-1.0-天际」，tag `v1.0-skyward`，分支
+  `KestrelOS1.0-SKYWARD`。`Cargo.toml` / `Cargo.lock` 版本号 `0.1.0` → `1.0.0`；变更记录收编在
+  [`CHANGELOG.md`](CHANGELOG.md) 的 `[1.0.0] - 2026-12-28`。
+- **验收快照（H743 实机 @ `85eb8d8`，64 MHz，无 Cache）**：默认 selftest **94/94**、`m1-selftest`
+  **122/122**、`m1-soak` **123/123**（75 s，`err_permille=0`）、`rt-profile` **120/120**；
+  QEMU ARM **68/68**、QEMU RISC-V **36/36**；F407 / F405 编译通过、实机 `NOT VERIFIED`（板未接线）。
+- **实时性（RT-02.4）**：SysTick ISR 最长 **44 µs**、最长关中断 **13 µs**、1 kHz 抖动 **±3 µs**、
+  Tickless **0‰**；新增独立基准：纯 ISR→任务唤醒 **56 µs**、请求 API 往返 **130–167 µs**。记录见
+  [`docs/architecture/rt-02-optimization.md`](docs/architecture/rt-02-optimization.md)、
+  [`rt-02.4-audit.md`](docs/architecture/rt-02.4-audit.md)。
+- **Flight Readiness M1**：DMA/Cache 一致性（`dma_buffer` + MPU Non-Cacheable）、高精度时间
+  `kernel::hires` + tickless 相位修复、故障现场记录与 Bus/Usage/Hard 注入、`kernel::health` 心跳 +
+  IWDG1、栈告警 / 水位与 `mem-report.py`、`hal::device` 设备生命周期、TIMER-PWM 收尾。见
+  [`docs/architecture/flight-readiness-m1-completion.md`](docs/architecture/flight-readiness-m1-completion.md)、
+  [`timer-pwm-final-evidence.md`](docs/architecture/timer-pwm-final-evidence.md)。
+- **存储实机**：W25N01GV SPI NAND 在 H743 SPI3 上完成 ID / 擦 / 写 / 读回校验（**单文件记录**演示，
+  不是通用文件系统）；`src/storage/` 提供 SPI NOR + LittleFS、TF/SD + FAT32、NAND FTL + SEC-DED ECC +
+  坏块 / 磨损均衡、参数存储、统一 VFS。
+- **验收口径**：1.0 以**代码实现 + 目标编译（含 release）+ 静态检查**为基线；`COMPILE PASS` **不等于**
+  硬件验证通过，未上机的能力一律标 `NOT VERIFIED`。
+- **内核**：完全自研（调度 / 时间 / 同步 / IPC / 资源回收 / 栈护栏 / 保护域切片），双 ISA（ARMv7-M、
+  RV32IMAC）。逐项定级见 [`docs/architecture/kernel-1.0-report.md`](docs/architecture/kernel-1.0-report.md)。
+- **串口**：自建 `Read/Write` trait 已删除，三个实现统一走 `embedded-io`
+  （见 [`docs/architecture/embedded-io-report.md`](docs/architecture/embedded-io-report.md)）。
+- **存储**：独立 `src/storage/`。架构见
+  [`docs/architecture/storage-design.md`](docs/architecture/storage-design.md)，用法见
+  [`docs/architecture/vfs-usage.md`](docs/architecture/vfs-usage.md)。
+- **支持矩阵与审计**：[`docs/architecture/support-matrix.md`](docs/architecture/support-matrix.md)、
+  [`docs/architecture/audit.md`](docs/architecture/audit.md)。
+- **独立接入**：`examples/standalone-app/` 是一个独立 Cargo 应用，只依赖 `kestrel` 的公开 API。
 
 ## 快速开始
 
@@ -285,13 +322,16 @@ H743 BMP388 已完成真实芯片识别和连续温度、气压采样验证。�
 | --- | --- | --- |
 | CPU | Cortex-M4F | Cortex-M7 |
 | 芯片验证型号 | STM32F407VE | STM32H743IIT6 |
-| 系统时钟 | HSI 16 MHz | HSI 64 MHz |
+| 系统时钟 | HSE 8 MHz → PLL 168 MHz（默认） | HSE 8 MHz → PLL1 64 MHz（默认；HSE 失败有界回退 HSI 64 MHz） |
 | 节拍 | 1 kHz | 1 kHz |
 | 控制台 | SEGGER RTT | SEGGER RTT |
 | GPIO | GPIOA–GPIOI | GPIOA–GPIOK |
 | 平台目录 | `src/platform/stm32f4/` | `src/platform/stm32h743/` |
 
 平台时钟和外设能力应以实际初始化代码、芯片参考手册和实机证据为准，不应将尚未启用的 PLL、Cache 或外设能力描述为已完成。
+
+> **H7 400 MHz（VOS0）未实现**：`boards/XHH743/config.rs` 的 `CLOCK` 当前为 400 MHz 试验值，实机会回退到 64 MHz；
+> 1.0.0 的实测 / 回归统一用 `h743-clk64` feature 覆盖到 64 MHz（不改板级文件）。详见 `docs/architecture/rt-02-optimization.md`。
 
 端口实现记录：
 
@@ -301,7 +341,28 @@ H743 BMP388 已完成真实芯片识别和连续温度、气压采样验证。�
 
 ## 实时性实测
 
-STM32F407 release 构建已使用 DWT `CYCCNT` 进行第一批实时性测量。
+### STM32H743（RT-02.4，2026-12-28，64 MHz，无 Cache，release）
+
+> 口径：取**非 `rt-profile`** 的 `m1-selftest` 构建（打点构建只做分段归因）；静默窗口由采样任务在稳态
+> 退出前自读，排除 `task_create` / `task_delete_self` 两段非稳态路径；阈值按 `cycles_per_second` 换算。
+> 证据：[`docs/evidence/h743-rt02-m1selftest-122of122-20261228-1837.log`](docs/evidence/h743-rt02-m1selftest-122of122-20261228-1837.log)；
+> 方法与边界：[`docs/architecture/rt-02-optimization.md`](docs/architecture/rt-02-optimization.md) §9。
+
+| 指标 | 实测 | 目标 |
+| --- | --- | --- |
+| SysTick ISR 最长（静默窗口） | **44 µs**（2831 cycles） | < 50 µs ✅ |
+| 最长关中断（静默窗口） | **13 µs**（850 cycles） | < 15 µs ✅ |
+| 1 kHz Tick 抖动（n=300） | **±3 µs**（221 cycles） | ±5 µs ✅ |
+| Tickless 误差（75 s soak） | **0‰**（`err_permille=0`，`non_monotonic=0`） | ≤5‰ ✅ |
+| 纯 ISR→任务唤醒延迟（n=200，新基准） | **56 µs**（3587 / 3594 / 4688 cycles） | — |
+| 请求 API 往返（n=200，新基准） | **130 / 133 / 167 µs**（min / avg / max） | — |
+
+同轮其他实测：`m1-rt` 关中断 max **10 µs** / avg 4 µs；高优先级响应 max **50 µs**；
+10 kHz ISR 压力 `hits=2004 takes=2004 lost=0`；优先级反转等锁 495 µs；`tick_load` last / max 2807 / 3343 cycles。
+
+### STM32F407（历史数据）
+
+STM32F407 release 构建曾使用 DWT `CYCCNT` 做过第一批实时性测量（较早构建；M1 / RT-02.4 阶段板未接线，未复测）：
 
 | 指标 | 实测 |
 | --- | --- |
@@ -314,17 +375,17 @@ STM32F407 release 构建已使用 DWT `CYCCNT` 进行第一批实时性测量。
 
 尚未完整测量的项目包括：
 
-- 外部中断响应延迟。
-- 最长关中断时间和临界区时间。
-- 完整 WCET。
-- 高负载下的最坏调度延迟。
-- H743 实时性数据。
-- HSI 绝对时钟误差。
+- 完整 WCET（现有的是静默 / 稳态窗口的实测最大值，不是证明的上界）。
+- 高负载下的最坏调度延迟（10 kHz ISR 压力下唤醒延迟在 4.3k–7.9k cycles 之间波动，见 RT-02.4 文档）。
+- 外设引脚 → NVIC 的硬件传播延迟（已测「软件挂 NVIC」与「TIM3 更新中断」→ 任务的延迟）。
+- F407 / F405 的当前版本实测（本轮未接板）。
+- 小时级长期运行（已做 75 s soak；更长时间未做）。
 
 详细方法和原始日志见：
 
 - [F407 实时性测量](docs/realtime-measurements-f407.md)
 - [实时性分析与边界](docs/realtime.md)
+- [RT-02 / RT-02.4 优化记录](docs/architecture/rt-02-optimization.md)
 
 ## 硬边界与已知问题
 
@@ -338,7 +399,10 @@ KestrelOS 当前仍是持续开发中的 RTOS，不应将未实现或未验证�
 - 当前任务删除接口主要支持任务自删除。
 - 互斥锁尚无完整死锁检测和优先级天花板协议。
 - 通用非特权应用创建和 RISC-V U 模式仍有待完善。
-- 部分外设、驱动和平台组合尚未完成实机验证。
+- 部分外设、驱动和平台组合尚未完成实机验证（H7 的 USART / EXTI / ADC / RTC 等仍为 `NOT VERIFIED`）。
+- **H7 400 MHz（VOS0）未实现**：板级 `CLOCK` 设为 400 MHz 时回退 64 MHz；1.0.0 的实测口径为 64 MHz。
+- **任务销毁 `exit_current` 关中断约 62 µs**（回收全表扫描），不在 RT-02.4 的验收窗口内。
+- **D-Cache 默认不开**：需要逐驱动核对 DMA 一致性；M1 已提供 Non-Cacheable 区域与 `dma_buffer` 基础设施。
 
 完整缺陷、风险、缓解措施和修复计划见 [`docs/known-issues.md`](docs/known-issues.md)。
 
@@ -357,16 +421,21 @@ KestrelOS 当前仍是持续开发中的 RTOS，不应将未实现或未验证�
 - STM32F407、STM32H743 实机端口。
 - HAL / Board / Platform / Driver / Application 分层架构迁移。
 - H743 I2C1 与 BMP388 实机接入验证。
+- 存储子系统（SPI NOR + LittleFS、TF/SD + FAT32、NAND FTL + SEC-DED、参数存储、VFS）与 W25N01GV SPI NAND 实机读写。
+- Flight Readiness M1：DMA/Cache 一致性、高精度时间、故障处理、IWDG、设备生命周期、TIMER-PWM。
+- RT-02 / RT-02.4 实时性专项：SysTick ISR 最长 44 µs、最长关中断 13 µs、1 kHz 抖动 ±3 µs、Tickless 0‰。
+- 1.0.0 发布（tag `v1.0-skyward`，分支 `KestrelOS1.0-SKYWARD`）。
 
 ### 后续方向
 
 面向无人机飞控的后续阶段：
 
-- 时钟与系统性能优化。
-- SPI、DMA 和 IMU 驱动。
+- H7 400 MHz（VOS0）提频与时钟配置收尾（RT-02.7）。
+- 实时性余项：`exit_current` 关中断、高优先级响应口径、D-Cache 一致性。
+- SPI、DMA 与 IMU 驱动（含外设方向 DMA 扩展）。
 - PWM / DShot 与遥控输入。
-- 实时性证据补全。
-- 看门狗、failsafe 和参数存储。
+- 实时性证据补全（完整 WCET、小时级 soak、F407 / F405 接板复测）。
+- 看门狗、failsafe 与参数存储。
 - 飞控应用层。
 
 具体阶段、验收条件和进度以 [`docs/development-roadmap.md`](docs/development-roadmap.md) 为准。
@@ -376,32 +445,31 @@ KestrelOS 当前仍是持续开发中的 RTOS，不应将未实现或未验证�
 ```text
 src/
 ├── arch/                  CPU 架构端口
-│   ├── armv7m/
-│   └── riscv32/
-├── kernel/                通用内核
-│   ├── sched/
-│   ├── task/
-│   ├── ipc/
-│   ├── sync/
-│   └── timer/
+│   ├── armv7m/            Cortex-M：启动、异常、PendSV、MPU、fault
+│   └── riscv32/           RV32IMAC：启动、陷阱、PMP
+├── kernel/                通用内核（sched / task / ipc / sync / timer / tickless / tickstat / hires / health / rtprof / port / syscall ...）
 ├── hal/                   HAL 接口与平台适配
 ├── platform/              芯片与仿真平台实现
-│   ├── stm32f4/
-│   ├── stm32h743/
-│   ├── qemu_mps2_an386/
-│   └── qemu_virt_riscv32/
+│   ├── stm32f4/            F405 / F407
+│   ├── stm32h743/          H743
+│   ├── qemu_mps2_an386.rs
+│   └── qemu_virt_riscv32.rs
+├── storage/               存储子系统（块设备 / LittleFS / FAT32 / NAND FTL / VFS / 参数）
+├── selftest/              自测断言（内核 / m1 / rt02 / timer_pwm / m1_fault 等）
+├── critical.rs            critical-section 实现
 ├── rtt.rs                 RTT 协议
 ├── console.rs             控制台分发
 ├── runtime.rs             启动与运行时
 ├── tasks.rs               任务 API
-└── selftest.rs             内核自测
+└── selftest.rs             内核自测入口
 
 boards/                    Board 层
 drivers/                   Driver 层
 applications/              应用层与官方示例
-docs/                      架构、测试、端口、路线图和证据
+examples/                  独立 Cargo 示例（standalone-app）
+docs/                      架构、测试、端口、路线图和证据（docs/evidence/ 为实机/仿真日志）
 link/                      链接脚本
-scripts/                   实机测试脚本
+scripts/                   实机 / 测量脚本（hw.sh、rt02-measure.sh、mem-report.py、status.sh 等）
 run.sh                     QEMU 入口
 hw.sh                      实机入口
 ```
@@ -428,6 +496,13 @@ hw.sh                      实机入口
 | `docs/ipc.md` | IPC 语义和使用规则 |
 | `docs/how-rtos-works.md` | RTOS 原理说明 |
 | `KestrelOS_handover.md` | 项目交接与历史上下文 |
+| `docs/architecture/rt-02-optimization.md` | RT-02 / RT-02.4 实时性优化记录与验收（§9–§14） |
+| `docs/architecture/rt-02.4-audit.md` | RT-02.4 并发审计与不变式 I1–I7 |
+| `docs/architecture/rt-02-profile.md` | RT-02 第一阶段分段剖析报告 |
+| `docs/architecture/flight-readiness-m1-completion.md` | Flight Readiness M1 完成报告与未完成项 |
+| `docs/architecture/timer-pwm-final-evidence.md` | TIMER-PWM 最终证据索引 |
+| `docs/architecture/support-matrix.md` | 1.0 统一支持矩阵 |
+| `CHANGELOG.md` | 正式版本变更记录（当前 `[1.0.0]`） |
 
 ## 设计原则
 

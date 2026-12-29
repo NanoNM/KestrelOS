@@ -1,4 +1,4 @@
-﻿//! 架构无关的内核核心。
+//! 架构无关的内核核心。
 //!
 //! # 目录职责（本项目最重要的分层约束之一）
 //!
@@ -43,11 +43,14 @@
 //! 上被同一套自测套件验证（见 `src/selftest.rs` 与 `docs/`）。
 
 pub mod event;
+pub mod health;
+pub mod hires;
 pub mod ipc;
 pub mod mailbox;
 pub mod wait;
 pub mod percpu;
 pub mod port;
+pub mod rtprof;
 pub mod sched;
 pub mod sync;
 pub mod syscall;

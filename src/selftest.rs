@@ -1070,6 +1070,55 @@ extern "C" fn chain_mid_entry() -> ! {
 }
 
 // ---------------------------------------------------------------------------
+// 存储子系统自测（Task 4，纯内存介质；见 src/selftest_storage.rs）
+// ---------------------------------------------------------------------------
+#[cfg(feature = "storage")]
+#[path = "selftest_storage.rs"]
+mod storage_tests;
+#[cfg(all(feature = "hal", any(feature = "platform-stm32h743", feature = "platform-stm32f405", feature = "platform-stm32f407")))]
+mod timer_pwm_tests;
+/// Flight Readiness M1-1：H743 DMA/Cache 一致性与 SPI3 DMA 实机断言。
+#[cfg(all(feature = "hal", feature = "platform-stm32h743", feature = "m1-selftest"))]
+mod m1_tests;
+/// Flight Readiness M1-2：高精度时间（微秒时间基 + 1 kHz 周期统计，实机）。
+#[cfg(all(
+    feature = "hal",
+    feature = "m1-selftest",
+    any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+))]
+mod m1_time_tests;
+/// Flight Readiness M1-3：实时调度与中断（最长关中断 / 高优先级响应 / 优先级反转，实机）。
+#[cfg(all(
+    feature = "hal",
+    feature = "m1-selftest",
+    any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+))]
+mod m1_rt_tests;
+/// Flight Readiness M1-4：故障处理与系统保护（心跳门控/栈水位/故障记录，实机）。
+#[cfg(all(
+    feature = "hal",
+    feature = "m1-selftest",
+    any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+))]
+mod m1_fault_tests;
+/// Flight Readiness M1-6：设备与驱动生命周期（健康状态机，实机）。
+#[cfg(all(
+    feature = "hal",
+    feature = "m1-selftest",
+    any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+))]
+mod m1_dev_tests;
+/// RT-02：实时路径分段剖析（`rt-profile` 构建才有分段数据，只测量不判定优化达标）。
+#[cfg(all(
+    feature = "hal",
+    feature = "m1-selftest",
+    any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+))]
+mod rt02_tests;
+#[cfg(feature = "arch-armv7m")]
+mod irq_tests;
+
+// ---------------------------------------------------------------------------
 // 编排者
 // ---------------------------------------------------------------------------
 
@@ -2275,7 +2324,7 @@ fn check_hal_mock(tally: &mut Tally) {
     use crate::hal::dma::MemCopy;
     use crate::hal::irq::Controller;
     use crate::hal::mock::{MockDma, MockIrq, MockSpiBus};
-    use crate::hal::serial::{Read as _, Write as _};
+    use embedded_io::{Read as _, Write as _};
     use crate::hal::{
         self, DelayNs, I2c as _, InputPin, OutputPin, SpiBus as _, SpiDevice as _, StatefulOutputPin,
     };
@@ -2467,7 +2516,7 @@ fn check_hal_mock(tally: &mut Tally) {
                 // 板载器件表必须就是"用户确认的 1 条"：BMP388 @0x76。
                 let link_ok =
                     devs.len() == 1 && matches!(devs[0].link, DeviceLink::I2c { addr7: 0x76, .. });
-                let crate::board::BoardResources { i2c1 } = board.split();
+                let crate::board::BoardResources { i2c1, .. } = board.split();
                 let bus_ok = match i2c1.into_i2c_default() {
                     Ok(dev) => {
                         let r = dev.probe(0x76);
@@ -2582,7 +2631,7 @@ fn check_hal_mock(tally: &mut Tally) {
 ))]
 fn check_hal_stm32f4(tally: &mut Tally) {
     use crate::hal::dma::MemCopy as _;
-    use crate::hal::serial::{Read as _, Write as _};
+    use embedded_io::{Read as _, Write as _};
     use crate::hal::stm32f4::{DmaMem2Mem, DwtDelay, GpioInput, GpioOutput, I2c, IrqLine, Serial, Spi};
     use crate::hal::{
         self, DelayNs, HalError, I2c as _, InputPin as _, OutputPin as _, SharedI2c,
@@ -3995,10 +4044,14 @@ fn check_task_terminate(tally: &mut Tally) {
     KILL_REUSE_RAN.store(0, Ordering::Release);
     KILL_WAITER_GOT.store(0, Ordering::Release);
     let live0 = crate::tasks::live_task_count();
+    // 阶段诊断（2026-12-27）：F407 实机在 m34d 之后停住且看不到结论，
+    // 需要区分「卡在 T39 的哪一步」。每步一行，日志最后一行即最后完成的步骤。
+    crate::kprintln!("    [t39] 0 begin live={}", live0);
 
     // 1. victim：拿锁 → 阻塞在信号量。
     let created = crate::tasks::task_create(kill_helper_entry, "kill_victim", 512, 1usize as *mut u8, 3);
     let victim = crate::tasks::task_find("kill_victim").unwrap_or(usize::MAX);
+    crate::kprintln!("    [t39] 1 victim created={} idx={}", created, victim);
     let mut blocked = false;
     for _ in 0..20 {
         if KILL_STAGE.load(Ordering::Acquire) == 1 && sched::state_tag(victim) == "BLOCKED" {
@@ -4007,13 +4060,16 @@ fn check_task_terminate(tally: &mut Tally) {
         }
         sched::delay(1);
     }
+    crate::kprintln!("    [t39] 2 victim blocked={}", blocked);
     // 2. waiter：同样阻塞在 KILL_SEM（优先级更低，确保 victim 先排上）。
     let created_w = crate::tasks::task_create(kill_helper_entry, "kill_waiter", 512, 4usize as *mut u8, 2);
     let _ = created_w;
     for _ in 0..4 {
         sched::delay(1);
     }
+    crate::kprintln!("    [t39] 3 waiter created={}", created_w);
     let terminated = victim != usize::MAX && crate::tasks::task_terminate(victim);
+    crate::kprintln!("    [t39] 4 terminated={}", terminated);
     let st = crate::tasks::task_stats(victim);
     let retired = st.as_ref().map(|s| s.state == "DORMANT" && s.retired).unwrap_or(false);
     let lock_released = KILL_LOCK.owner().is_none();
@@ -4821,12 +4877,18 @@ extern "C" fn orch_entry() -> ! {
         let held_before_fault = crate::kernel::syscall::total_released_count() == 3;
         let lock_released = crate::kernel::syscall::user_mutex_owner(3).is_none()
             && crate::kernel::syscall::user_mutex_owner(4).is_none();
+        let (fk, fcfsr, _fhfsr, fmmfar, _fbfar, fpc) = crate::arch::armv7m::fault::last();
         crate::kprintln!(
-            "  [diag] unpriv_bad terminated={} faults={} last_addr={:#010x} lock3_released={}",
+            "  [diag] unpriv_bad terminated={} faults={} last_addr={:#010x} lock3_released={} fault_kind={}({}) cfsr={:#010x} mmfar={:#010x} stacked_pc={:#010x}",
             terminated,
             faults,
             addr,
-            lock_released
+            lock_released,
+            fk,
+            crate::arch::armv7m::fault::kind_name(fk),
+            fcfsr,
+            fmmfar,
+            fpc
         );
         // 系统在它被终止后仍运行到这里（T24 自身与之后 T23 的通过即是证据）。
         tally.check(
@@ -5003,6 +5065,53 @@ extern "C" fn orch_entry() -> ! {
     // HAL 门面（阶段 2）：mock 上的驱动无关代码（双 ISA；`embedded-hal` 1.0 trait + 自研串口/DMA/IRQ trait）。
     #[cfg(feature = "hal")]
     check_hal_mock(&mut tally);
+    // 存储子系统（Task 4）：纯内存介质（RamNor / RamSectorDevice / RamNand）上的行为自测。
+    #[cfg(feature = "storage")]
+    storage_tests::run(&mut tally);
+    // Timer/PWM（P2.6）：寄存器级自测（真实时钟/寄存器；不需要示波器）。
+    #[cfg(all(feature = "hal", any(feature = "platform-stm32h743", feature = "platform-stm32f405", feature = "platform-stm32f407")))]
+    timer_pwm_tests::run(&mut tally);
+    // Flight Readiness M1-1：DMA + Cache 一致性（H743 实机）。
+    #[cfg(all(feature = "hal", feature = "platform-stm32h743", feature = "m1-selftest"))]
+    m1_tests::run(&mut tally);
+    // Flight Readiness M1-2：高精度时间（实机）。
+    #[cfg(all(
+        feature = "hal",
+        feature = "m1-selftest",
+        any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+    ))]
+    m1_time_tests::run(&mut tally);
+    // Flight Readiness M1-3：实时调度与中断（实机）。
+    #[cfg(all(
+        feature = "hal",
+        feature = "m1-selftest",
+        any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+    ))]
+    m1_rt_tests::run(&mut tally);
+    // Flight Readiness M1-4：故障处理与系统保护（实机）。
+    #[cfg(all(
+        feature = "hal",
+        feature = "m1-selftest",
+        any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+    ))]
+    m1_fault_tests::run(&mut tally);
+    // Flight Readiness M1-6：设备与驱动生命周期（实机）。
+    #[cfg(all(
+        feature = "hal",
+        feature = "m1-selftest",
+        any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+    ))]
+    m1_dev_tests::run(&mut tally);
+    // RT-02：实时路径分段剖析（H743 实机；`rt-profile` 构建下才打印分段耗时）。
+    #[cfg(all(
+        feature = "hal",
+        feature = "m1-selftest",
+        any(feature = "platform-stm32h743", feature = "platform-stm32f407", feature = "platform-stm32f405")
+    ))]
+    rt02_tests::run(&mut tally);
+    // ARMv7-M 中断向量派发链路（软件挂起 NVIC，QEMU 可跑）。
+    #[cfg(feature = "arch-armv7m")]
+    irq_tests::run(&mut tally);
     // H1/H2/H3（仅 STM32F4 实机平台）：时钟树 / 回退 / DWT 校准。
     #[cfg(all(feature = "arch-armv7m", any(feature = "platform-stm32f405", feature = "platform-stm32f407")))]
     check_clock_tree(&mut tally);
@@ -5090,27 +5199,59 @@ extern "C" fn orch_entry() -> ! {
         m34d::check_reset(&mut tally);
         m34d::check_mode_rejected(&mut tally);
     }
-    // M3-4-D 实机断言（仅 STM32F4 + hal）：真实 DPS310（I2C1 @PB8/PB7，0x76）身份/校准/温度/压力。
+    // M3-4-D **驱动级硬件**断言（用户自测，默认不编译）：只有显式打开 `driver-hw-selftest`
+    // 才运行——需要板上真实 DPS310。系统必要功能自测（调度/内存/IPC/HAL/Timer-PWM …）不依赖
+    // 任何外部器件，没有传感器的板子不应因此判失败。
     #[cfg(all(
+        feature = "driver-hw-selftest",
         feature = "hal",
         feature = "arch-armv7m",
         any(feature = "platform-stm32f405", feature = "platform-stm32f407")
     ))]
     m34d::check_dps310_hw(&mut tally);
+    // 阶段诊断：明确区分「测试跑完」与「汇总开始」。实机若在这两行之间停住，
+    // 就能立刻判断是 T39/T40 挂起还是汇总/退出阶段的问题。
+    crate::kprintln!(
+        "  [stage] 测试完成（m34d 块结束）：passed={} total={}",
+        tally.passed,
+        tally.total
+    );
     // ---------------- T39（仅 ARM）：终止任意任务（KI-032）----------------
     #[cfg(feature = "arch-armv7m")]
-    check_task_terminate(&mut tally);
+    {
+        crate::kprintln!("  [stage] T39 task_terminate 开始");
+        check_task_terminate(&mut tally);
+        crate::kprintln!(
+            "  [stage] T39 task_terminate 结束：passed={} total={}",
+            tally.passed,
+            tally.total
+        );
+    }
 
     // ---------------- T40（仅 ARM）：非特权应用任务创建 API + 每任务数据区（KI-001）----------------
     #[cfg(feature = "arch-armv7m")]
-    check_unprivileged_app(&mut tally);
+    {
+        crate::kprintln!("  [stage] T40 unprivileged_app 开始");
+        check_unprivileged_app(&mut tally);
+        crate::kprintln!(
+            "  [stage] T40 unprivileged_app 结束：passed={} total={}",
+            tally.passed,
+            tally.total
+        );
+    }
 
     // H10 正向（仅 F405）：IWDG 启动 → 周期喂狗 → 校验没有意外复位。
     // **必须放在最后**：IWDG 启动后不能用软件停掉，之后的 selftest 只能靠喂狗保活（见汇总出口）。
     #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
     check_iwdg_feed(&mut tally);
 
+    // M1-4 正向（H743 + m1-selftest）：IWDG1 启动 → 健康门控喂狗 300 ms → 校验无意外复位。
+    // **必须放在最后**：IWDG 启动后不能用软件停掉，之后只能靠喂狗保活（见汇总出口）。
+    #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32h743", feature = "m1-selftest"))]
+    m1_fault_tests::check_iwdg_health_gated(&mut tally);
+
     // ---------------- 汇总与退出 ----------------
+    crate::kprintln!("  [stage] 汇总开始：passed={} total={}", tally.passed, tally.total);
     crate::kprintln!("{}", RULE_LIGHT);
     crate::kprintln!("{}", SelftestSummary { passed: tally.passed, total: tally.total });
     if tally.passed == tally.total {
@@ -5118,11 +5259,17 @@ extern "C" fn orch_entry() -> ! {
     } else {
         crate::kprintln!("{}", HAS_FAILURES);
     }
+    crate::kprintln!("  [stage] 汇总结束：即将退出");
     // 真实芯片上 IWDG 已被正向测试启动（不能软件停止）：结论打印后继续喂狗，而不是停机
     // （停机后 IWDG 超时会复位芯片，导致自测被反复重启）。QEMU/其它平台无此问题。
     #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32f405"))]
     if crate::iwdg_test::is_running() {
         crate::iwdg_test::keepalive()
+    }
+    // H743：M1-4 正向测试启动过 IWDG1 → 结论后必须持续喂狗（否则芯片被复位、自测反复重启）。
+    #[cfg(all(feature = "arch-armv7m", feature = "platform-stm32h743", feature = "m1-selftest"))]
+    if m1_fault_tests::iwdg_started() {
+        m1_fault_tests::iwdg_keepalive()
     }
     if tally.passed == tally.total {
         crate::console::exit(0)
@@ -5222,7 +5369,7 @@ pub fn start() -> ! {
 ))]
 mod m2 {
     use super::Tally;
-    use crate::hal::serial::{Read as _, Write as _};
+    use embedded_io::{Read as _, Write as _};
     use crate::hal::SharedSpiBus;
     use crate::hal::stm32f4::{
         DmaMem2Mem, DwtDelay, ExtiInput, GpioInput, GpioOutput, HardwareTimer, I2c, IrqLine, Serial,
@@ -6080,7 +6227,7 @@ mod m3 {
     use super::Tally;
     use crate::hal::stm32f4::{DmaMem2Mem, Serial, Spi};
     use crate::hal::HalError;
-    use crate::hal::serial::{Read as _, Write as _};
+    use embedded_io::{Read as _, Write as _};
     use crate::kernel::ipc::Timeout;
     use crate::platform::stm32f4::{clock, dma as dmadrv, spi as spidrv, uart as uartdrv};
     use crate::platform::{Pin, Port};
@@ -6844,7 +6991,7 @@ mod m34d {
     //! 测出来的行为就与真实器件不一致了。
 
     use super::Tally;
-    use crate::drivers::official::dps310::{
+    use crate::drivers::official::barometer::dps310::{
         calc, calib, regs, ChannelConfig, Coefficients, Config, ConfigError, Dps310, Error,
         Mode, Oversampling, PollPolicy, Rate,
     };
@@ -7531,7 +7678,7 @@ mod m34d {
         let degenerate_rejected = matches!(
             bad_cal.init(),
             Err(Error::Calibration(
-                crate::drivers::official::dps310::CalibrationError::DegenerateRead
+                crate::drivers::official::barometer::dps310::CalibrationError::DegenerateRead
             ))
         );
         let not_initialized = !bad_cal.is_initialized() && bad_cal.state().is_faulted();
@@ -7553,7 +7700,7 @@ mod m34d {
         let coef_not_ready = matches!(
             never_ready.init(),
             Err(Error::Calibration(
-                crate::drivers::official::dps310::CalibrationError::NotReady
+                crate::drivers::official::barometer::dps310::CalibrationError::NotReady
             ))
         ) && !never_ready.is_initialized();
 
@@ -7659,14 +7806,14 @@ mod m34d {
         let none_ready = matches!(
             dev.poll_raw(),
             Err(Error::NotReady(
-                crate::drivers::official::dps310::Activity::Temperature
+                crate::drivers::official::barometer::dps310::Activity::Temperature
             ))
         );
         set_ready(true, false);
         let temp_only = matches!(
             dev.poll_raw(),
             Err(Error::NotReady(
-                crate::drivers::official::dps310::Activity::Pressure
+                crate::drivers::official::barometer::dps310::Activity::Pressure
             ))
         );
         set_ready(true, true);
@@ -7692,7 +7839,7 @@ mod m34d {
         let idle_not_ready = matches!(
             idle.poll_raw(),
             Err(Error::NotReady(
-                crate::drivers::official::dps310::Activity::Sensor
+                crate::drivers::official::barometer::dps310::Activity::Sensor
             ))
         );
 
@@ -7718,14 +7865,14 @@ mod m34d {
         let stage1 = matches!(
             single.poll_raw(),
             Err(Error::NotReady(
-                crate::drivers::official::dps310::Activity::Temperature
+                crate::drivers::official::barometer::dps310::Activity::Temperature
             ))
         ) && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_MEASURE_TEMP;
         set_ready(true, false);
         let stage2 = matches!(
             single.poll_raw(),
             Err(Error::NotReady(
-                crate::drivers::official::dps310::Activity::Pressure
+                crate::drivers::official::barometer::dps310::Activity::Pressure
             ))
         ) && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_MEASURE_PRS;
         set_ready(true, true);
@@ -7788,7 +7935,7 @@ mod m34d {
         let timed_out = matches!(
             dev.read_raw(),
             Err(Error::Timeout(
-                crate::drivers::official::dps310::Activity::Temperature
+                crate::drivers::official::barometer::dps310::Activity::Temperature
             ))
         );
         // 预算 32 次：每轮读 1 次 0x08（最后一轮之后不再延时），因此读事务数 = 32（±1 的记账见下）
@@ -7801,7 +7948,7 @@ mod m34d {
         let pressure_timeout = matches!(
             dev.read_raw(),
             Err(Error::Timeout(
-                crate::drivers::official::dps310::Activity::Pressure
+                crate::drivers::official::barometer::dps310::Activity::Pressure
             ))
         );
         let pressure_polls = stub::reads() - reads_before2;
@@ -7825,7 +7972,7 @@ mod m34d {
         let single_timeout = matches!(
             single.read_raw(),
             Err(Error::Timeout(
-                crate::drivers::official::dps310::Activity::Temperature
+                crate::drivers::official::barometer::dps310::Activity::Temperature
             ))
         ) && (stub::get(regs::REG_MEAS_CFG) & regs::MEAS_CTRL_MASK) == regs::CTRL_MEASURE_TEMP;
 
@@ -7963,6 +8110,11 @@ mod m34d {
     /// 实机（F405 板）：DPS310 驱动读**真实器件**——身份、真实校准系数、初始化、温度/压力合理性、
     /// 连续 8 次采样的稳定性、`recover()` 幂等。
     ///
+    /// **归类（2026-12-27 负责人指示）**：这是**驱动级硬件自测**，由项目负责人/用户自行运行，
+    /// **不属于系统必要功能自测**。因此只有显式打开 `driver-hw-selftest` feature 才编译；
+    /// 没有 DPS310 的板子上 selftest 不应因"器件不在"失败（实测 F407 板无该器件 →
+    /// `identify failed: i2c bus error: no-ack` → 整轮自测拿不到结论行）。
+    ///
     /// 判据（全部来自真实硬件读数，常量只定"合理范围"）：
     /// - `identify()` 产品 ID 字段 == 0x00（修订号记录进日志，不参与判定）；
     /// - `init()` 成功，且读到的校准系数**不是**全 0（真实校准，不是伪造/默认值）；
@@ -7974,6 +8126,7 @@ mod m34d {
     /// 边界（如实）：本断言**不**验证错误注入（无法在实机上安全制造 I2C 故障，且禁止扫描其它地址）；
     /// 错误路径由 mock 断言 `m34d.bus_error` / `m34d.not_ready` / `m34d.timeout` 覆盖。
     #[cfg(all(
+        feature = "driver-hw-selftest",
         feature = "arch-armv7m",
         any(feature = "platform-stm32f405", feature = "platform-stm32f407")
     ))]

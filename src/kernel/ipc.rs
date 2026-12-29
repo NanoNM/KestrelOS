@@ -1,4 +1,4 @@
-﻿//! 有界异步 IPC：固定容量环形队列 + 阻塞/超时 + ISR 安全。
+//! 有界异步 IPC：固定容量环形队列 + 阻塞/超时 + ISR 安全。
 //!
 //! # 语义（第一版）
 //!
@@ -131,6 +131,14 @@ pub struct Queue<const CAP: usize, const WORDS: usize> {
     /// 累计入队/出队条数（诊断/自测用，无锁递增，可能被读取者看到滞后值）。
     sent: AtomicU32,
     received: AtomicU32,
+    /// 是否**出现过接收方**（`try_receive` 被调用过一次即为 true）。
+    ///
+    /// RT-02：`publish_tick` 用它在"没有任何消费者"时跳过整个发送路径。以前每拍都把 tick
+    /// 塞进 8 条容量的队列、塞满后每拍走一次"满 → 丢弃计数"分支，实测占节拍中断的 ~10.7%
+    /// （1034/9692 周期）而**没有**任何任务会读它。语义影响：消费者**从未**碰过这个队列时
+    /// 不再积压 8 条陈旧 tick 事件（消费者一碰，`try_receive` 就会把标志置起，从下一拍起恢复
+    /// "每拍一条"的既有语义）。测试 `ipc.isr_tick_events` 先 `try_receive` 清空再计数，因此不受影响。
+    consumer_seen: AtomicBool,
 }
 
 // SAFETY: 见模块文档"并发模型"：所有元数据与消息体访问都在临界区内；`Queue`
@@ -150,7 +158,26 @@ impl<const CAP: usize, const WORDS: usize> Queue<CAP, WORDS> {
             full_events: AtomicU32::new(0),
             sent: AtomicU32::new(0),
             received: AtomicU32::new(0),
+            consumer_seen: AtomicBool::new(false),
         }
+    }
+
+    /// 是否已有接收方使用过本队列（RT-02：节拍事件通道的"有无消费者"判据）。
+    #[inline]
+    pub fn has_consumer(&self) -> bool {
+        self.consumer_seen.load(Ordering::Relaxed)
+    }
+
+    /// RT-02 快速判据：现在还有没有**可能**收下一条消息。
+    ///
+    /// `false` = 队列已满**且**没有任何任务在等接收 —— 这时发送必然失败、也唤不醒任何人，
+    /// 中断里不必走完整发送路径（临界区 + 写消息 + 唤醒检查）。
+    /// 用 `Relaxed` 读：它只是"值得一试吗"的提示，判定为真时仍会走完整的 `try_send`，
+    /// 判定为假时最坏只是把一条本来就发不出去的消息按丢弃处理（与队列满的语义一致）。
+    #[inline]
+    pub fn can_accept_fast(&self) -> bool {
+        self.count.load(Ordering::Relaxed) < CAP as u32
+            || self.recv_waiters.load(Ordering::Relaxed) != 0
     }
 
     /// 容量（条数）。
@@ -237,6 +264,8 @@ impl<const CAP: usize, const WORDS: usize> Queue<CAP, WORDS> {
 
     /// 非阻塞接收。空时返回 `Empty`。
     pub fn try_receive(&self, out: &mut [u32; WORDS]) -> Result<(), RecvError> {
+        // RT-02：只要有接收方碰过这个队列，就视为"有消费者"（节拍事件发布据此放行）。
+        self.consumer_seen.store(true, Ordering::Relaxed);
         let mut woke = None;
         let result = port::critical(|| {
             if self.count.load(Ordering::Relaxed) == 0 {
@@ -472,6 +501,9 @@ impl<const CAP: usize, const WORDS: usize> Default for Queue<CAP, WORDS> {
 pub static TICK_EVENTS: Queue<8, 1> = Queue::new();
 
 /// 节拍事件因队列满被丢弃的次数。
+///
+/// RT-02.4：只有节拍中断写它（`publish_tick` / `publish_skipped` 都在中断里），
+/// 所以用普通读-算-写即可（原来是 `fetch_add`，每次一条 `ldrex/strex`）。
 static TICK_DROPS: AtomicU32 = AtomicU32::new(0);
 
 /// 读取节拍事件丢弃次数。
@@ -484,12 +516,35 @@ pub fn tick_dropped() -> u32 {
 ///
 /// 返回是否成功入队。失败只会计入 [`tick_dropped`]，不阻塞、不 panic ——
 /// 中断路径不允许有不受控行为。
+///
+/// **RT-02 快速路径**（两条，都只读标志、不关中断、不写队列）：
+///
+/// 1. 没有任何接收方用过本通道（[`Queue::has_consumer`] == false）→ 直接返回 `false`，
+///    不计丢弃（本来就没有消费者）；
+/// 2. 队列已满且没有等待接收的任务（[`Queue::can_accept_fast`] == false）→ 计一次丢弃后返回
+///    `false`，不走完整发送路径（也已满，`try_send` 同样只会丢弃）。
+///
+/// 实测（64 MHz 无 Cache，`rt-profile`）：完整发送 1034 周期/拍 → 快速路径 ~30 周期/拍。
+/// 语义不变：队列有空位时照常入队，队列满时照常计入 [`tick_dropped`]。
 #[inline]
 pub fn publish_tick(tick: u32) -> bool {
+    if !TICK_EVENTS.has_consumer() {
+        return false;
+    }
+    if !TICK_EVENTS.can_accept_fast() {
+        TICK_DROPS.store(
+            TICK_DROPS.load(Ordering::Relaxed).wrapping_add(1),
+            Ordering::Relaxed,
+        );
+        return false;
+    }
     match TICK_EVENTS.try_send(&[tick]) {
         Ok(()) => true,
         Err(_) => {
-            TICK_DROPS.fetch_add(1, Ordering::Relaxed);
+            TICK_DROPS.store(
+                TICK_DROPS.load(Ordering::Relaxed).wrapping_add(1),
+                Ordering::Relaxed,
+            );
             false
         }
     }

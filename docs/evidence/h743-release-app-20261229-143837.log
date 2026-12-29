@@ -1,0 +1,19 @@
+================================
+14:38:34.181: Kestrel RTOS
+14:38:34.181: 架构：ARM Cortex-M7 / STM32H743IIT6 core board (SWD, HSE 8 MHz -> PLL 64 MHz)
+14:38:34.181: 里程碑 M1：启动成功
+14:38:34.181: ================================
+14:38:34.181:   [diag] h7_high_speed_failed acr=0x00000037 d3cr=0x0000c000
+14:38:34.181:   [diag] h7_flash_64mhz acr_before=0x00000037 want=0x00000112 acr_after=0x00000012
+14:38:34.181: 里程碑 M2：节拍源已启动（1000 Hz）
+14:38:34.181: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+14:38:34.181: ================================================
+14:38:34.181: Kestrel 应用固件（FreeRTOS 风格 task_create API）
+14:38:34.181: 应用目录：applications/   板级：xh-h743 (STM32H743IIT6, 8 MHz HSE -> PLL1 64 MHz, RTT console)
+14:38:34.181: ================================================
+14:38:34.181: [baro] BMP388 @0x76 目标配置: Config { pressure_osr: X4, temperature_osr: X2, rate: Hz50, filter: Coeff3, mode: Normal, poll: PollPolicy { max_attempts: 100, interval_us: 100 } }
+14:38:34.181: [baro] BMP388 识别成功 CHIP_ID=0x50
+14:38:34.181: [baro] 温度: 31.15 °C | 气压: 102345.26 Pa
+14:38:34.653: [baro] 温度: 31.18 °C | 气压: 102354.40 Pa
+14:38:35.577: [baro] 温度: 31.17 °C | 气压: 102352.04 Pa
+14:38:36.614: [baro] 温度: 31.17 °C | 气压: 102351.77 Pa

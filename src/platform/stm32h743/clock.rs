@@ -215,6 +215,93 @@ pub const VOS_SCALE_1: u32 = 0b11;
 const FLASH_ACR: u32 = 0x5200_2000;
 const ACR_LATENCY_MASK: u32 = 0xF;
 const ACR_WRHIGHFREQ_SHIFT: u32 = 4;
+/// `FLASH_ACR.PRFTEN`（bit8）：Flash 预取（64 位取指流水）。复位默认关。
+const ACR_PRFTEN: u32 = 1 << 8;
+
+/// RT-02（取指配置）：打开 `FLASH_ACR.PRFTEN`（预取），**不改**等待周期与电压档。
+///
+/// 返回回读结果（`true` = 预取已生效）。
+///
+/// 为什么这是安全的：预取只是让 Flash 接口提前把下一条 64 位取指读进来，不改变任何可见状态；
+/// 等待周期（`LATENCY`）的调整涉及 VOS/时钟树，属于 RT-02.7 的工作，**不在这里动**。
+/// 64 MHz、`LATENCY=7`（复位默认）下，取指是节拍路径的主要瓶颈之一：内核代码在 Flash 上，
+/// 每条指令都要吃等待周期；预取 + I-Cache（见 `cache::enable_icache_only`）之后才不受此限。
+pub fn enable_flash_prefetch() -> bool {
+    let acr = rd(FLASH_ACR);
+    if acr & ACR_PRFTEN == 0 {
+        wr(FLASH_ACR, acr | ACR_PRFTEN);
+    }
+    rd(FLASH_ACR) & ACR_PRFTEN != 0
+}
+
+/// 读回 `FLASH_ACR`（诊断/验收用）。
+pub fn flash_acr() -> u32 {
+    rd(FLASH_ACR)
+}
+
+// ---------------------------------------------------------------------------
+// RT-02.4：64 MHz 下的 Flash 取指参数（`FLASH_ACR` 的 LATENCY / WRHIGHFREQ / PRFTEN）
+// ---------------------------------------------------------------------------
+//
+// # 为什么这是"实时性优化"而不是"换个时钟"
+//
+// 复位默认 `FLASH_ACR = 0x0000_0037`：`LATENCY = 7` 个等待周期、`WRHIGHFREQ = 3`
+// （对应 AXI > 185 MHz 的一档）、预取关闭。这组值是**为了 400 MHz 预留的**，而本板实际运行在
+// `HCLK = 64 MHz`、`VOS = SCALE3` —— 于是**每一条从 Flash 取来的指令都在等 7 个周期**，
+// 内核里所有代码（SysTick、PendSV、临界区、`ldrex/strex` 前后的指令流）统统按 8 倍慢速取指。
+//
+// 这解释了 RT-02 之前的两个"反直觉"结论：
+// - 打开 **I-Cache 没有收益**：Cache 行本身仍要按 7 个等待周期从 Flash 取（一次故障填行要
+//   等 8×行字数），热路径没有被"提前"喂饱；
+// - 打开 **D-Cache 只有 −12%**：指令取指这条主干成本没有变化。
+//
+// # 取值依据（RM0433 §4.3.8「Flash latency requirements」）
+//
+// - `VOS = SCALE3`（复位默认，`PWR_D3CR.VOS = 0b01`）时：`HCLK ≤ 45 MHz → LATENCY = 1`、
+//   `45 < HCLK ≤ 70 MHz → LATENCY = 2`；本板 `HCLK = 64 MHz` → **2**（取 2 已是表上要求的最小
+//   合法值，不需要更高）；
+// - `WRHIGHFREQ`：`AXI ≤ 90 MHz → 1`（复位默认 3 是 >185 MHz 那一档，只影响写/擦，不影响读，
+//   但也没有理由留着）；
+// - `PRFTEN = 1`：打开 128 位取指流水，与上面的等待周期配合才有效。
+//
+// # 安全性
+//
+// 等待周期只允许"不低于表上要求"，这里取下限值（2）而不是更激进的值；写后**回读校验**。
+// 拿不到期望值时返回 `false` 且不改其它寄存器（调用方只记录诊断，不因此停机）。
+// 实机验证：全部自测（含 119 项 `m1-selftest` + soak）在改后照旧通过，且节拍/关中断指标下降
+// 见 `docs/architecture/rt-02-optimization.md`。
+
+/// `HCLK = 64 MHz`、`VOS = SCALE3` 下的 Flash 等待周期（RM0433：45 < HCLK ≤ 70 → 2）。
+pub const FLASH_LATENCY_64MHZ: u32 = 2;
+/// `AXI = 64 MHz` 下的 `WRHIGHFREQ`（`AXI ≤ 90 MHz` 档）。
+pub const FLASH_WRHIGHFREQ_64MHZ: u32 = 1;
+
+/// 按 64 MHz 的实际频率重设 `FLASH_ACR`（LATENCY / WRHIGHFREQ / PRFTEN），返回是否已生效。
+///
+/// 必须在时钟树稳定在 64 MHz 之后、且不高于该频率时调用（本仓库只在 `h743-flash-tune`
+/// feature 打开、且时钟方案为 64 MHz 非高频路径时调用）。
+pub fn tune_flash_for_64mhz() -> bool {
+    let acr = rd(FLASH_ACR);
+    let want = (acr & !(ACR_LATENCY_MASK | (0x3 << ACR_WRHIGHFREQ_SHIFT)))
+        | (FLASH_LATENCY_64MHZ & ACR_LATENCY_MASK)
+        | ((FLASH_WRHIGHFREQ_64MHZ & 0x3) << ACR_WRHIGHFREQ_SHIFT)
+        | ACR_PRFTEN;
+    if want != acr {
+        wr(FLASH_ACR, want);
+    }
+    // SAFETY: 屏障指令无内存副作用：保证新的等待周期对后续取指立刻生效。
+    unsafe { core::arch::asm!("dsb", "isb", options(nostack, preserves_flags)) };
+    let got = rd(FLASH_ACR);
+    crate::kprintln!(
+        "  [diag] h7_flash_64mhz acr_before={:#010x} want={:#010x} acr_after={:#010x}",
+        acr,
+        want,
+        got
+    );
+    (got & ACR_LATENCY_MASK) == FLASH_LATENCY_64MHZ
+        && ((got >> ACR_WRHIGHFREQ_SHIFT) & 0x3) == FLASH_WRHIGHFREQ_64MHZ
+        && got & ACR_PRFTEN != 0
+}
 
 const CR_HSION: u32 = 1 << 0;
 const CR_HSIRDY: u32 = 1 << 2;
@@ -445,10 +532,40 @@ pub fn info() -> ClockInfo {
     }
 }
 
+/// APB1/APB2 定时器计数时钟（RM0433 §8.5：APB 预分频 ≠ 1 时定时器时钟 = 2×PCLK）。
+///
+/// 运行时读 `D2CFGR` 的 APB1/APB2 预分频位与 `info()` 的 PCLK 值换算，不查常量表。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TimerClocks {
+    /// APB1 定时器计数时钟（TIM2..TIM7、TIM12..TIM14）。
+    pub apb1_timer_hz: u32,
+    /// APB2 定时器计数时钟（TIM1/TIM8/TIM15..17）。
+    pub apb2_timer_hz: u32,
+}
+
+/// 读回 APB1/APB2 定时器计数时钟。
+pub fn timer_clocks() -> TimerClocks {
+    let d2 = rd(RCC_D2CFGR);
+    let info = info();
+    let p1 = apb_presc((d2 >> 4) & 0x7);
+    let p2 = apb_presc((d2 >> 8) & 0x7);
+    TimerClocks {
+        apb1_timer_hz: if p1 == 1 {
+            info.pclk1_hz
+        } else {
+            info.pclk1_hz * 2
+        },
+        apb2_timer_hz: if p2 == 1 {
+            info.pclk2_hz
+        } else {
+            info.pclk2_hz * 2
+        },
+    }
+}
+
 /// I2C 外设实例。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum I2cClockInstance {
-    I2c1,
+pub enum I2cClockInstance {    I2c1,
     I2c2,
     I2c3,
     I2c4,

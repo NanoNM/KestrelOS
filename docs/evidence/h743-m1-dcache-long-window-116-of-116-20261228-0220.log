@@ -1,0 +1,249 @@
+===== probe-rs attach 尝试 1/3（selftest）=====
+================================
+02:20:17.826: Kestrel RTOS
+02:20:17.826: 架构：ARM Cortex-M7 / STM32H743IIT6 core board (SWD, HSE 8 MHz -> PLL 64 MHz)
+02:20:17.826: 里程碑 M1：启动成功
+02:20:17.826: ================================
+02:20:17.826: 里程碑 M2：节拍源已启动（1000 Hz）
+02:20:17.826: M2：本平台无宿主参考时钟，跳过时序数值对比（节拍源已启动）
+02:20:17.826: --------------------------------
+02:20:17.826: 自测套件
+02:20:17.826:   [通过] sched.priority_order
+02:20:17.826:   延时精度     : 实测 5 tick（期望 5）
+02:20:17.826:   [通过] sched.delay_accuracy
+02:20:17.826:   轮转观测     : A=13269 B=14766，窗口内切换 9 次
+02:20:17.826:   [通过] sched.round_robin_fairness
+02:20:17.826:   [通过] sched.time_slice_preempts
+02:20:17.826:   [通过] ipc.full_returns_full_without_overwrite
+02:20:17.826:   [通过] ipc.empty_returns_empty
+02:20:17.826:   [通过] ipc.immediate_timeout
+02:20:17.826:   延时精度     : 实测 3 tick（期望 3）
+02:20:17.826:   [通过] ipc.blocking_timeout_accuracy
+02:20:17.826:   [通过] ipc.blocking_receive_woken_by_sender
+02:20:17.826:   [通过] sched.wake_preempts_lower_priority
+02:20:17.826:   节拍通道     : 取出 3 / 丢弃 0
+02:20:17.826:   [通过] ipc.isr_tick_events
+02:20:17.826:   [通过] ipc.blocking_send_woken_by_receiver
+02:20:17.826:   [通过] ipc.close_wakes_blocked_receiver
+02:20:17.826:   [通过] ipc.operations_on_closed_queue_fail
+02:20:17.826:   [通过] sync.semaphore_timeout
+02:20:17.826:   [通过] sync.semaphore_give_wakes
+02:20:17.826:   [通过] sync.semaphore_counting
+02:20:17.826:   [通过] sync.mutex_inherits_priority
+02:20:17.826:   [通过] sync.pi_prevents_inversion
+02:20:17.826:   [通过] sync.mutex_handoff_releases_cleanly
+02:20:17.826:   [通过] sync.mutex_chained_inheritance
+02:20:17.826:   [通过] sync.mutex_chained_handoff_restores
+02:20:17.826:   [diag] unpriv exit_code=Some(58391) report=Some(20909) capture_len=Some(12) blocked_obs=true owner_orch=true held=true released=true waiter1=true gate4=true lock1_free=true waiter_sem=true sem_given=true sem_drained=true waiter_q=true q_sent=true q_drained=true
+02:20:17.826:   [通过] m7.unprivileged_task_syscalls
+02:20:17.826:   [diag] unpriv_bad terminated=true faults=1 last_addr=0x20000000 lock3_released=true fault_kind=5(MemManage(task)) cfsr=0x00000082 mmfar=0x20000000 stacked_pc=0x080275d2
+02:20:17.826:   [通过] m7.fault_terminates_unprivileged_task
+02:20:17.826:   [diag] task_create created=true param_seen=0x5a too_big_rejected=true tasks=18
+02:20:17.826:   [通过] api.task_create_with_param
+02:20:17.826:   [diag] set_priority armed=true lowered=true preempted=true restored=true prio_ok=true
+02:20:17.826:   [通过] api.set_self_priority_preempts
+02:20:17.826:   [diag] delay_periodic rounds=5 period=4 total=20 expected=20 last_err=0
+02:20:17.826:   [通过] api.delay_periodic_no_drift
+02:20:17.826:   [diag] task_stats app_param idx=16 state=BLOCKED prio=2 eff=2 stack=34/1024 guard=true switches_out=2
+02:20:17.826:   [diag] task_stats self idx=0 state=RUNNING prio=7 eff=7 stack=378/1536 guard=true switches_out=48
+02:20:17.826:   [通过] api.task_stats_snapshot
+02:20:17.826:   [diag] delete created=true lock_taken=true exited=true slot=17 lock_released=true tracked=8->9 live=17->17 reuse_create=true reuse_slot=17 slot_reused=true stack_reused=true pool_bits=2 live_now=18
+02:20:17.826:   [通过] api.task_delete_reuse
+02:20:17.826:   [diag] stack_classes cleared=true created=true classes_ok=true caps=256/512/1024 found=3 ran=true distinct=true used_during=0x000015 freed=3 used_after=0x000000 small_freed=true medium_freed=true large_freed=true retired_ok=true live=16
+02:20:17.826:   [通过] api.stack_size_classes
+02:20:17.826:   [diag] notification created=true armed=true count=3 bits=0xb timed_out_ticks=3 cleared=true done=true invalid_ok=true retired=true live_back=true
+02:20:17.826:   [通过] api.task_notification
+02:20:17.826:   [diag] k8 rec_ok=true to_held=true to_timeout ok=true ticks=3 prio_restored=true released=true rec_timeout ok=true ticks=3 depth_intact=true released=true immediate_ok=true
+02:20:17.826:   [通过] api.recursive_mutex_and_lock_timeout
+02:20:17.826:   [diag] timer svc=16 svc_registered=true registered=true p_started=true o_started=true periodic_fires=3 oneshot_fires=1 cb_ctx_is_service=true param=0x42 periodic_ok=true oneshot_ok=true stopped_ok=true reset_left=3 reset_ok=true stop_requested=true svc_gone=true service_cleared=true
+02:20:17.826:   [通过] api.software_timer
+02:20:17.826:   [diag] cpu_time created=true running=true elapsed=10 spin_delta=10 orch_delta_while_sleeping=0 spin_ok=true retired=true stable_after_retire=true same_entry=true live_back=true
+02:20:17.826:   [通过] api.task_cpu_time
+02:20:17.826:   [diag] fpu created=true/true a_ok=true b_ok=true fpu_frame_saves=14 ctrl_readback=0x6 a_switches=6 b_switches=6
+02:20:17.826:   [通过] api.fpu_context_saved_on_switch
+02:20:17.826:   [diag] tickless suspends=1 credited=20 max_bulk=20 delay20_elapsed=20 delay1_elapsed=1 ok=true
+02:20:17.826:   [通过] api.tickless_idle
+02:20:17.826:   [diag] task_guard created=true api=true stack_lower=0x240215a8 region0_enabled=true rbar=0x24021580 expect_base=0x24021580 rasr=0x10080009 cleared_for_orch=true ok=true
+02:20:17.826:   [通过] m7.per_task_stack_guard
+02:20:17.826:   [diag] tick_load measured=true samples=100 last=6293 max=14716 budget=64000 overruns=0 ok=true
+02:20:17.826:   [通过] kernel.tick_load_measured
+02:20:17.826:   [diag] m3_event open=true try_all=true try_any=true try_miss=true wait_any=true wait_miss=true wait_clear=true bit_api=true ok=true
+02:20:17.826:   [通过] api.event_group
+02:20:17.826:   [diag] m3_mailbox empty=true post1=true full=true take1=true take_empty=true post2=true post_full=true take2=true counters=true ok=true
+02:20:17.826:   [通过] api.mailbox
+02:20:17.826:   [diag] m3_percpu capacity=1 cpu_id=0 ok=true
+02:20:17.826:   [通过] kernel.percpu_single_core
+02:20:17.826:   [通过] m1.clock_spec_validation
+02:20:17.826:   [diag] h7_clock src=HsePll sysclk=64000000 cpu=64000000 h=64000000 p1=64000000 p2=64000000 high_speed=false hserdy=true pllrdy=true sws_pll=true pllsrc_hse=true divm1=1 divn1=31 divp1=3 rge=3 divp1en=true vos=1 acr=0x00000037 cr=0x03034025 cfgr=0x0000001b pllckselr=0x00000012 pllcfgr=0x0001000c pll1divr=0x0101061f d1cfgr=0x00000000 d2cfgr=0x00000000 fallback=true restored=true avg=63507 nominal=64000 dev_permille=-7 ok=true
+02:20:17.826:   [通过] m7h.clock_hse_pll
+02:20:17.826:   [diag] h7_i2c inst=i2c1 scl=PB6 sda=PB7 af=4 kernel_hz=64000000 timingr_100k=0x1095a49e timingr_400k=0x009a3859 cr1_100k=0x00000001 cr1_400k=0x00000001 isr_100k=0x00000001 isr_400k=0x00000001 init_ok=true cfg_ok=true idle_ok=true clock_ok=true distinct_ok=true ok=true
+02:20:17.826:   [通过] m7h.i2c_config
+02:20:17.826:   [diag] h7_i2c_data addr=0x76 reg=0x00 rd=[0x50, 0x03] device=true ident=0x50 data_ok=true (diag)
+02:20:17.826:   [diag] h7_i2c_transfer inst=i2c1 scl=PB6 sda=PB7 addr=0x76 probe=ok write=ok write_read=ok read=ok recover=ok burst_ok=true counts=10,10 device=true ident=0x50 data_ok=true op_ok=true clean_ok=true recover_ok=true isr_after=0x00000001,0x00000001 ok=true
+02:20:17.826:   [通过] m7h.i2c_transfer
+02:20:17.826:   [diag] h7_hal gpio_ok=true dup_reject=true i2c_ok=true dup_i2c_reject=true probe=ok chip_id=0x50 board_delay_ok=true delay_cycles=64048 delay_nominal=64000 ok=true
+02:20:17.826:   [通过] m7h.hal_stm32h743
+02:20:17.826:   [diag] m3_hal_block spin_to=true spin_ok=true fast_ok=true fast_dt=0 later_ok=true later_dt=3 to_ok=true to_dt=3 modes=true ok=true
+02:20:17.826:   [通过] hal.wait_semantics
+02:20:17.826:   [diag] board_driver board=true(xh-h743 (STM32H743IIT6, 8 MHz HSE -> PLL1 64 MHz, RTT console)) drv=true(js=Ok(JedecId { manufacturer: 0, memory_type: 0, capacity: 0 }); mock bus, NOT a real device) ok=true
+02:20:17.826:   [diag] ownership pin_claim=true periph_claim=true stream_claim=true irq_claim=true shared_spi=true shared_i2c=true ok=true
+02:20:17.826:   [diag] hal_mock spi=true spidev=true i2c=true uart=true gpio=true delay=true dma_irq=true delay_ns=2250000 ok=true
+02:20:17.826:   [通过] hal.mock_traits
+02:20:17.826:   [通过] timer.channel_claim_exclusive
+02:20:17.826:   [通过] timer.channel_claim_bounds
+02:20:17.826:   [通过] timer.instance_lease_refcount
+02:20:17.826:   [通过] timer.pwm_multi_channel_and_conflict
+02:20:17.826:   [通过] timer.pwm_second_channel_freq_mismatch_busy
+02:20:17.826:   [通过] timer.pwm_duty_bounds
+02:20:17.826:   [通过] timer.pwm_close_releases
+02:20:17.826:   [通过] timer.one_pulse_completes
+02:20:17.826:   [通过] timer.p3_config_primitives
+02:20:17.826:   [通过] timer.p4_dead_time_encoding
+02:20:17.826:     [p4] TIM1 before=false dtg=Some(128) on=true after=true after2=true bit15=1 off=false bdtr_after=0x00008C80
+02:20:17.826:     [p4] TIM4 非高级：set_dead_time_ticks=false dtg=None set_main_output=false
+02:20:17.826:   [通过] timer.p4_advanced_gating
+02:20:17.826:     [p4-dma] up=true/true cc=true/true dier_on=0x0300 dier_off=0x0000 dcr=0x00000500 dmar_readback=0x00000000（DMAR 不参与判定）
+02:20:17.826:   [通过] timer.p4_dma_bits
+02:20:17.826:   [通过] timer.p3b_handles
+02:20:17.826:     [center] edge_arr=63999 center_arr=31999 f=1000 back=63999 r=true
+02:20:17.826:   [通过] timer.pwm_center_alignment
+02:20:17.826:     [polar] hi=true lo=true mask_lo=0x2 dis=true mask_off=0x0 en=true mask_on=0x2
+02:20:17.826:   [通过] timer.pwm_polarity_roundtrip
+02:20:17.826:     [break] b0=0xC80 on=true b1=0x3CB0 off=true b2=0xC80
+02:20:17.826:   [通过] timer.p4_break_config
+02:20:17.826:     [sweep] 请求=1 Hz 实际=1 Hz PSC=0 ARR=63999999 CCR=4294967 误差=0‰
+02:20:17.826:     [sweep] 请求=50 Hz 实际=50 Hz PSC=0 ARR=1279999 CCR=64000 误差=0‰
+02:20:17.826:     [sweep] 请求=400 Hz 实际=400 Hz PSC=0 ARR=159999 CCR=120000 误差=0‰
+02:20:17.826:     [sweep] 请求=1000 Hz 实际=1000 Hz PSC=0 ARR=63999 CCR=16000 误差=0‰
+02:20:17.826:     [sweep] 请求=20000 Hz 实际=20000 Hz PSC=0 ARR=3199 CCR=1600 误差=0‰
+02:20:17.826:     [sweep] 请求=200000 Hz 实际=200000 Hz PSC=0 ARR=319 CCR=288 误差=0‰
+02:20:17.826:   [通过] timer.pwm_frequency_sweep
+02:20:17.826:     [irq-diag] running=true uif_start=false uif_loop=false nvic_on=true prio=0x80 nvic_pend=false
+02:20:17.826:     [irq] reg=true dup_rejected=true cfg=true arm=true hw_hits=8 sw_hits=11 isr_count=11 quiet_after_stop=true unreg=true
+02:20:17.826:     [irq] primask_was=0x0（恢复原状态）
+02:20:17.826:   [通过] timer.irq_path_executes
+02:20:17.826:     [dir] up0=true set_down=true down=true set_up=true up=true cms_refuse=true
+02:20:17.826:   [通过] timer.count_direction
+02:20:17.826:     [rollback] arr0=63999 psc0=0 bad=(true,true) arr1=63999 psc1=0 resync=true arr2=63999 f2=1000
+02:20:17.826:   [通过] timer.pwm_reconfig_rollback
+02:20:17.826:     [dma-real] cfg=true transfer=true ndtr=0 ccr1=400 (期望 400)
+02:20:17.826:   [通过] timer.p4_dma_real_transfer
+02:20:17.826:     [uev] cfg=true saw_uif=true clear_works=true | cnt 0→36 psc=63 arr=64 cr1=0x5 sr=0x1F
+02:20:17.826:   [通过] timer.update_event_occurs
+02:20:17.826:     [cache] step0 enter
+02:20:17.826:     [cache] step1 state ic=false dc=false
+02:20:17.826:     [cache] step2 mut ptr=0x2401d560
+02:20:17.826:     [cache] step3 writing
+02:20:17.826:     [cache] step4 written
+02:20:17.826:     [cache] step5 cleaned
+02:20:17.826:     [cache] icache=false dcache=false line=32B align32=true addr=0x2401d520 in_axi_sram=true dma_accessible=true dtcm_rejected=true axi_accepted=true clean_kept=true
+02:20:17.826:   [通过] m1.h743_cache_and_region
+02:20:17.826:     [spi-dma] 轮询 ID = FF FF EF AA 21
+02:20:17.826:     [spi-dma] DMA  ID = FF FF EF AA 21（应与轮询逐字节相同）
+02:20:17.826:     [spi-dma] 连续 64 次 DMA：errors=0 mismatches=0 streams_off_after=true
+02:20:17.826:   [通过] m1.h743_spi3_dma_real
+02:20:17.826:     [spi-dma] 恢复：spi_still_works=true same_as_baseline=true streams_off=true
+02:20:17.826:   [通过] m1.h743_spi3_dma_recovery
+02:20:20.287:     [spi-dma] 故障注入(错误请求号): timeout=true streams_off=true dma_bits_off=true cr2_zero=true recovered=true | dev(state=Online ok=71 err=1 timeout=1)
+02:20:20.287:   [通过] m1.h743_spi3_dma_timeout_injection
+02:20:20.287:     [spi-dma] 中断模式: ok=true mismatches=0 irq_hits 0->8 streams_off=true dma_bits_off=true irq_not_pending=true recovered=true
+02:20:20.287:   [通过] m1.h743_spi3_dma_irq
+02:20:20.287:   [通过] m1.device_monitor_w25n01gv
+02:20:20.287:     [cache] dcache 窗口: icache false->true->false dcache false->true->false mismatch=0 errs=0/16 streams_off=true
+02:20:20.287:   [通过] m1.h743_dcache_dma_consistency
+02:20:20.287:     [m1-time] micros: avail=true cps=64000000 samples=159 non_monotonic=0 el_us=3003 cyc_us=3021 diff_us=18 tol_us=80 lost_sync=0
+02:20:20.287:   [通过] m1.hires_micros_monotonic
+02:20:20.561:     [m1-time] 1kHz: done=true count=299 exec_cycles(min/avg/max)=1893/1970/1966 jitter_cycles(min/avg_abs/max)=-3407/672/3407 missed=0
+02:20:20.561:     [m1-time] ISR->task 唤醒延迟(us): samples=300 min/avg/max=109/116/164（cps=64000000，H743/H4 实测）
+02:20:20.561:     [m1-time] 换算(us): exec_max=30 jitter_max_abs=53 lat_max=164
+02:20:20.561:   [通过] m1.hires_1khz_period_stats
+02:20:22.076:     [m1-time] accuracy: span_ticks=1500 dt_ticks=1500 tick_us=1500000 dwt_us=1499982 micros_us=1500000 tick_ppm=12 micro_err_permille=0 lost_sync=0
+02:20:22.076:   [通过] m1.tick_and_micro_accuracy
+02:20:22.334:     [m1-rt] irq_off: samples=1808 max_cycles=3320 (51.0 us) avg=15 us tick_budget_cycles=64000
+02:20:22.334:   [通过] m1.irq_off_max_time
+02:20:22.483:     [m1-rt] hi_prio: done=true samples=200 latency_cycles(min/avg/max)=4353/7250/7270 = 68/113/113 us
+02:20:22.483:   [通过] m1.hi_prio_wake_latency
+02:20:22.859:     [m1-rt] periph_irq(TIM3 ~2ms): armed=true done=true samples=200 latency_cycles(min/avg/max)=6457/6457/6458 = 100/100/100 us tick_hz=1000000 period_ticks=2000 unreg=true
+02:20:22.859:   [通过] m1.periph_irq_wake_latency
+02:20:23.135:     [m1-rt] isr_stress(TIM3 ~10kHz): armed=true hits=2004 takes=2004 lost=0 max_wake_latency=6311 cycles (98 us) tick_hz=1000000 period_ticks=100 unreg=true
+02:20:23.135:   [通过] m1.isr_wake_no_loss_pressure
+02:20:23.135:     [m1-rt] inversion: created(true,true,true) low_taken=true done=true hi_wait_cycles=34526 (539 us) mid_spin=2000 us
+02:20:23.135:   [通过] m1.priority_inversion_bounded
+02:20:23.753:     [m1-fault] health: slots=(0,1) healthy_feeds=30/30 refused_after=46/60 stale_at_tick=44 a_beats=30 b_beats=88 accepted=44 refused_total=46 空闲任务喂狗对照=60/60拍都会喂
+02:20:23.753:   [通过] m1.health_heartbeat_gate
+02:20:23.753:     [m1-fault] stack: live_tasks=16 max_usage=33% worst=orch (518/1536 words) guard_all_ok=true
+02:20:23.753:   [通过] m1.stack_watermark_report
+02:20:23.753:     [m1-fault] stack_alarm: created=true started=true live_tasks=17 alarms=1 first=m1_stack_hog(246/256)
+02:20:23.753:   [通过] m1.stack_alarm_threshold
+02:20:23.753:     [m1-fault] fault_record: kind_before=0 name=none
+02:20:23.753:   [通过] m1.fault_record_api
+02:20:23.753:     [m1-dev] state_machine: online=true deg1=true deg2=true offline=true still_offline=true back_online=true degraded_again=true cleared=true stats(ok=3 err=4 timeout=2 consec=0 recover=1/2)
+02:20:23.753:   [通过] m1.device_health_state_machine
+02:20:23.753:     [cache] 长窗口收尾: icache true->false dcache true->false
+02:20:23.753:   [通过] m1.h743_dcache_long_window
+02:20:23.753:     [irq-path] irq=31 registered=true hits=1 pending_after=false unregistered=true
+02:20:23.753:   [通过] arch.irq_dispatch_path
+02:20:23.753:   [diag] m34_lock_timeout created=true held=true timed_out=true timeouts=1 contention=1 released=true reacquired=true retired=true ok=true
+02:20:23.753:   [通过] m34.lock_timeout
+02:20:23.753:   [diag] m34_shared_slot empty_before=true first=true second_rejected=true value_ok=true child_done=true child_saw=true retired=true ok=true
+02:20:23.753:   [通过] m34.shared_slot
+02:20:23.753:   [diag] m34_device_health new=true ok=true err=true ready=true reset=true ok=true
+02:20:23.753:   [通过] m34.device_health
+02:20:23.753:   [diag] m34_spi_cs_orphan bus=true t1=true orphan1=true hist1=true stats1=true t2=true orphan_same=true hist2=true t3=true orphan_b=true hist_b=true ok=true
+02:20:23.753:   [通过] m34.spi_cs_orphan
+02:20:23.753:   [diag] m34_spi_lock_timeout held=true timed_out=true no_cs_effect=true counted=true released=true ok_after=true retired=true ok=true
+02:20:23.753:   [通过] m34.spi_lock_timeout
+02:20:23.753:   [diag] m34_i2c_recover rec1=true state1=true fail1=true fail2=true rec2=true state2=true lock_free=true tx_ok=true ok=true
+02:20:23.753:   [通过] m34.i2c_recover
+02:20:23.753:   [diag] m34d_identity bad_id=true no_config_written=true faulted=true good=true revision_agnostic=true ready=true ok=true
+02:20:23.753:   [通过] m34d.identity
+02:20:23.753:   [diag] m34d_reg_rw init1=true bytes1=true init2=true bytes2=true init3=true bytes3=true ok=true
+02:20:23.753:   [通过] m34d.reg_rw
+02:20:23.753:   [diag] m34d_burst_read init_ok=true raw_ok=true sample_ok=true negative_raw=true negative_temp=true ok=true
+02:20:23.753:   [通过] m34d.burst_read
+02:20:23.753:   [diag] m34d_calib_decode base_ok=true ext_ok=true zero_rejected=true ones_rejected=true se_ok=true ext_fields=true ok=true
+02:20:23.753:   [通过] m34d.calib_decode
+02:20:23.753:   [diag] m34d_raw24 max_ok=true min_ok=true minus_one=true zero=true mid_ok=true ok=true
+02:20:23.753:   [通过] m34d.raw24
+02:20:23.753:   [diag] m34d_temperature v1=Some(20000) v2=Some(20000) half_pos=Some(63) half_neg=Some(-63) odd_c0=Some(20500) out_of_range=true zero_kt=true ok=true
+02:20:23.753:   [通过] m34d.temperature
+02:20:23.753:   [diag] m34d_pressure v1=Some(101299) v2=Some(101299) v5=Some(101299) c00_only=Some(101325) out_of_range=true zero_kp=true ok=true
+02:20:23.753:   [通过] m34d.pressure
+02:20:23.753:   [diag] m34d_precision rounded=Some(101299) truncating_would_give=false same_1x_8x=true overflow_bounded=true ok=true
+02:20:23.753:   [通过] m34d.precision
+02:20:23.753:   [diag] m34d_config_validation default_ok=true too_slow=true bad_interval=true bad_attempts=true short_budget=true single_busy=true new_rejected=true no_bus=true ok=true
+02:20:23.753:   [通过] m34d.config_validation
+02:20:23.753:   [diag] m34d_init_sequence init_ok=true coef_ok=true id_ok=true ready=true recover_ok=true degenerate_rejected=true not_initialized=true coef_not_ready=true ok=true
+02:20:23.753:   [通过] m34d.init_sequence
+02:20:23.753:   [diag] m34d_bus_error identify_bus=true faulted=true recovered=true init_bus=true init_ok=true read_bus=true ok=true
+02:20:23.753:   [通过] m34d.bus_error
+02:20:23.753:   [diag] m34d_not_ready init_ok=true none_ready=true temp_only=true both_ready=true idle_init=true idle_not_ready=true single_init=true stage1=true stage2=true stage3=true ok=true
+02:20:23.753:   [通过] m34d.not_ready
+02:20:23.753:   [diag] m34d_timeout init_ok=true timed_out=true polls=32 bounded_polls=true pressure_timeout=true pressure_polls=33 single_init=true single_timeout=true single_ok=true ok=true
+02:20:23.753:   [通过] m34d.timeout
+02:20:23.753:   [diag] m34d_reset init_ok=true timed_out=true reset_ok=true reset_wrote=true waited=true reinit_ok=true ok=true
+02:20:23.753:   [通过] m34d.reset
+02:20:23.753:   [diag] m34d_mode_rejected rejected=true not_ready_state=true reset_ok=true ok=true
+02:20:23.753:   [通过] m34d.mode_rejected
+02:20:23.753:   [stage] 测试完成（m34d 块结束）：passed=113 total=113
+02:20:23.753:   [stage] T39 task_terminate 开始
+02:20:23.753:     [t39] 0 begin live=16
+02:20:23.753:     [t39] 1 victim created=true idx=16
+02:20:23.753:     [t39] 2 victim blocked=true
+02:20:23.753:     [t39] 3 waiter created=true
+02:20:23.753:     [t39] 4 terminated=true
+02:20:23.753:   [diag] task_terminate created=true blocked=true terminated=true retired=true lock_released=true live=16->17->18 waiter_got=true dead_not_woken=true reuse_idx=16 victim_idx=16 reuse_ran=true killed_ready=true never_ran=true idle_idx=1 idle_protected=true ok=true
+02:20:23.753:   [通过] api.task_terminate_other
+02:20:23.753:   [stage] T39 task_terminate 结束：passed=114 total=114
+02:20:23.753:   [stage] T40 unprivileged_app 开始
+02:20:23.753:   [diag] unpriv_app created=true flagged=true ran=true magic=0x5a5aa5a5 second=0x12345678 state=READY faults=1 faddr=0x20000000 terminated=true retired=true ok=true
+02:20:23.753:   [通过] m7.unprivileged_app_api
+02:20:23.753:   [stage] T40 unprivileged_app 结束：passed=115 total=115
+02:20:23.808:     [m1-fault] iwdg(H743): started=true expect_ms=1000 pr_rb=3 rlr_rb=999 sr=0x0 health_gated_feeds=30/30 refused=0 cause_before=Software cause_after=Software
+02:20:23.808:   [通过] m1.h743_iwdg_health_gated_feed
+02:20:23.808:   [stage] 汇总开始：passed=116 total=116
+02:20:23.808: --------------------------------
+02:20:23.808:   自测结果     : 116/116 通过
+02:20:23.808: 自测结论：全部通过
+02:20:23.808:   [stage] 汇总结束：即将退出
+

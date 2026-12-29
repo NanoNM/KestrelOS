@@ -24,12 +24,46 @@
 #[cfg(feature = "board-kestrel-f405")]
 #[path = "examples/baro_logger.rs"]
 mod baro_logger;
+
+/// F405 板 PWM 演示（TIM3 四通道 PC6..PC9）：`app` + `app-pwm` + `board-kestrel-f405`。
+#[cfg(all(feature = "board-kestrel-f405", feature = "app-pwm"))]
+#[path = "examples/pwm_f4_app.rs"]
+mod pwm_f4_app;
 // #[path = "examples/example.rs"]
 // mod example;
 
 #[cfg(feature = "board-xh-h743")]
 #[path = "examples/xhh7app.rs"]
 mod xhh7app;
+
+#[cfg(all(feature = "board-xh-h743", feature = "app-imu1"))]
+#[path = "examples/icm426xx.rs"]
+mod icm426xx;
+
+/// W25N01GV（SPI3）实机读写演示：`app` + `app-nand` + `board-xh-h743` + `storage-nand`。
+#[cfg(all(feature = "board-xh-h743", feature = "app-nand"))]
+#[path = "examples/nand_file_app.rs"]
+mod nand_file_app;
+
+/// PA3 PWM 输出演示（示波器验收用）：`app` + `app-pwm` + `board-xh-h743`。
+#[cfg(all(feature = "board-xh-h743", feature = "app-pwm"))]
+#[path = "examples/pwm_pa3_app.rs"]
+mod pwm_pa3_app;
+#[cfg(all(feature = "board-xh-h743", feature = "app-pwm-multi"))]
+#[path = "examples/pwm_multi_app.rs"]
+mod pwm_multi_app;
+#[cfg(all(feature = "board-xh-h743", feature = "app-pwm-adv"))]
+#[path = "examples/pwm_adv_app.rs"]
+mod pwm_adv_app;
+#[cfg(all(feature = "board-xh-h743", feature = "app-timer-ic"))]
+#[path = "examples/timer_ic_app.rs"]
+mod timer_ic_app;
+#[cfg(all(feature = "board-xh-h743", feature = "app-timer-encoder"))]
+#[path = "examples/timer_encoder_app.rs"]
+mod timer_encoder_app;
+#[cfg(all(feature = "board-xh-h743", feature = "app-timer-onepulse"))]
+#[path = "examples/timer_onepulse_app.rs"]
+mod timer_onepulse_app;
 
 use crate::board::Board;
 use crate::tasks::*;
@@ -72,7 +106,10 @@ pub fn main(board: Board) -> ! {
     };
 
     // XH-H743：板级器件表里 `driver == "bmp388"` 的条目给出 7 位地址（0x76）。
-    #[cfg(feature = "board-xh-h743")]
+    #[cfg(all(
+        feature = "board-xh-h743",
+        not(any(feature = "app-nand", feature = "app-pwm", feature = "app-pwm-multi", feature = "app-pwm-adv", feature = "app-timer-ic", feature = "app-timer-encoder", feature = "app-timer-onepulse"))
+    ))]
     let baro_addr: Option<u8> = {
         let mut found = None;
         for spec in board.devices() {
@@ -87,12 +124,76 @@ pub fn main(board: Board) -> ! {
     };
 
     let resources = board.split();
-    #[cfg(feature = "board-kestrel-f405")]
+    #[cfg(all(feature = "board-kestrel-f405", not(feature = "app-pwm")))]
     let crate::board::BoardResources { i2c1, .. } = resources;
+    #[cfg(all(feature = "board-kestrel-f405", feature = "app-pwm"))]
+    let crate::board::BoardResources {
+        i2c1,
+        pwm_pc6,
+        pwm_pc7,
+        pwm_pc8,
+        pwm_pc9,
+        ..
+    } = resources;
     // XH-H743（board-xh-h743）：最小路径只做 I2C1，起一个 BMP388 任务（`examples/xhh7app.rs`）。
     #[cfg(feature = "board-xh-h743")]
-    let crate::board::BoardResources { i2c1 } = resources;
-    #[cfg(feature = "board-xh-h743")]
+    let crate::board::BoardResources {
+        i2c1,
+        spi1,
+        spi3,
+        spi4,
+        pwm_pa3,
+        pwm_pa0,
+        pwm_pa1,
+        pwm_pa2,
+        pwm_adv_tim1,
+        timer_ic,
+        timer_encoder,
+        timer_onepulse,
+    } = resources;
+    #[cfg(all(feature = "board-xh-h743", feature = "app-timer-ic"))]
+    {
+        let _ = (i2c1, spi3);
+        if !timer_ic_app::start(timer_ic) {
+            crate::kprintln!("!! timer_ic_app 任务创建失败");
+            crate::console::halt()
+        }
+    }
+    #[cfg(all(feature = "board-xh-h743", feature = "app-timer-encoder"))]
+    {
+        let _ = (i2c1, spi3);
+        if !timer_encoder_app::start(timer_encoder) {
+            crate::kprintln!("!! timer_encoder_app 任务创建失败");
+            crate::console::halt()
+        }
+    }
+    #[cfg(all(feature = "board-xh-h743", feature = "app-timer-onepulse"))]
+    {
+        let _ = (i2c1, spi3);
+        if !timer_onepulse_app::start(timer_onepulse) {
+            crate::kprintln!("!! timer_onepulse_app 任务创建失败");
+            crate::console::halt()
+        }
+    }
+    #[cfg(all(feature = "board-xh-h743", feature = "app-pwm"))]
+    {
+        let _ = (i2c1, spi3);
+        if !pwm_pa3_app::start(pwm_pa3) {
+            crate::kprintln!("!! pwm_pa3_app 任务创建失败");
+            crate::console::halt()
+        }
+    }
+    #[cfg(all(feature = "board-xh-h743", feature = "app-pwm", feature = "app-pwm-multi"))]
+    compile_error!("同一固件只能选一个 PWM 演示（app-pwm 与 app-pwm-multi 互斥）");
+    #[cfg(all(feature = "board-xh-h743", feature = "app-pwm-multi"))]
+    {
+        let _ = (i2c1, spi3);
+        if !pwm_multi_app::start(pwm_pa0, pwm_pa1, pwm_pa3) {
+            crate::kprintln!("!! pwm_multi_app 任务创建失败");
+            crate::console::halt()
+        }
+    }
+    #[cfg(all(feature = "board-xh-h743", not(any(feature = "app-nand", feature = "app-pwm", feature = "app-pwm-multi", feature = "app-pwm-adv", feature = "app-timer-ic", feature = "app-timer-encoder", feature = "app-timer-onepulse"))))]
     match baro_addr {
         Some(addr7) => {
             if !xhh7app::start(i2c1, addr7) {
@@ -102,13 +203,57 @@ pub fn main(board: Board) -> ! {
         }
         None => crate::kprintln!("[app] Board 器件表里没有 bmp388 条目，跳过气压计任务"),
     }
+
+    #[cfg(all(feature = "board-xh-h743", feature = "app-imu1"))]
+    {
+        if !icm426xx::start(spi1, spi4) {
+            crate::kprintln!("!! ICM42688 任务创建失败");
+            crate::console::halt()
+        }
+    }
+
+    // W25N01GV 演示：只用 SPI3（PC10/PC11/PB2 + 片选 PA15），I2C1 保持未消费。
+    #[cfg(all(feature = "board-xh-h743", feature = "app-nand"))]
+    {
+        let _ = i2c1;
+        if !nand_file_app::start(spi3) {
+            crate::kprintln!("!! nand_file_app 任务创建失败");
+            crate::console::halt()
+        }
+    }
+    #[cfg(all(feature = "board-xh-h743", not(feature = "app-nand")))]
+    let _ = spi3;
+    #[cfg(all(feature = "board-xh-h743", not(any(feature = "app-pwm", feature = "app-pwm-multi"))))]
+    let _ = (pwm_pa3, pwm_pa0, pwm_pa1, pwm_pa2);
+    #[cfg(all(feature = "board-xh-h743", feature = "app-pwm-adv"))]
+    {
+        let _ = (i2c1, spi3);
+        if !pwm_adv_app::start(pwm_adv_tim1) {
+            crate::kprintln!("!! pwm_adv_app 任务创建失败");
+            crate::console::halt()
+        }
+    }
+    #[cfg(all(feature = "board-xh-h743", not(feature = "app-pwm-adv")))]
+    let _ = pwm_adv_tim1;
+    #[cfg(all(feature = "board-xh-h743", not(any(feature = "app-timer-ic", feature = "app-timer-encoder", feature = "app-timer-onepulse"))))]
+    let _ = (timer_ic, timer_encoder, timer_onepulse);
+    #[cfg(all(feature = "board-xh-h743", feature = "app-pwm", not(feature = "app-pwm-multi")))]
+    let _ = (pwm_pa0, pwm_pa1, pwm_pa2);
     // 两个 Board 以外的构建（QEMU mock 等）：资源拆分后保持未使用，
     // 不初始化任何外设（不占引脚、不写寄存器）。
     #[cfg(not(any(feature = "board-kestrel-f405", feature = "board-xh-h743")))]
     let _ = resources;
 
     // M3-4-D：F405 板上起一个气压计任务（I2C1 资源 + Board 器件表里的地址）。
-    #[cfg(feature = "board-kestrel-f405")]
+    #[cfg(all(feature = "board-kestrel-f405", feature = "app-pwm"))]
+    {
+        let _ = (i2c1, baro_addr);
+        if !pwm_f4_app::start(pwm_pc6, pwm_pc7, pwm_pc8, pwm_pc9) {
+            crate::kprintln!("!! pwm_f4_app 任务创建失败");
+            crate::console::halt()
+        }
+    }
+    #[cfg(all(feature = "board-kestrel-f405", not(feature = "app-pwm")))]
     match baro_addr {
         Some(addr7) => {
             if !baro_logger::start(i2c1, addr7) {

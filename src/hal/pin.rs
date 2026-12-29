@@ -1,4 +1,4 @@
-//! 平台无关的**资源占用注册表**（M1.2 资源所有权）：保证同一物理引脚 / 同一外设实例同一时刻
+﻿//! 平台无关的**资源占用注册表**（M1.2 资源所有权）：保证同一物理引脚 / 同一外设实例同一时刻
 //! 只有一个所有者。
 //!
 //! 这是运行期防线（类型层防线是"句柄 `!Copy` + 消费式转换"，见
@@ -19,7 +19,7 @@
 //!
 //! 单核假设：`AtomicU32` 位图只提供单核内互斥；SMP 需要跨核互斥约定（M1.2 不实现）。
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use super::HalError;
 
@@ -126,8 +126,14 @@ pub enum PeripheralKind {
     Usart,
     /// I2C（I2C1..I2C3）。
     I2c,
-    /// 硬件定时器（TIM2..TIM5；实例序号 = `timer::Instance::index()`）。
+    /// 硬件定时器（TIM1..TIM8；实例序号 = `timer::Instance::index()`）。
+    ///
+    /// **通道**级占用见 [`ChannelClaim`]：同一实例的 4 个通道可分别占用（共享 PSC/ARR）。
     Timer,
+    /// ADC（ADC1；1.0 P2 新增。实例序号 0 = ADC1）。
+    Adc,
+    /// RTC（RTC 备份域；1.0 P2 新增。只有一个实例，序号 0）。
+    Rtc,
 }
 
 impl PeripheralKind {
@@ -137,6 +143,8 @@ impl PeripheralKind {
             PeripheralKind::Usart => 1,
             PeripheralKind::I2c => 2,
             PeripheralKind::Timer => 3,
+            PeripheralKind::Adc => 4,
+            PeripheralKind::Rtc => 5,
         }
     }
 }
@@ -144,7 +152,7 @@ impl PeripheralKind {
 /// 每类外设的实例数量上限（STM32F4：SPI/SPI2/SPI3、USART1..3、I2C1..3 都是 3 个；Timer 4 个）。
 const PERIPHERALS_PER_KIND: u8 = 8;
 
-static PERIPHERAL_CLAIMED: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+static PERIPHERAL_CLAIMED: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
 
 /// 一次**外设实例**占用；`!Copy`/`!Clone`，`Drop` 释放。
 ///
@@ -201,6 +209,169 @@ impl PeripheralClaim {
             PERIPHERAL_CLAIMED[kind.index()].fetch_and(!(1u32 << instance), Ordering::AcqRel);
         }
     }
+}
+
+/// 每个定时器实例的通道数（TIM1..TIM8 都按 4 个比较/捕获通道计）。
+pub const TIMER_CHANNELS_PER_INSTANCE: u8 = 4;
+
+/// 定时器**通道**级占用位图：每个实例一个 `u32`，bit0..bit3 = CH1..CH4。
+///
+/// 为什么需要它：`PeripheralClaim`（按实例）只保证「一个实例一个所有者」，
+/// 但 PWM/捕获/比较是**按通道**使用同一实例的（同一实例的多个通道共享 PSC/ARR）。
+/// 多通道共享周期的实现必须先能判断「这个通道是否已被别人拿走」，否则会出现
+/// 静默改别人占空比/覆写 CCMR 字段的情况。
+static CHANNEL_CLAIMED: [AtomicU32; PERIPHERALS_PER_KIND as usize] =
+    [const { AtomicU32::new(0) }; PERIPHERALS_PER_KIND as usize];
+
+/// 一次**定时器通道**占用；`!Copy`/`!Clone`，`Drop` 释放登记位（**不**碰硬件）。
+#[derive(Debug)]
+pub struct ChannelClaim {
+    inst: u8,
+    channel: u8,
+}
+
+impl ChannelClaim {
+    /// 占用 `inst`（0 基实例号，与 `PeripheralKind::Timer` 同一编号）的 `channel`（0..=3）。
+    ///
+    /// 越界、或该通道已被占用 → `Err(HalError::Config)`。
+    pub fn claim(inst: u8, channel: u8) -> Result<ChannelClaim, HalError> {
+        if inst >= PERIPHERALS_PER_KIND || channel >= TIMER_CHANNELS_PER_INSTANCE {
+            return Err(HalError::Config);
+        }
+        let bits = &CHANNEL_CLAIMED[inst as usize];
+        let mask = 1u32 << channel;
+        let mut cur = bits.load(Ordering::Acquire);
+        loop {
+            if cur & mask != 0 {
+                return Err(HalError::Config);
+            }
+            match bits.compare_exchange(cur, cur | mask, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Ok(ChannelClaim { inst, channel }),
+                Err(observed) => cur = observed,
+            }
+        }
+    }
+
+    /// 实例号（0 基）。
+    pub fn instance(&self) -> u8 {
+        self.inst
+    }
+
+    /// 通道号（0 基）。
+    pub fn channel(&self) -> u8 {
+        self.channel
+    }
+}
+
+impl Drop for ChannelClaim {
+    fn drop(&mut self) {
+        if self.inst < PERIPHERALS_PER_KIND && self.channel < TIMER_CHANNELS_PER_INSTANCE {
+            CHANNEL_CLAIMED[self.inst as usize]
+                .fetch_and(!(1u32 << self.channel), Ordering::AcqRel);
+        }
+    }
+}
+
+impl ChannelClaim {
+    /// 回收路径专用：清掉通道占用位（`pub(crate)`，由 HAL 的 release 函数调用）。
+    pub(crate) fn raw_release(inst: u8, channel: u8) {
+        if inst < PERIPHERALS_PER_KIND && channel < TIMER_CHANNELS_PER_INSTANCE {
+            CHANNEL_CLAIMED[inst as usize].fetch_and(!(1u32 << channel), Ordering::AcqRel);
+        }
+    }
+}
+
+/// 同一 Timer 实例的**引用计数租约**：多个 PWM 通道共享一个实例时各持一份。
+///
+/// 计数 0→1 时占用 `PeripheralClaim::Timer` 的实例位（保证与 `HardwareTimer` 等其它使用者
+/// 互斥）；计数归 0 时释放该位。这样同一实例可以被多个通道共享，而**不是**「一实例只能一个
+/// 通道句柄」。
+static TIMER_LEASE: [AtomicU8; PERIPHERALS_PER_KIND as usize] =
+    [const { AtomicU8::new(0) }; PERIPHERALS_PER_KIND as usize];
+
+/// 一次定时器实例租约（`!Copy`；`Drop` 递减引用计数，归零时释放实例位）。
+#[derive(Debug)]
+pub struct TimerInstanceLease {
+    inst: u8,
+}
+
+impl TimerInstanceLease {
+    /// 取一份实例租约；实例被**其它子系统**占用 → `Err(HalError::Config)`。
+    pub fn acquire(inst: u8) -> Result<TimerInstanceLease, HalError> {
+        if inst >= PERIPHERALS_PER_KIND {
+            return Err(HalError::Config);
+        }
+        let rc = &TIMER_LEASE[inst as usize];
+        loop {
+            let cur = rc.load(Ordering::Acquire);
+            if cur == 0 {
+                // 第一次：占用实例位（与 HardwareTimer / DeviceSlot 等互斥）。
+                if PeripheralClaim::claim(PeripheralKind::Timer, inst).is_err() {
+                    return Err(HalError::Config);
+                }
+                match rc.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => return Ok(TimerInstanceLease { inst }),
+                    Err(_) => {
+                        PeripheralClaim::raw_release(PeripheralKind::Timer, inst);
+                        continue;
+                    }
+                }
+            }
+            if cur == u8::MAX {
+                return Err(HalError::Config);
+            }
+            if rc
+                .compare_exchange(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Ok(TimerInstanceLease { inst });
+            }
+        }
+    }
+
+    /// 实例号（0 基）。
+    pub fn instance(&self) -> u8 {
+        self.inst
+    }
+
+    /// 该实例当前有几个通道在共享（诊断）。
+    pub fn holders(inst: u8) -> u8 {
+        if inst >= PERIPHERALS_PER_KIND {
+            return 0;
+        }
+        TIMER_LEASE[inst as usize].load(Ordering::Acquire)
+    }
+}
+
+impl Drop for TimerInstanceLease {
+    fn drop(&mut self) {
+        let rc = &TIMER_LEASE[self.inst as usize];
+        if rc.fetch_sub(1, Ordering::AcqRel) == 1 {
+            PeripheralClaim::raw_release(PeripheralKind::Timer, self.inst);
+        }
+    }
+}
+
+/// 该定时器实例的该通道当前是否被占用（诊断/自测断言用）。
+pub fn is_channel_claimed(inst: u8, channel: u8) -> bool {
+    if inst >= PERIPHERALS_PER_KIND || channel >= TIMER_CHANNELS_PER_INSTANCE {
+        return false;
+    }
+    CHANNEL_CLAIMED[inst as usize].load(Ordering::Acquire) & (1u32 << channel) != 0
+}
+
+/// 当前被占用的定时器通道总数（诊断用）。
+pub fn claimed_channel_count() -> u32 {
+    let mut n = 0u32;
+    for bits in CHANNEL_CLAIMED.iter() {
+        n += bits.load(Ordering::Acquire).count_ones();
+    }
+    n
+}
+
+/// 强制释放通道占用位（回收路径；`pub(crate)`）。
+pub(crate) fn raw_release_channel(inst: u8, channel: u8) {
+    ChannelClaim::raw_release(inst, channel);
 }
 
 /// 该外设实例当前是否被占用（诊断/自测断言用）。

@@ -43,7 +43,30 @@ pub mod arch;
 #[cfg(feature = "hal")]
 pub mod hal;
 
+/// 存储子系统（Task 4）：统一块设备抽象、文件系统引擎（LittleFS / FAT32）、NAND 管理、VFS。
+/// 与 Kernel 独立：Kernel 不依赖本模块，本模块只使用内核已公开的同步/节拍能力。
+#[cfg(feature = "storage")]
+pub mod storage;
+
+/// `critical-section` 适配（Task 3）：把生态 crate 用的临界区抽象接到本内核的关中断原语。
+/// 打开 `cs-impl` feature 后生效（全进程唯一实现）。
+#[cfg(feature = "cs-impl")]
+pub mod critical;
+
 // ---------------------------------------------------------------------------
+// SKYWARD Mini 是 KestrelOS 的专用产品配置，不是独立内核分支。
+#[cfg(all(
+    feature = "skyward-mini",
+    any(feature = "app", feature = "selftest", feature = "realtime", feature = "iwdg-negative")
+))]
+compile_error!("skyward-mini 不能与 app/selftest/realtime/iwdg-negative 运行模式同时启用");
+
+#[cfg(all(
+    feature = "skyward-mini",
+    not(any(feature = "board-kestrel-f405", feature = "board-xh-h743"))
+))]
+compile_error!("skyward-mini 必须选择真实 Board：F405/F407 使用 board-kestrel-f405；H743 使用 board-xh-h743");
+
 // Board feature 约束（M1.1）：一次构建只能选一个 Board；mock 板不能用于硬件；
 // app 构建必须显式选 Board（错误信息直接指出该选哪个 feature）。
 // ---------------------------------------------------------------------------

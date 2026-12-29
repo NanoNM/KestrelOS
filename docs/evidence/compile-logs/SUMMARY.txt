@@ -1,0 +1,23 @@
+﻿D00-default rc=0 features=DEFAULT target=thumbv7em-none-eabihf profile=debug
+01-riscv-selftest rc=0 features=platform-qemu-virt-riscv32,selftest target=riscv32imac-unknown-none-elf profile=debug
+02-riscv-demo rc=0 features=platform-qemu-virt-riscv32 target=riscv32imac-unknown-none-elf profile=debug
+03-riscv-cs-impl rc=0 features=platform-qemu-virt-riscv32,cs-impl target=riscv32imac-unknown-none-elf profile=debug
+04-qemu-arm-selftest rc=0 features=platform-qemu-mps2-an386,hal,selftest,board-qemu-mock target=thumbv7em-none-eabihf profile=debug
+05-f405-app rc=0 features=platform-stm32f405,hal,app,board-kestrel-f405 target=thumbv7em-none-eabihf profile=debug
+06-f405-selftest rc=0 features=platform-stm32f405,hal,selftest,board-kestrel-f405 target=thumbv7em-none-eabihf profile=debug
+07-f407-selftest rc=0 features=platform-stm32f407,hal,selftest,board-kestrel-f405 target=thumbv7em-none-eabihf profile=debug
+08-h743-app rc=0 features=platform-stm32h743,hal,app,board-xh-h743 target=thumbv7em-none-eabihf profile=debug
+09-h743-selftest rc=0 features=platform-stm32h743,hal,selftest,board-xh-h743 target=thumbv7em-none-eabihf profile=debug
+10-f405-storage-all rc=0 features=platform-stm32f405,hal,app,board-kestrel-f405,storage-all target=thumbv7em-none-eabihf profile=debug
+11-h743-storage-all rc=0 features=platform-stm32h743,hal,app,board-xh-h743,storage-all target=thumbv7em-none-eabihf profile=debug
+12-f405-cs-impl rc=0 features=platform-stm32f405,hal,board-kestrel-f405,cs-impl target=thumbv7em-none-eabihf profile=debug
+13-h743-cs-impl rc=0 features=platform-stm32h743,hal,board-xh-h743,cs-impl target=thumbv7em-none-eabihf profile=debug
+15-qemu-arm-selftest-storage rc=0 features=platform-qemu-mps2-an386,hal,selftest,board-qemu-mock,storage-all target=thumbv7em-none-eabihf profile=debug
+14-standalone-app rc=0 manifest=examples/standalone-app/Cargo.toml
+R01-riscv-selftest-rel rc=0 features=platform-qemu-virt-riscv32,selftest target=riscv32imac-unknown-none-elf profile=release
+R02-qemu-arm-selftest-rel rc=0 features=platform-qemu-mps2-an386,hal,selftest,board-qemu-mock target=thumbv7em-none-eabihf profile=release
+R03-f405-selftest-rel rc=0 features=platform-stm32f405,hal,selftest,board-kestrel-f405 target=thumbv7em-none-eabihf profile=release
+R04-f407-selftest-rel rc=0 features=platform-stm32f407,hal,selftest,board-kestrel-f405 target=thumbv7em-none-eabihf profile=release
+R05-h743-selftest-rel rc=0 features=platform-stm32h743,hal,selftest,board-xh-h743 target=thumbv7em-none-eabihf profile=release
+R06-h743-storage-all-rel rc=0 features=platform-stm32h743,hal,app,board-xh-h743,storage-all target=thumbv7em-none-eabihf profile=release
+R07-standalone-app-rel rc=0 manifest=examples/standalone-app/Cargo.toml profile=release

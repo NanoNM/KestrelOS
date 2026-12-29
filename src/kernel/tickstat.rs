@@ -15,20 +15,8 @@
 //!
 //! # 开销
 //!
-//! 每次 `record` 是 3~4 条原子读改写，只发生在节拍中断里；不分配、不阻塞、不打印。
-
-use core::sync::atomic::{AtomicU32, Ordering};
-
-/// 已记录的样本数（节拍处理次数）。
-static SAMPLES: AtomicU32 = AtomicU32::new(0);
-/// 最近一次节拍处理的耗时（CPU 周期）。
-static LAST_CYCLES: AtomicU32 = AtomicU32::new(0);
-/// 观测到的单次节拍处理最大耗时（CPU 周期）。
-static MAX_CYCLES: AtomicU32 = AtomicU32::new(0);
-/// 耗时超过一拍预算的次数（"节拍超周期"）。
-static OVERRUNS: AtomicU32 = AtomicU32::new(0);
-/// 最近一次判定使用的预算（一拍 = 多少 CPU 周期；0 = 未提供）。
-static BUDGET_CYCLES: AtomicU32 = AtomicU32::new(0);
+//! RT-02.4 起 `record` 只做普通读-算-写（不再有原子读改写），只发生在节拍中断里；
+//! 不分配、不阻塞、不打印。读侧（`samples()` 等）先关中断取一致快照。
 
 /// 记录一次节拍处理的耗时。
 ///
@@ -38,61 +26,84 @@ static BUDGET_CYCLES: AtomicU32 = AtomicU32::new(0);
 /// 可重入安全：各计数器独立原子更新；并发（理论上只有一个节拍源）不会破坏单调性。
 #[inline]
 pub fn record(used_cycles: u32, budget_cycles: u32) {
-    SAMPLES.fetch_add(1, Ordering::Relaxed);
-    LAST_CYCLES.store(used_cycles, Ordering::Release);
-    // 最大值的无锁更新：只增不减。
-    let mut prev = MAX_CYCLES.load(Ordering::Relaxed);
-    while used_cycles > prev {
-        match MAX_CYCLES.compare_exchange_weak(prev, used_cycles, Ordering::AcqRel, Ordering::Relaxed) {
-            Ok(_) => break,
-            Err(cur) => prev = cur,
+    // RT-02.4：全部改成**普通读-算-写**。写者只有一个（节拍中断），读者是诊断/自测；
+    // 32 位对齐单字读写在本架构上是原子的，不会读到撕裂值。
+    //
+    // 原来每次都 `fetch_add` + 一个 CAS 循环求 max：实测这一项在 64 MHz 无 Cache 的 H743 上
+    // 占一次节拍处理的可观比例（几次 `ldrex/strex` 各几十到上百周期）。而 `tickstat` 本身就是
+    // **测量设施**，它不能比它测量的对象还贵。
+    unsafe {
+        let s = STATS.get();
+        (*s).0 = (*s).0.wrapping_add(1); // samples
+        (*s).1 = used_cycles; // last
+        if used_cycles > (*s).2 {
+            (*s).2 = used_cycles; // max
+        }
+        if budget_cycles != 0 {
+            (*s).3 = budget_cycles;
+            if used_cycles > budget_cycles {
+                (*s).4 = (*s).4.wrapping_add(1); // overruns
+            }
         }
     }
-    if budget_cycles != 0 {
-        BUDGET_CYCLES.store(budget_cycles, Ordering::Relaxed);
-        if used_cycles > budget_cycles {
-            OVERRUNS.fetch_add(1, Ordering::Relaxed);
-        }
+}
+
+/// 内部累计器：`(samples, last, max, budget, overruns)`。见 [`record`] 的并发说明。
+struct TickStats(core::cell::UnsafeCell<(u32, u32, u32, u32, u32)>);
+// SAFETY: 写者唯一（节拍中断），读者只做普通读；读之前调用方会先取一致快照（见 `snapshot`）。
+unsafe impl Sync for TickStats {}
+
+impl TickStats {
+    #[inline]
+    fn get(&'static self) -> *mut (u32, u32, u32, u32, u32) {
+        self.0.get()
     }
+}
+
+static STATS: TickStats = TickStats(core::cell::UnsafeCell::new((0, 0, 0, 0, 0)));
+
+/// 一次性读取全部计数（读之前关中断，保证是同一时刻的一致快照）。
+fn snapshot() -> (u32, u32, u32, u32, u32) {
+    let prev = crate::kernel::port::critical(|| unsafe { *STATS.get() });
+    prev
 }
 
 /// 已记录的样本数。0 表示当前端口/平台没有提供周期计数器（或从未进入过节拍处理）。
 #[inline]
 pub fn samples() -> u32 {
-    SAMPLES.load(Ordering::Acquire)
+    snapshot().0
 }
 
 /// 最近一次节拍处理的耗时（CPU 周期）。
 #[inline]
 pub fn last_cycles() -> u32 {
-    LAST_CYCLES.load(Ordering::Acquire)
+    snapshot().1
 }
 
 /// 观测到的单次节拍处理最大耗时（CPU 周期）。
 #[inline]
 pub fn max_cycles() -> u32 {
-    MAX_CYCLES.load(Ordering::Acquire)
+    snapshot().2
 }
 
 /// 节拍超周期次数（耗时 > 一拍预算）。
 #[inline]
 pub fn overruns() -> u32 {
-    OVERRUNS.load(Ordering::Acquire)
+    snapshot().4
 }
 
 /// 最近一次判定使用的一拍预算（CPU 周期；0 = 未提供）。
 #[inline]
 pub fn budget_cycles() -> u32 {
-    BUDGET_CYCLES.load(Ordering::Acquire)
+    snapshot().3
 }
 
 /// 清空全部统计（自测/诊断用）。
 pub fn reset() {
-    SAMPLES.store(0, Ordering::Release);
-    LAST_CYCLES.store(0, Ordering::Release);
-    MAX_CYCLES.store(0, Ordering::Release);
-    OVERRUNS.store(0, Ordering::Release);
-    BUDGET_CYCLES.store(0, Ordering::Release);
+    crate::kernel::port::critical(|| unsafe {
+        let s = STATS.get();
+        *s = (0, 0, 0, 0, 0);
+    });
 }
 
 /// 是否已经观测到超周期（便捷判定）。

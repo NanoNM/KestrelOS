@@ -160,6 +160,15 @@ unsafe extern "C" fn kestrel_irq_dispatch() {
     }
     // 未注册（或异常号不可识别）：保持 cortex-m-rt 的默认行为（DefaultHandler 停机循环），
     // 而不是静默返回——静默返回会让"忘了注册就使能"表现为偶发丢中断。
+    //
+    // 诊断（2026-12-27）：`DefaultHandler` 是**静默死循环**，现场只表现为「日志停在某一行、
+    // 没有结论、多次 attach 取不到结论行」，很难判断根因。这里在停机前把活动向量号打出来，
+    // 让「某条 NVIC 线被使能却没装 handler」变成可观测事件（F407/F405 实机排障用）。
+    crate::kprintln!(
+        "  [irq] !! 未注册的外部中断 vect_active={} irq={} → DefaultHandler 停机",
+        vect,
+        vect.saturating_sub(16) as usize
+    );
     unsafe extern "C" {
         fn DefaultHandler();
     }

@@ -11,11 +11,11 @@
 //!   （默认地址 `0x50`）：`write` 首字节设寄存器指针、其余写入；`read` 从指针处读出；地址不符 → `NoAck`；
 //!   M3-4-D 起还支持注入一次总线错误 [`MockI2c::fail_next`] 与按地址取值/写值（寄存器空间到 0x7F，
 //!   够 DPS310 的 0x00..0x28 + 18 字节校准块）；
-//! - [`MockUart`]：自研 [`super::serial::{Read, Write}`]——`echo=true` 时写出的字节进入读缓冲（环回）；
+//! - [`MockUart`]：实现 `embedded_io::{Read, Write}`——`echo=true` 时写出的字节进入读缓冲（环回）；
 //! - [`MockDelay`]：`embedded_hal::delay::DelayNs`——只累计请求的纳秒数，不真的忙等；
 //! - [`MockDma`]：自研 [`super::dma::MemCopy`]；[`MockIrq`]：自研 [`super::irq::Controller`]。
 
-use super::{HalError, serial};
+use super::HalError;
 
 // ============================ GPIO ============================
 
@@ -387,11 +387,11 @@ impl MockUart {
     }
 }
 
-impl serial::ErrorType for MockUart {
+impl embedded_io::ErrorType for MockUart {
     type Error = HalError;
 }
 
-impl serial::Write for MockUart {
+impl embedded_io::Write for MockUart {
     fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         let n = buf.len().min(16);
         self.tx[..n].copy_from_slice(&buf[..n]);
@@ -410,7 +410,7 @@ impl serial::Write for MockUart {
     }
 }
 
-impl serial::Read for MockUart {
+impl embedded_io::Read for MockUart {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         let n = buf.len().min(self.rx_len);
         buf[..n].copy_from_slice(&self.rx[..n]);
@@ -523,5 +523,17 @@ impl super::irq::Controller for MockIrq {
     fn is_pending(&self, irq: u16) -> Result<bool, Self::Error> {
         let (w, b) = Self::locate(irq)?;
         Ok(self.pending[w] & b != 0)
+    }
+}
+
+impl embedded_io::ReadReady for MockUart {
+    fn read_ready(&mut self) -> Result<bool, Self::Error> {
+        Ok(self.rx_len > 0)
+    }
+}
+
+impl embedded_io::WriteReady for MockUart {
+    fn write_ready(&mut self) -> Result<bool, Self::Error> {
+        Ok(true)
     }
 }

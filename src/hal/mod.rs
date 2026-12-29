@@ -56,6 +56,8 @@ pub use embedded_hal::spi::{
 };
 
 pub mod block;
+/// KestrelOS PWM 扩展接口（极性/对齐/共享周期冲突规则）。
+pub mod pwm;
 pub mod bus;
 pub mod clock;
 pub mod delay;
@@ -97,6 +99,9 @@ pub mod stm32f4;
 ))]
 pub mod stm32h743;
 
+/// M1-6：统一设备错误 / 健康状态与重初始化策略。
+pub mod device;
+
 /// 泛型回环传输辅助：原地交换 `buf` 的每个字节后再 `flush`。**只依赖 `SpiBus<u8>` trait**，
 /// 对 STM32F4 的真实 SPI 与 mock 回环总线同样适用（selftest 的 `hal.mock_traits` 与
 /// `m7.hal_stm32f4` 都用它，证明驱动无关代码可复用）。
@@ -105,8 +110,8 @@ pub fn spi_transfer_and_flush<B: SpiBus<u8>>(bus: &mut B, buf: &mut [u8]) -> Res
     bus.flush()
 }
 
-/// HAL 统一错误类型：一个枚举同时满足 `digital::Error` / `spi::Error` / `i2c::Error` 与自研
-/// [`serial::Error`]，每种 trait 的 `kind()` 把它映射到各自的标准错误类别。
+/// HAL 统一错误类型：一个枚举同时满足 `digital::Error` / `spi::Error` / `i2c::Error` 与
+/// `embedded_io::Error`，每种 trait 的 `kind()` 把它映射到各自的标准错误类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HalError {
     /// 外设忙 / 自旋上限内未就绪。
@@ -170,15 +175,25 @@ impl I2cErrorTrait for HalError {
     }
 }
 
-impl serial::Error for HalError {
-    fn kind(&self) -> serial::ErrorKind {
+impl core::error::Error for HalError {}
+
+/// PWM 错误映射（`embedded_hal::pwm::Error`）：标准只定义 `Other` 一类，全部归 `Other`。
+impl embedded_hal::pwm::Error for HalError {
+    fn kind(&self) -> embedded_hal::pwm::ErrorKind {
+        embedded_hal::pwm::ErrorKind::Other
+    }
+}
+
+/// 串口/字节流错误类别（Task 3：改用 `embedded-io` 的标准错误 trait）。
+impl embedded_io::Error for HalError {
+    fn kind(&self) -> embedded_io::ErrorKind {
         match self {
-            HalError::Busy => serial::ErrorKind::Other,
-            HalError::Timeout => serial::ErrorKind::Timeout,
-            HalError::NoAck => serial::ErrorKind::Other,
-            HalError::Bus => serial::ErrorKind::Framing,
-            HalError::Overrun => serial::ErrorKind::Overrun,
-            HalError::Config | HalError::Unsupported => serial::ErrorKind::Other,
+            HalError::Busy => embedded_io::ErrorKind::Other,
+            HalError::Timeout => embedded_io::ErrorKind::TimedOut,
+            HalError::NoAck => embedded_io::ErrorKind::Other,
+            HalError::Bus => embedded_io::ErrorKind::InvalidData,
+            HalError::Overrun => embedded_io::ErrorKind::Other,
+            HalError::Config | HalError::Unsupported => embedded_io::ErrorKind::Unsupported,
         }
     }
 }

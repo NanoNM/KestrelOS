@@ -76,6 +76,42 @@ pub fn boot() -> ! {
         feature = "selftest"
     ))]
     {
+        // M1-4 故障注入（仅专用构建，见 `Cargo.toml` 的 `m1-fault-inject-*`）：
+        // 刻意触发一个不可恢复的故障，用于验证「故障处理器打印 + 现场记录」路径。
+        // 这两个开关会克制后续 selftest：因为故障会停机（`console::halt`）。
+        #[cfg(feature = "m1-fault-inject-bus")]
+        {
+            crate::kprintln!("[m1-fault-inject] 触发 BusFault：读未映射地址 0x6000_0000");
+            // SAFETY: 故意访问未映射地址；预期结果是 BusFault → FAIL-FAST + 停机。
+            unsafe {
+                let p = 0x6000_0000 as *const u32;
+                let v = core::ptr::read_volatile(p);
+                crate::kprintln!("!! 未触发 BusFault（读回 {:#x}）", v);
+            }
+            crate::console::halt()
+        }
+        #[cfg(all(feature = "m1-fault-inject-usage", not(feature = "m1-fault-inject-bus")))]
+        {
+            crate::kprintln!("[m1-fault-inject] 触发 UsageFault：执行永久未定义指令 UDF");
+            // SAFETY: 故意执行未定义指令；预期 UsageFault(UNDEFINSTR) → FAIL-FAST + 停机。
+            unsafe {
+                core::arch::asm!(".short 0xde00", options(noreturn));
+            }
+        }
+        #[cfg(feature = "m1-fault-inject-hard")]
+        {
+            crate::kprintln!("[m1-fault-inject] 触发 HardFault：先关掉 USGFAULTENA，再执行 UDF（故障升级）");
+            // 关 SHCSR.USGFAULTENA（bit18）→ UDF 不能被 UsageFault 处理器接住 → 升级为 HardFault
+            // （HFSR.FORCED=1）。用来看 HardFault 处理器的打印与「压栈 PC」记录是否可用。
+            const SHCSR: *mut u32 = 0xE000_ED24 as *mut u32;
+            // SAFETY: SHCSR 是 System Handler Control and State Register（内核私有）。
+            unsafe {
+                let v = core::ptr::read_volatile(SHCSR);
+                core::ptr::write_volatile(SHCSR, v & !(1 << 18));
+                core::arch::asm!(".short 0xde00", options(noreturn));
+            }
+        }
+        #[cfg(not(any(feature = "m1-fault-inject-bus", feature = "m1-fault-inject-usage")))]
         crate::selftest::start()
     }
     #[cfg(all(
@@ -91,7 +127,19 @@ pub fn boot() -> ! {
         not(feature = "iwdg-negative"),
         not(feature = "app"),
         not(feature = "selftest"),
-        not(feature = "realtime")
+        not(feature = "realtime"),
+        feature = "skyward-mini"
+    ))]
+    {
+        // SKYWARD Mini：只启动内核调度器。Flight 作为上层应用在此配置之上接入。
+        crate::tasks::start_scheduler()
+    }
+    #[cfg(all(
+        not(feature = "iwdg-negative"),
+        not(feature = "app"),
+        not(feature = "selftest"),
+        not(feature = "realtime"),
+        not(feature = "skyward-mini")
     ))]
     {
         crate::demo::start()
@@ -104,21 +152,31 @@ pub fn boot() -> ! {
 /// - 无 Board 的构建（selftest / realtime / negative / demo）：平台 `DEFAULT_CLOCK`
 ///   （取值与改造前的平台常量一致）。
 fn boot_clock() -> crate::platform::config::ClockSpec {
-    #[cfg(any(
-        feature = "board-kestrel-f405",
-        feature = "board-qemu-mock",
-        feature = "board-xh-h743"
-    ))]
+    // RT-02.7 排查期开关：`h743-clk64` 强制 H743 构建用平台默认的 64 MHz（HSE→PLL1）时钟。
+    // 用途：板上 `boards/XHH743/config.rs` 的 `CLOCK` 被改成 400 MHz 做提频试验时，
+    // 仍要能跑"64 MHz 结构优化基线"的测量与回归 —— 不改用户改过的板级文件，只在构建层覆盖。
+    #[cfg(feature = "h743-clk64")]
     {
-        crate::board::CLOCK
+        return crate::platform::current::DEFAULT_CLOCK;
     }
-    #[cfg(not(any(
-        feature = "board-kestrel-f405",
-        feature = "board-qemu-mock",
-        feature = "board-xh-h743"
-    )))]
+    #[cfg(not(feature = "h743-clk64"))]
     {
-        crate::platform::current::DEFAULT_CLOCK
+        #[cfg(any(
+            feature = "board-kestrel-f405",
+            feature = "board-qemu-mock",
+            feature = "board-xh-h743"
+        ))]
+        {
+            crate::board::CLOCK
+        }
+        #[cfg(not(any(
+            feature = "board-kestrel-f405",
+            feature = "board-qemu-mock",
+            feature = "board-xh-h743"
+        )))]
+        {
+            crate::platform::current::DEFAULT_CLOCK
+        }
     }
 }
 

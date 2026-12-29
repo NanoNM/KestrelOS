@@ -1,0 +1,23 @@
+== M1-5 内存占用报告：H743 default selftest ==
+段                              开始         大小       已用       占比
+.vector_table          0x08000000       1024
+.text                  0x08000400     254564
+.rodata                0x0803e664      16960
+.data                  0x24000000       1376
+.bss                   0x24002000     163016
+.comment               0x00000000        153
+.ARM.attributes        0x00000000         60
+.symtab                0x00000000      22128
+.shstrtab              0x00000000        112
+.strtab                0x00000000      58170
+
+-- 按区域汇总 --
+FLASH(H743 1024K)      base=0x08000000 cap=1048576 used= 272548 ( 26.0%)
+AXI_SRAM(H743 512K)    base=0x24000000 cap= 524288 used= 164392 ( 31.4%)
+
+-- 未落入已知区域 --
+.comment               0x00000000        153
+.ARM.attributes        0x00000000         60
+.symtab                0x00000000      22128
+.shstrtab              0x00000000        112
+.strtab                0x00000000      58170

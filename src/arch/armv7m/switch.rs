@@ -302,7 +302,11 @@ extern "C" fn pendsv_switch(psp: u32) -> u32 {
     if next != psp {
         CONTEXT_SWITCHES.fetch_add(1, Ordering::Relaxed);
     }
+    #[cfg(feature = "rt-profile")]
+    let prof_priv = crate::kernel::rtprof::stamp();
     apply_thread_privilege();
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_CTX_PRIV, prof_priv);
     next
 }
 
@@ -319,54 +323,77 @@ extern "C" fn pendsv_switch(psp: u32) -> u32 {
 /// 需要 `isb`：保证写 CONTROL 后取指按新特权级进行（真实芯片上必需，QEMU 上不可少写）。
 #[inline]
 fn apply_thread_privilege() {
-    // K12：每任务栈底护栏。只有被显式打开护栏的任务才占用 MPU 区域 0；未打开的任务运行期间
-    // 撤掉该区域的使能位（不影响其它区域/PRIVDEFENA 的默认映射）。
-    // 只在"确有任务启用了护栏"时才接管区域 0；否则完全不碰它（负向测试 `mpu-guard` 会手工装区域 0）。
-    if kernel::sched::guards_in_use() {
-        match kernel::sched::current_stack_bounds() {
-            Some((lower, _)) if kernel::sched::current_guarded() => {
-                let _ = crate::arch::armv7m::mpu::arm_task_stack_guard(lower);
-            }
-            _ => {
-                let _ =
-                    crate::arch::armv7m::mpu::clear_region(crate::arch::armv7m::mpu::GUARD_REGION);
+    let unprivileged = kernel::sched::current_unprivileged();
+    // RT-02.4：没有非特权任务、没有护栏、也没有任何动态区域被占用时，**整段 MPU 维护跳过**
+    // （状态本来就是"全部关闭"）。这是绝大多数系统状态（全部特权任务）。
+    if unprivileged
+        || kernel::sched::guards_in_use()
+        || crate::arch::armv7m::mpu::dyn_regions_armed()
+    {
+        // K12：每任务栈底护栏。只有被显式打开护栏的任务才占用 MPU 区域 0；未打开的任务运行期间
+        // 撤掉该区域的使能位（不影响其它区域/PRIVDEFENA 的默认映射）。
+        // 只在"确有任务启用了护栏"时才接管区域 0；否则完全不碰它（负向测试 `mpu-guard` 会手工装区域 0）。
+        if kernel::sched::guards_in_use() {
+            match kernel::sched::current_stack_bounds() {
+                Some((lower, _)) if kernel::sched::current_guarded() => {
+                    let _ = crate::arch::armv7m::mpu::arm_task_stack_guard(lower);
+                }
+                _ => {
+                    let _ = crate::arch::armv7m::mpu::clear_region(
+                        crate::arch::armv7m::mpu::GUARD_REGION,
+                    );
+                }
             }
         }
-    }
-    let unprivileged = kernel::sched::current_unprivileged();
-    // KI-001：非特权应用任务的每任务内存区域。**只在当前任务是非特权任务时**才动区域 4/5；
-    // 特权任务运行期间把它们撤掉（区域 4/5 平时保持禁用，不影响手装区域 1–3 的自测与负向用例）。
-    {
-        use crate::arch::armv7m::mpu;
-        if unprivileged {
-            let stack_ok = match kernel::sched::current_stack_bounds() {
-                Some((lo, hi)) => mpu::arm_region_for(mpu::USER_STACK_REGION, lo, hi, 0b011, false),
-                None => false,
-            };
-            if !stack_ok {
+        // KI-001：非特权应用任务的每任务内存区域。**只在当前任务是非特权任务时**才动区域 4/5；
+        // 特权任务运行期间把它们撤掉（区域 4/5 平时保持禁用，不影响手装区域 1–3 的自测与负向用例）。
+        {
+            use crate::arch::armv7m::mpu;
+            if unprivileged {
+                let stack_ok = match kernel::sched::current_stack_bounds() {
+                    Some((lo, hi)) => {
+                        mpu::arm_region_for(mpu::USER_STACK_REGION, lo, hi, 0b011, false)
+                    }
+                    None => false,
+                };
+                if !stack_ok {
+                    let _ = mpu::clear_region(mpu::USER_STACK_REGION);
+                }
+                let data_ok = match kernel::sched::current_data_region() {
+                    Some((lo, hi)) => {
+                        mpu::arm_region_for(mpu::USER_DATA_REGION, lo, hi, 0b011, false)
+                    }
+                    None => false,
+                };
+                if !data_ok {
+                    let _ = mpu::clear_region(mpu::USER_DATA_REGION);
+                }
+            } else {
                 let _ = mpu::clear_region(mpu::USER_STACK_REGION);
-            }
-            let data_ok = match kernel::sched::current_data_region() {
-                Some((lo, hi)) => mpu::arm_region_for(mpu::USER_DATA_REGION, lo, hi, 0b011, false),
-                None => false,
-            };
-            if !data_ok {
                 let _ = mpu::clear_region(mpu::USER_DATA_REGION);
             }
-        } else {
-            let _ = mpu::clear_region(mpu::USER_STACK_REGION);
-            let _ = mpu::clear_region(mpu::USER_DATA_REGION);
         }
     }
-    // SAFETY: 读-改-写 CONTROL 的 bit0（特权级）与 bit2（FPCA）是标准做法；只在 Handler 模式执行。
+    // SAFETY: 读-改-写 CONTROL 的 bit0（特权级）是标准做法；只在 Handler 模式执行。
     // 注意 bit1（SPSEL）必须保持 1：任务用 PSP。
+    //
+    // RT-02.4：**不再每拍强制把 `CONTROL.FPCA` 置 1**。
+    //
+    // 原实现（K9）为了让"异常帧类型"始终可预测，把 FPCA 无条件置 1：结果是每个任务、每次
+    // 进入异常都压**扩展帧**（26 字 vs 8 字），PendSV 也每次 `vstmdb/vldmia {d8-d15}`——
+    // 对**根本不用 FPU** 的任务纯属白付（实测 `ctx_switch_priv` 的 `msr control`+`isb`
+    // 每次切换都要走，是最长切换路径的一部分）。
+    //
+    // 现在交给硬件按需决定（`FPCCR.ASPEN=1` 仍由 `enable_fpu()` 保持）：
+    // - 任务执行浮点指令时硬件自动置 FPCA=1 → 下次异常进入压扩展帧、`EXC_RETURN.bit4=0`；
+    // - 不用浮点的任务 FPCA=0 → 基本帧（8 字）。
+    // 上下文保存/恢复路径本来就按"被换出任务的帧类型"决定存不存 S16–S31、恢复时用哪个
+    // EXC_RETURN（`psp` 的 bit0），因此两种帧混用是既有设计已经支持的。
+    // 不变量：**FPCA 只由硬件与 EXC_RETURN 决定，内核不再改写**。
     unsafe {
         let mut ctrl: u32;
         core::arch::asm!("mrs {}, control", out(reg) ctrl, options(nomem, nostack));
-        // bit2 FPCA 恒置 1（K9）：异常返回后任务处于"FPU 已激活"状态，下一次异常进入必压扩展帧，
-        // 与我们恢复路径用的 EXC_RETURN/FType 约定一致。（若硬件按 EXC_RETURN.FType 覆盖它，
-        // 这里多置一次也无害。）
-        let want = (ctrl & !1) | u32::from(unprivileged) | 0b100;
+        let want = (ctrl & !1) | u32::from(unprivileged);
         if want != ctrl {
             core::arch::asm!("msr control, {}", in(reg) want, options(nomem, nostack));
             core::arch::asm!("isb", options(nomem, nostack));

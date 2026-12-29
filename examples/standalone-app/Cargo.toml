@@ -1,0 +1,41 @@
+# 独立 Cargo 应用示例：只依赖 KestrelOS 这个 crate（不修改其源码）。
+#
+# 用法（在仓库根目录）：
+#   cargo +stable check --manifest-path examples/standalone-app/Cargo.toml --target thumbv7em-none-eabihf
+#
+# 这份工程证明任务书 §六"独立 Cargo 项目能够依赖 KestrelOS、Board 和 Driver"：
+# 应用自己写 `[dependencies]`，通过 feature 选平台/板卡，通过公开模块用到：
+#   - `kestrel::hal`（HAL trait：SpiDevice / DelayNs / I2c）
+#   - `kestrel::drivers::official`（芯片无关驱动：jedec_id、bmp388）
+#   - `kestrel::board`（板级资源描述：XH-H743）
+#   - `kestrel::storage`（统一存储子系统：VFS / 文件系统引擎 / NAND 管理）
+#   - `kestrel::tasks`（任务/时间门面）
+[package]
+name = "kestrel-standalone-app"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[lib]
+name = "kestrel_standalone_app"
+path = "src/lib.rs"
+
+[dependencies]
+# 依赖根仓库的 `kestrel` 库；默认 feature（QEMU mock 板）必须关掉，否则与真实板卡互斥。
+kestrel = { package = "KestrelOS", path = "../..", default-features = false, features = [
+    "platform-stm32h743",
+    "hal",
+    "board-xh-h743",
+    "storage",
+    "storage-nor",
+    "storage-nand",
+    "storage-params",
+] }
+embedded-hal = "1.0"
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.release]
+panic = "abort"

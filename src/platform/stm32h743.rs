@@ -42,11 +42,37 @@ pub mod rcc;
 /// H743 GPIO 引脚配置（AF / 开漏 / 上拉 / 速度）。
 pub mod gpio;
 
-/// H743 引脚复用（AF）表（目前 I2C）。
+/// H743 引脚复用（AF）表（I2C + USART/UART）。
 pub mod pinmux;
 
 /// H743 I2C（I2C v2 外设）—— 阶段一：初始化 + 时序 + 回读校验。
 pub mod i2c;
+
+/// H743 USART/UART（USART v2 外设）—— 轮询 8N1/可配帧（**未实机验证**）。
+pub mod uart;
+
+/// H743 SPI（SPI v2 外设）—— 主机轮询全双工（**未实机验证**）。
+pub mod spi;
+
+/// H743 定时器（TIM2..TIM5）—— 1 µs 时基（**未实机验证**）。
+pub mod timer;
+
+/// H743 EXTI（外部中断线 0..15）—— 边沿/屏蔽/挂起/软件触发（**未实机验证**）。
+pub mod exti;
+/// RTC（BCD 日历，LSI/LSE 时钟；**未实机验证**）。
+pub mod rtc;
+
+/// H743 独立看门狗（IWDG1）与复位原因（**未实机验证**）。
+pub mod iwdg;
+
+/// H743 DMA（DMA1/DMA2 stream + DMAMUX1 请求路由，内存到内存子集，**未实机验证**）。
+pub mod dma;
+
+/// H743 ADC1（H7 新 ADC，单次/连续转换，**未实机验证**）。
+pub mod adc;
+
+/// Cortex-M7 Cache 控制与 DMA 一致性维护（M1-1：clean/invalidate、对齐、DMA 可达性）。
+pub mod cache;
 
 /// 复位后的 SYSCLK 频率：HSI = 64 MHz（STM32H743 内部 RC 振荡器，固定频率）。
 /// 切到 HSE→PLL1 后目标频率仍为 64 MHz（见 [`clock`]），因此该常量继续可用。
@@ -199,8 +225,32 @@ pub fn init_with(spec: &crate::platform::config::ClockSpec) {
 
     armv7m::init_interrupt_priorities(&mut cp.SCB);
 
+    // RT-02 独立项 A：取指配置（I-Cache + Flash 预取）。默认关闭，由 feature `h743-fast-fetch`
+    // 打开——这样"结构优化收益"与"取指配置收益"可以分开测量、分开记账。
+    // 只开 I-Cache：D-Cache 涉及 CPU↔DMA 一致性，不在这里开（见 cache.rs 的说明）。
+    #[cfg(feature = "h743-fast-fetch")]
+    {
+        let _prefetch = clock::enable_flash_prefetch();
+        cache::enable_icache_only();
+    }
+
+    // RT-02.4 独立项 A'：64 MHz 下把 `FLASH_ACR` 的等待周期从复位默认 7 降到 RM0433 要求的
+    // 最小合法值 2（+ WRHIGHFREQ=1 + PRFTEN=1）。只对"实际运行在 ≤100 MHz 的非高频方案"生效：
+    // 400 MHz 路径自己的 ACR 在 `clock::init` 里已按 6/2 写好，不能被覆盖；若 400 MHz 尝试失败
+    // 回退到 64 MHz，则 `sysclk_hz` 是 64 MHz，这里照样按 64 MHz 重设（按**实际频率**判断，
+    // 而不是按"打算跑多少"）。
+    //
+    // 这不是"顺手改个时钟"：复位默认值（7 等待周期、WRHIGHFREQ=3）是给 400 MHz 预留的，
+    // 在 64 MHz 下等于每条 Flash 取指多等 5 个周期 —— 是所有内核代码路径的公共成本。
+    // 详见 `clock::tune_flash_for_64mhz` 的注释与 `docs/architecture/rt-02-optimization.md`。
+    if sysclk_hz <= 100_000_000 {
+        let _ = clock::tune_flash_for_64mhz();
+    }
+
     // 启动 DWT 周期计数器（纯测量设施：不参与调度，关掉也不影响运行）。
     armv7m::cpu::enable_cycle_counter();
+    // M1-2：把 DWT 周期计数器接流给高精度时钟（微秒时间基）。
+    crate::kernel::hires::init(sysclk_hz, armv7m::cpu::cycles);
 
     armv7m::init_tick_timer(&mut cp.SYST, (sysclk_hz / spec.tick_hz).saturating_sub(1));
 }

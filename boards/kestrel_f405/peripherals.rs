@@ -11,7 +11,7 @@
 use super::pins;
 use crate::platform::Pin;
 use crate::platform::config::{I2cConfig, SpiConfig, UartConfig, DEFAULT_I2C_HZ, DEFAULT_UART_BAUD};
-use crate::platform::stm32f4::{i2c, spi, uart};
+use crate::platform::stm32f4::{i2c, spi, timer, uart};
 
 /// 一组 UART 引脚 + 默认配置。
 #[derive(Clone, Copy)]
@@ -56,6 +56,50 @@ pub struct I2cPins {
     pub default_cfg: I2cConfig,
 }
 
+/// 一组 PWM 输出引脚（单通道）。
+///
+/// 实例/通道/引脚/AF 四者的合法性由 [`crate::platform::stm32f4::pinmux::af_for_tim_instance`]
+/// 复核，板级这里只做登记（**不猜 AF**；AF 号来自 DS8626 Rev 12 Table 9）。
+#[derive(Clone, Copy)]
+pub struct PwmPins {
+    /// 使用的 TIM 实例。
+    pub instance: timer::Instance,
+    /// 通道。
+    pub channel: timer::Channel,
+    /// 输出引脚。
+    pub pin: Pin,
+    /// 该引脚上该通道的复用功能号（数据手册核对值）。
+    pub af: u8,
+}
+
+/// 高级定时器互补对（主输出 + 互补输出）。
+#[derive(Clone, Copy)]
+pub struct AdvPwmPins {
+    /// 主输出通道描述。
+    pub main: PwmPins,
+    /// 互补输出引脚（`CHxN`）。
+    pub comp_pin: Pin,
+    /// 互补输出引脚的 AF（数据手册核对值）。
+    pub comp_af: u8,
+}
+
+/// 定时器输入类引脚（输入捕获 / 编码器）。
+#[derive(Clone, Copy)]
+pub struct TimerInputPins {
+    /// 使用的 TIM 实例。
+    pub instance: timer::Instance,
+    /// 第一路输入通道。
+    pub channel: timer::Channel,
+    /// 第一路输入引脚。
+    pub pin: Pin,
+    /// 第一路输入引脚的 AF。
+    pub af: u8,
+    /// 第二路输入引脚（编码器 A/B；输入捕获时为 `None`）。
+    pub pin2: Option<Pin>,
+    /// 第二路输入引脚的 AF。
+    pub af2: u8,
+}
+
 /// 本板可用外设集合。
 #[derive(Clone, Copy)]
 pub struct BoardPeripherals {
@@ -65,6 +109,22 @@ pub struct BoardPeripherals {
     pub spi1: SpiPins,
     /// I2C1（PB8/PB7；DPS310 气压计 @0x76 挂在这条总线上，见 `devices.rs`）。
     pub i2c1: I2cPins,
+    /// PWM：TIM3_CH1 = PC6（AF2）。
+    pub pwm_pc6: PwmPins,
+    /// PWM：TIM3_CH2 = PC7（AF2）。
+    pub pwm_pc7: PwmPins,
+    /// PWM：TIM3_CH3 = PC8（AF2）。
+    pub pwm_pc8: PwmPins,
+    /// PWM：TIM3_CH4 = PC9（AF2）。
+    pub pwm_pc9: PwmPins,
+    /// 高级 PWM 互补对：TIM1_CH1 = PA8（AF1）/ CH1N = PA7（AF1）。
+    pub pwm_adv_tim1: AdvPwmPins,
+    /// 输入捕获：TIM5_CH1 = PA0（AF2）。
+    pub timer_ic: TimerInputPins,
+    /// 编码器：TIM5_CH1/CH2 = PA0/PA1（均 AF2）。
+    pub timer_encoder: TimerInputPins,
+    /// 单脉冲：TIM1_CH1 = PA8（AF1）。
+    pub timer_onepulse: PwmPins,
 }
 
 /// 板级外设表（实例 + 引脚 + 默认配置的唯一事实来源）。
@@ -88,5 +148,61 @@ pub const BOARD_PERIPHERALS: BoardPeripherals = BoardPeripherals {
         scl: pins::I2C1_SCL,
         sda: pins::I2C1_SDA,
         default_cfg: I2cConfig::new(DEFAULT_I2C_HZ),
+    },
+    pwm_pc6: PwmPins {
+        instance: timer::Instance::Tim3,
+        channel: timer::Channel::Ch1,
+        pin: pins::PWM_TIM3_CH1,
+        af: 2,
+    },
+    pwm_pc7: PwmPins {
+        instance: timer::Instance::Tim3,
+        channel: timer::Channel::Ch2,
+        pin: pins::PWM_TIM3_CH2,
+        af: 2,
+    },
+    pwm_pc8: PwmPins {
+        instance: timer::Instance::Tim3,
+        channel: timer::Channel::Ch3,
+        pin: pins::PWM_TIM3_CH3,
+        af: 2,
+    },
+    pwm_pc9: PwmPins {
+        instance: timer::Instance::Tim3,
+        channel: timer::Channel::Ch4,
+        pin: pins::PWM_TIM3_CH4,
+        af: 2,
+    },
+    pwm_adv_tim1: AdvPwmPins {
+        main: PwmPins {
+            instance: timer::Instance::Tim1,
+            channel: timer::Channel::Ch1,
+            pin: pins::PWM_ADV_TIM1_CH1,
+            af: 1,
+        },
+        comp_pin: pins::PWM_ADV_TIM1_CH1N,
+        comp_af: 1,
+    },
+    timer_ic: TimerInputPins {
+        instance: timer::Instance::Tim5,
+        channel: timer::Channel::Ch1,
+        pin: pins::TIMER_IC_CH1,
+        af: 2,
+        pin2: None,
+        af2: 0,
+    },
+    timer_encoder: TimerInputPins {
+        instance: timer::Instance::Tim5,
+        channel: timer::Channel::Ch1,
+        pin: pins::TIMER_ENC_A,
+        af: 2,
+        pin2: Some(pins::TIMER_ENC_B),
+        af2: 2,
+    },
+    timer_onepulse: PwmPins {
+        instance: timer::Instance::Tim1,
+        channel: timer::Channel::Ch1,
+        pin: pins::PWM_ADV_TIM1_CH1,
+        af: 1,
     },
 };

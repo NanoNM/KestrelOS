@@ -1,0 +1,7 @@
+﻿== Timer/PWM P2 第三批：PA3 = TIM2_CH4/AF1 的 AF 表与 Board 资源
+组合 features=platform-stm32h743,hal,app,board-xh-h743 rc=0
+组合 features=platform-stm32h743,hal,selftest,board-xh-h743 rc=0
+组合 features=platform-stm32h743,hal,app,board-xh-h743,storage-all rc=0
+组合 features=platform-stm32h743,hal,app,board-xh-h743,storage-nand,app-nand rc=0
+组合 features=platform-stm32f405,hal,selftest,board-kestrel-f405 rc=0
+组合 features=platform-qemu-mps2-an386,hal,selftest,board-qemu-mock rc=0

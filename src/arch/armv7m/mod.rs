@@ -228,6 +228,52 @@ pub fn init_interrupt_priorities(scb: &mut SCB) {
         scb.set_priority(SystemHandler::SysTick, 0xFF);
         scb.set_priority(SystemHandler::PendSV, 0xFF);
     }
+
+    // RT-02.3：把 NVIC 优先级分组**显式**写成 PRIGROUP = 0（全部实现位都是抢占优先级，
+    // 没有子优先级），这样 BASEPRI 阈值与"数值越小越紧急"完全一致，不依赖复位默认值。
+    // VECTKEY=0x05FA 才允许写 AIRCR，其它位按读改写保留。
+    const AIRCR: *mut u32 = 0xE000_ED0C as *mut u32;
+    // SAFETY: AIRCR 是内核私有 PPB 寄存器；初始化阶段单线程。
+    unsafe {
+        let cur = core::ptr::read_volatile(AIRCR);
+        let want = (cur & !(0x7 << 8)) | (0x05FA << 16);
+        core::ptr::write_volatile(AIRCR, want);
+        let _ = core::ptr::read_volatile(AIRCR);
+    }
+    // 故障处理器（MemManage/BusFault/UsageFault）显式留在内核带 `0x00`：
+    // 它们**高于** BASEPRI 阈值，因此能抢占临界区 —— 故障现场必须立刻记录，
+    // 不能等一个长临界区结束（见 `cpu::irq_save` 的说明）。
+    // （HardFault/NMI 优先级固定，不可写。）
+    // SAFETY: 同上的初始化前提。
+    unsafe {
+        scb.set_priority(SystemHandler::MemoryManagement, 0x00);
+        scb.set_priority(SystemHandler::BusFault, 0x00);
+        scb.set_priority(SystemHandler::UsageFault, 0x00);
+    }
+}
+
+/// 读回 `AIRCR.PRIGROUP`（RT-02.3 验收用：应为 0）。
+#[inline]
+pub fn priority_grouping() -> u32 {
+    const AIRCR: *const u32 = 0xE000_ED0C as *const u32;
+    // SAFETY: 只读内核私有 PPB 寄存器。
+    unsafe { (core::ptr::read_volatile(AIRCR) >> 8) & 0x7 }
+}
+
+/// 读回某个系统异常（异常号 4..=15）的优先级（RT-02.3 验收用）。
+///
+/// 异常号：4=MemManage、5=BusFault、6=UsageFault、14=PendSV、15=SysTick。
+/// 返回的是优先级寄存器里的 8 位字段（高位有效）。
+pub fn exception_priority(exc: u8) -> u8 {
+    // SHPR1..SHPR3 = 0xE000_ED18 / 1C / 20，异常 4..15 每项一个字节。
+    if !(4..=15).contains(&exc) {
+        return 0xFF;
+    }
+    let idx = (exc - 4) as u32;
+    let word = 0xE000_ED18 + (idx / 4) * 4;
+    // SAFETY: 只读内核私有 PPB 寄存器。
+    let v = unsafe { core::ptr::read_volatile(word as *const u32) };
+    ((v >> ((idx % 4) * 8)) & 0xFF) as u8
 }
 
 /// 请求一次重新调度。
@@ -299,27 +345,57 @@ fn SysTick() {
     // K13：节拍负载计量（仅当平台启动了周期计数器；QEMU/RISC-V 自动跳过）。读一次 CYCCNT 很便宜，
     // 记账在函数末尾；它不改任何调度语义，只是把"这一拍内核花了多少周期"留给诊断读取。
     let tick_t0 = cpu::cycles_if_available();
+    // RT-02：分段剖析的打点（仅 `rt-profile` 构建）。每个分段两层：`stamp()` 取起点 →
+    // `record_since()` 在段尾记差值。返回值只是时间戳，不参与任何控制流。
+    #[cfg(feature = "rt-profile")]
+    let prof_tickless = crate::kernel::rtprof::stamp();
     // 0. K10 tickless：这次中断若是"批量到期"（空闲期间节拍定时器被重编程为 n 拍后到期），
     //    先补记 n-1 拍；下面常规的 `time::on_tick()` 再 +1 → 合计 n 拍。普通单拍节拍这里什么也不做。
-    if let Some(bulk) = crate::kernel::tickless::on_tick_isr()
-        && bulk > 1
-    {
-        let first = time::ticks();
-        crate::kernel::time::advance(bulk - 1);
-        // 被跨过的拍仍要各发一个节拍事件（对外语义：每拍一个事件；队列满时照常丢弃计数）。
-        crate::kernel::tickless::publish_skipped(first, bulk - 1);
-        crate::kernel::tickless::note_credited(bulk);
-        // KI-036 修复：批量到期后立刻把 SysTick 恢复为常规逐拍（RVR = 一拍 - 1）。
-        // 否则定时器要等到空闲任务下一次被调度执行 `tickless::resume()` 才重装：若批量唤醒后
-        // 立即有高优先级任务长期占用 CPU（空闲任务一直得不到运行），节拍会一直按拉长的周期走
-        // （实测 RVR=0x5207F → 336000 周期/拍 = 500 Hz 而不是 1 kHz），时间变慢。
-        cpu::tick_rearm();
+    let bulk_due = crate::kernel::tickless::on_tick_isr();
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_TICK_TICKLESS, prof_tickless);
+    if let Some(bulk) = bulk_due {
+        if bulk > 1 {
+            #[cfg(feature = "rt-profile")]
+            let prof_bulk = crate::kernel::rtprof::stamp();
+            // KI-036 修复：批量到期后**立刻**把 SysTick 恢复为常规逐拍（RVR = 一拍 - 1）。
+            // 否则定时器要等到空闲任务下一次被调度执行 `tickless::resume()` 才重装：若批量唤醒后
+            // 立即有高优先级任务长期占用 CPU（空闲任务一直得不到运行），节拍会一直按拉长的周期走
+            // （实测 RVR=0x5207F → 336000 周期/拍 = 500 Hz 而不是 1 kHz），时间变慢。
+            //
+            // 顺序很重要（2026-12-28 M1 修复）：这行写 `CVR = 0` 会从此刻起重新计时，而
+            // 「节拍边界 → 本行」之间已经消耗的硬件时间不会再计入 `ticks`。它原先放在
+            // `publish_skipped()`（批量 32 拍时要发 31 个节拍事件）之后，实测每次漏掉约 151 µs，
+            // 75 s soak 累计 456 ms（`err_permille=6`，tick 比硬件时钟慢）。现在放在补记之前，
+            // 漏掉的部分只剩异常进入延迟（几十个周期）。
+            cpu::tick_rearm();
+            let first = time::ticks();
+            crate::kernel::time::advance(bulk - 1);
+            // 被跨过的拍仍要各发一个节拍事件（对外语义：每拍一个事件；队列满时照常丢弃计数）。
+            crate::kernel::tickless::publish_skipped(first, bulk - 1);
+            crate::kernel::tickless::note_credited(bulk);
+            #[cfg(feature = "rt-profile")]
+            crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_TICK_BULK, prof_bulk);
+        }
+    }
+    // 0b. M1-2：高精度时钟的节拍快照。必须在 	ime::on_tick() 之前（使
+    //     快照里的 tick 数与周期数对齐）。无周期计数器时 	ick_t0 为 None，自动跳过。
+    if let Some(c) = tick_t0 {
+        #[cfg(feature = "rt-profile")]
+        let prof_hires = crate::kernel::rtprof::stamp();
+        crate::kernel::hires::on_tick(c);
+        #[cfg(feature = "rt-profile")]
+        crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_TICK_HIRES, prof_hires);
     }
     // 1. 时间语义前进（并发布节拍事件到有界 IPC 通道）。
     time::on_tick();
     // 2. 调度记账：超时唤醒 / 同优先级时间片 / 更高优先级抢占。
     //    返回 true 表示"本次中断返回前需要重新调度"。
+    #[cfg(feature = "rt-profile")]
+    let prof_sched = crate::kernel::rtprof::stamp();
     let need = crate::kernel::sched::on_tick();
+    #[cfg(feature = "rt-profile")]
+    crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_TICK_SCHED, prof_sched);
     // 调度器启动之前（M2 自检阶段），每个 tick 都无条件请求一次 PendSV：此时
     // PendSV 走"被打断者用 MSP、只计数不切换"的分支，M2 基线判据
     // `tick ≈ pendsv` 因此保持可观测。调度器启动之后只在真正需要时请求切换
@@ -330,7 +406,13 @@ fn SysTick() {
     // K13：记下本次节拍处理的耗时；超过一拍预算（TICK_PERIOD_CYCLES）计一次超周期。
     if let Some(t0) = tick_t0 {
         let used = cpu::cycles().wrapping_sub(t0);
+        #[cfg(feature = "rt-profile")]
+        crate::kernel::rtprof::record(crate::kernel::rtprof::SEG_TICK_TOTAL, used);
+        #[cfg(feature = "rt-profile")]
+        let prof_stat = crate::kernel::rtprof::stamp();
         crate::kernel::tickstat::record(used, cpu::tick_period_cycles());
+        #[cfg(feature = "rt-profile")]
+        crate::kernel::rtprof::record_since(crate::kernel::rtprof::SEG_TICK_STAT, prof_stat);
     }
 }
 
@@ -374,28 +456,199 @@ pub mod cpu {
         cortex_m::asm::wfi();
     }
 
-    /// 关中断并返回之前的状态令牌（0 = 之前未屏蔽，非 0 = 之前已屏蔽）。
+    /// 关中断并返回之前的状态令牌。
     ///
-    /// 供 `kernel::port::install` 注册为临界区钩子。使用 `PRIMASK`：屏蔽所有
-    /// 可配置优先级的异常（不含 NMI/HardFault），正是 RTOS 临界区需要的语义。
+    /// 供 `kernel::port::install` 注册为临界区钩子。
+    ///
+    /// # RT-02：改用 `BASEPRI` 优先级屏蔽（不是全局 `PRIMASK`）
+    ///
+    /// 令牌是**进入之前的 `BASEPRI` 值**（0 = 之前没有屏蔽任何中断，非 0 = 之前已经屏蔽）。
+    /// 进入时把 `BASEPRI` 写成 [`KERNEL_BASEPRI`]，即：屏蔽**优先级数值 ≥ 0x80** 的中断。
+    ///
+    /// 为什么用 BASEPRI 而不是 `cpsid i`（机制上**不是**等价替换，而是语义更宽的屏蔽）：
+    ///
+    /// - `PRIMASK=1` 把当前优先级提到 0，**所有**可配置优先级异常（含故障处理器）都被挡住；
+    /// - `BASEPRI=0x80` 只挡住「不紧急于 0x80」的那些：SysTick(0xFF)、PendSV(0xFF) 与
+    ///   全部外设中断（本内核规定外设只能用 `0x80..=0xFF`，见 [`super::PERIPHERAL_PRIO_MIN`]）
+    ///   都被挡住，而**故障处理器（0x00，最紧急）仍可抢占临界区** —— 故障必须能立刻记录现场，
+    ///   这正是我们想要的语义。
+    ///
+    /// 代价/约束（必须与 `init_interrupt_priorities`、HAL 的 IRQ 安装策略一起保证）：
+    ///
+    /// 1. **不得**把任何会访问内核共享数据的中断放到 `< 0x80`：它就能打断临界区；
+    /// 2. 故障处理器不得假设"临界区里的内核数据结构是一致的"—— 它只做现场记录与停机/终止
+    ///    当前任务，具体见 `arch::armv7m::fault`；
+    /// 3. 嵌套临界区仍由 `kernel::port::critical` 的深度计数保证"只有最外层恢复 BASEPRI"；
+    ///    直接调用本函数的代码拿到的令牌是算术值，可以原样写回（[`irq_restore`]）。
+    ///
+    /// M1-3：`m1-selftest` / `rt-profile` 构建下顺带记录「最长临界区」（最外层，见 [`irq_off_stats`]）。
+    /// 默认构建不含这段计量，零开销。
     #[inline]
     pub fn irq_save() -> u32 {
         let was: u32;
-        // SAFETY: 读取 PRIMASK 是纯 CPU 状态读，无内存副作用。
+        // SAFETY: 读 BASEPRI 是纯 CPU 状态读，无内存副作用；写 BASEPRI 只影响中断屏蔽。
         unsafe {
-            core::arch::asm!("mrs {}, primask", out(reg) was, options(nomem, nostack));
-            core::arch::asm!("cpsid i", options(nomem, nostack));
+            core::arch::asm!("mrs {}, basepri", out(reg) was, options(nomem, nostack));
+            core::arch::asm!("msr basepri, {}", in(reg) KERNEL_BASEPRI, options(nomem, nostack));
+        }
+        #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+        if was == 0 && CYCCNT_READY.load(Ordering::Relaxed) {
+            // 最外层临界区：记下起点（之后 BASEPRI=0x80，直到 irq_restore(0) 才解除）。
+            // **非原子**写：此刻中断已屏蔽，单核上不存在并发写者（见 `irq_restore` 的说明）。
+            IRQ_OFF_START.store(cycles(), Ordering::Relaxed);
         }
         was
     }
 
     /// 按令牌恢复中断屏蔽状态。必须与 [`irq_save`] 成对，支持嵌套。
+    ///
+    /// M1-3：`m1-selftest` / `rt-profile` 构建下，若本次恢复解除屏蔽（token==0），把这一段的
+    /// 临界区时长计入 [`irq_off_stats`]。
     #[inline]
     pub fn irq_restore(token: u32) {
-        // SAFETY: `token` 来自 `irq_save` 读到的旧 PRIMASK 值（0 或 1）；
+        #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+        if token == 0 {
+            let start = IRQ_OFF_START.load(Ordering::Relaxed);
+            let used = cycles().wrapping_sub(start);
+            // 非原子累加：此刻 BASEPRI 仍屏蔽着（下一行才恢复），单核上只有本执行流在写，
+            // 读者（自测/诊断）在读之前会先关中断。这样每次最外层临界区退出的计量代价从
+            // 4 条原子读改写降到 4 条普通存取 —— 否则"测量临界区时长"本身会占掉可观比例。
+            unsafe {
+                let s = IRQ_OFF_STATS.get();
+                if used > (*s).0 {
+                    (*s).0 = used;
+                }
+                (*s).1 = (*s).1.wrapping_add(used);
+                (*s).2 = (*s).2.wrapping_add(1);
+            }
+            #[cfg(feature = "rt-profile")]
+            crate::kernel::rtprof::record(crate::kernel::rtprof::SEG_CRITICAL, used);
+            // RT-02.4 诊断：把"超长临界区"发生在**哪个上下文**记下来（任务下标 + IPSR + tick）。
+            // 只记超过阈值（1500 周期 ≈ 23 µs，高于达标线 15 µs，正常系统不会触发）的那一次
+            // （覆盖式，取最大），用来定位"哪段临界区把关中断拉长了"。
+            // 阈值刻意放高：本块自身在 BASEPRI 仍屏蔽时执行（≈ 十几个周期），不能反过来污染
+            // 正常路径的关中断时长。
+            if used > 1500 && used >= LONG_CRIT_USED.load(Ordering::Relaxed) {
+                let ipsr: u32;
+                // SAFETY: 读 IPSR 是纯 CPU 状态读。
+                unsafe {
+                    core::arch::asm!("mrs {}, ipsr", out(reg) ipsr, options(nomem, nostack));
+                }
+                LONG_CRIT_USED.store(used, Ordering::Relaxed);
+                LONG_CRIT_CTX.store(
+                    (crate::kernel::sched::current_index() as u32) | (ipsr << 8),
+                    Ordering::Relaxed,
+                );
+                LONG_CRIT_TICK.store(crate::kernel::time::ticks(), Ordering::Relaxed);
+            }
+        }
+        // SAFETY: `token` 来自 `irq_save` 读到的旧 BASEPRI 值（0 或内核阈值）；
         // 写回它只是恢复进入临界区之前的中断屏蔽状态。
         unsafe {
-            core::arch::asm!("msr primask, {}", in(reg) token, options(nomem, nostack));
+            core::arch::asm!("msr basepri, {}", in(reg) token, options(nomem, nostack));
+        }
+    }
+
+    /// 内核临界区使用的 `BASEPRI` 阈值：屏蔽优先级数值 **≥ 0x80** 的中断。
+    ///
+    /// 与 [`super::PERIPHERAL_PRIO_MIN`] 同值：外设中断只能用 `0x80..=0xFF`，因此临界区挡住
+    /// 全部外设中断 + SysTick + PendSV；`0x00..0x7F` 是内核/故障带（只有故障处理器在用）。
+    pub const KERNEL_BASEPRI: u32 = super::PERIPHERAL_PRIO_MIN as u32;
+
+    /// 最长一次「关中断」的周期数、累计次数与总周期数（M1-3 实时性指标）。
+    ///
+    /// 返回值 `(max_cycles, samples, sum_cycles)`。仅在 `m1-selftest` / `rt-profile` 构建下有数据；
+    /// 其它构建恒返回 `(0, 0, 0)`。含义：从最外层 `irq_save`（PRIMASK 0→1）到
+    /// 对应 `irq_restore(0)`（1→0）之间的时间——这就是任何 ISR 会被推迟的上界。
+    #[inline]
+    pub fn irq_off_stats() -> (u32, u32, u32) {
+        #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+        {
+            // 读之前关中断：写者（`irq_restore`）在不屏蔽状态下不去写这几个字，但读取方
+            // 可能被节拍中断自打 —— 已经屏蔽的状态下读就是一致的快照。
+            let prev = irq_save();
+            let (max, sum, samples) = unsafe {
+                let s = IRQ_OFF_STATS.get();
+                ((*s).0, (*s).1, (*s).2)
+            };
+            irq_restore(prev);
+            (max, samples, sum)
+        }
+        #[cfg(not(any(feature = "m1-selftest", feature = "rt-profile")))]
+        {
+            (0, 0, 0)
+        }
+    }
+
+    /// 清零 [`irq_off_stats`] 的计数（自测里在测量窗口开始前调用）。
+    #[inline]
+    pub fn irq_off_reset() {
+        #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+        {
+            let prev = irq_save();
+            unsafe {
+                let s = IRQ_OFF_STATS.get();
+                (*s).0 = 0;
+                (*s).1 = 0;
+                (*s).2 = 0;
+            }
+            LONG_CRIT_USED.store(0, Ordering::Relaxed);
+            LONG_CRIT_CTX.store(0, Ordering::Relaxed);
+            LONG_CRIT_TICK.store(0, Ordering::Relaxed);
+            irq_restore(prev);
+        }
+    }
+
+    /// 当前关中断区段的起点周期数（`m1-selftest` / `rt-profile` 内部用）。
+    #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+    static IRQ_OFF_START: AtomicU32 = AtomicU32::new(0);
+
+    /// `(max_cycles, sum_cycles, samples)`：**非原子**的临界区计量累加器。
+    ///
+    /// 只在 `irq_restore(0)` 里、BASEPRI 仍屏蔽时写（单核、无并发写者），读取方先关中断。
+    /// 详见 `irq_restore` 的注释：原子读改写太贵，会把"测量"本身算进临界区。
+    #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+    struct IrqOffStats(core::cell::UnsafeCell<(u32, u32, u32)>);
+    // SAFETY: 见上：写者只有一个且在屏蔽中断的区间内，读者也关中断。
+    #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+    unsafe impl Sync for IrqOffStats {}
+
+    #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+    impl IrqOffStats {
+        /// 取内部可变引用。调用方必须已屏蔽中断（所有调用点都满足）。
+        #[inline]
+        fn get(&'static self) -> *mut (u32, u32, u32) {
+            self.0.get()
+        }
+    }
+
+    #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+    static IRQ_OFF_STATS: IrqOffStats = IrqOffStats(core::cell::UnsafeCell::new((0, 0, 0)));
+
+    /// RT-02.4 诊断：最近一次"超长临界区"（> 2400 周期）的上下文。
+    ///
+    /// `(used_cycles, task_index | ipsr << 8, tick)`。只用于定位问题，不参与任何判定。
+    #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+    static LONG_CRIT_USED: AtomicU32 = AtomicU32::new(0);
+    #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+    static LONG_CRIT_CTX: AtomicU32 = AtomicU32::new(0);
+    #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+    static LONG_CRIT_TICK: AtomicU32 = AtomicU32::new(0);
+
+    /// 读 [`LONG_CRIT_*`] 诊断（`(used_cycles, task|ipsr<<8, tick)`）。
+    #[inline]
+    pub fn long_critical() -> (u32, u32, u32) {
+        #[cfg(any(feature = "m1-selftest", feature = "rt-profile"))]
+        {
+            (
+                LONG_CRIT_USED.load(Ordering::Relaxed),
+                LONG_CRIT_CTX.load(Ordering::Relaxed),
+                LONG_CRIT_TICK.load(Ordering::Relaxed),
+            )
+        }
+        #[cfg(not(any(feature = "m1-selftest", feature = "rt-profile")))]
+        {
+            (0, 0, 0)
         }
     }
 
@@ -469,11 +722,28 @@ pub mod cpu {
     /// 一拍 = 多少个核心时钟周期（由 `init_tick_timer` 写入；0 = 尚未初始化）。
     pub(crate) static TICK_PERIOD_CYCLES: AtomicU32 = AtomicU32::new(0);
 
+    /// 最近一次 [`tick_reprogram`] 保留的相位：距下一个节拍边界还剩多少周期（见该函数注释）。
+    static TICKLESS_PHASE: AtomicU32 = AtomicU32::new(0);
+    /// 最近一次 [`tick_reprogram`] 实际覆盖的拍数（诊断）。
+    static TICKLESS_BULK_TICKS: AtomicU32 = AtomicU32::new(0);
+
+    /// 最近一次 tickless 批量等待覆盖的拍数（诊断读取）。
+    #[inline]
+    pub fn tickless_last_bulk() -> u32 {
+        TICKLESS_BULK_TICKS.load(Ordering::Relaxed)
+    }
+
     /// K10 tickless：把 SysTick 改成"`ticks` 拍之后到期"，返回实际覆盖的拍数（0 = 拒绝）。
     ///
-    /// 做法：`RVR = ticks * period - 1`，写 `CVR = 0` 让计数器立即从重装值开始递减。中断使能
+    /// 做法：`RVR = 覆盖周期数 - 1`，写 `CVR = 0` 让计数器立即从重装值开始递减。中断使能
     /// 保持原样（仍是每周期一次，只是这个周期被拉长了）。24 位计数器限制了单次最大拍数：
     /// 超过 `(2^24) / period` 的请求会被截断到该上限，返回值告诉调用方实际覆盖了多少拍。
+    ///
+    /// **相位保留（2026-12-28 M1 修复）**：`CVR = 0` 会把「距上一次节拍边界已经过去的
+    /// 时间」抹掉——批量等待期间这段时间不计入 `ticks`，长期累积就是 tick 比硬件时钟慢
+    /// （75 s soak 实测 `err_permille=10`，见 `docs/architecture/flight-readiness-m1-time.md`）。
+    /// 因此这里先读 `CVR` 得到剩余周期数 `phase`，把覆盖周期数算成 `phase + (t-1)*period`：
+    /// 这样中断正好落在「下一次边界起第 t 个边界」上，`ticks` 记 t 拍，与硬件时间一致。
     pub fn tick_reprogram(ticks: u32) -> u32 {
         let period = TICK_PERIOD_CYCLES.load(Ordering::Acquire);
         if period == 0 || ticks == 0 {
@@ -483,24 +753,41 @@ pub mod cpu {
         if period > max_reload + 1 {
             return 0;
         }
-        let max_ticks = (max_reload + 1) / period;
-        let t = ticks.min(max_ticks);
-        if t < 1 {
+        let max_cycles = max_reload + 1;
+        // 读当前剩余周期数。只有处在常规逐拍模式（`cvr < period`）时相位才有明确含义；
+        // 若控制块还在一个被拉长的周期里（`cvr >= period`），退化为"从现在起整数拍"。
+        let cvr = unsafe { core::ptr::read_volatile(SYST_CVR) } & 0x00FF_FFFF;
+        let phase = if cvr < period { cvr } else { 0 };
+        if phase >= max_cycles {
             return 0;
         }
-        let reload = t * period - 1;
+        let t_max = (max_cycles - phase) / period + 1;
+        let t = ticks.min(t_max);
+        // 只接受 ≥2 拍的批量（`tickless::prepare` 本身也只对 ≥2 拍重编程）：t==1 时 RVR 会被
+        // 写成 `phase-1` 并在下次重装时继续沿用，等于把节拍周期改错，因此直接拒绝。
+        if t < 2 {
+            return 0;
+        }
+        let total = phase + (t - 1) * period;
+        if total == 0 || total > max_cycles {
+            return 0;
+        }
         // SAFETY: SysTick 是内核私有 PPB 寄存器；只在临界区外被 tickless::prepare（空闲任务上下文）调用，
         // 此时调度器没有别的可运行任务；写 RVR/CVR 是 Cortex-M 重编程 SysTick 的标准做法。
         unsafe {
-            core::ptr::write_volatile(SYST_RVR, reload);
+            core::ptr::write_volatile(SYST_RVR, total - 1);
             core::ptr::write_volatile(SYST_CVR, 0);
         }
+        TICKLESS_PHASE.store(phase, Ordering::Release);
+        TICKLESS_BULK_TICKS.store(t, Ordering::Release);
         t
     }
 
     /// K10 tickless：自上次 [`tick_reprogram`]（或 [`tick_rearm`]）以来已经过去的拍数（向下取整）。
     ///
-    /// 读 `CVR`（剩余计数）反推：已过拍数 = `(RVR + 1 - CVR) / period`。被提前唤醒时用它补记。
+    /// 读 `CVR`（剩余计数）反推：覆盖周期数 = `RVR + 1 = phase + (t-1)*period`，第 k 个节拍
+    /// 边界出现在 `phase + (k-1)*period` 个周期之后 → 已过的边界数 = `1 + (已过周期 - phase)/period`。
+    /// 被提前唤醒时用它补记。
     pub fn tick_elapsed() -> u32 {
         let period = TICK_PERIOD_CYCLES.load(Ordering::Acquire);
         if period == 0 {
@@ -515,7 +802,12 @@ pub mod cpu {
         if cur >= total {
             return 0;
         }
-        (((total - cur) / period as u64) as u32).min(0xFFFF)
+        let elapsed_cycles = total - cur;
+        let phase = TICKLESS_PHASE.load(Ordering::Acquire) as u64;
+        if elapsed_cycles == 0 || elapsed_cycles < phase {
+            return 0;
+        }
+        ((1 + (elapsed_cycles - phase) / period as u64) as u32).min(0xFFFF)
     }
 
     /// K10 tickless：恢复常规的"1 拍一中断"节拍（`RVR = period - 1`，计数器清零重启）。
