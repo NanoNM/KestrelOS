@@ -810,6 +810,23 @@ pub mod cpu {
         ((1 + (elapsed_cycles - phase) / period as u64) as u32).min(0xFFFF)
     }
 
+    /// 按新的核心时钟重新对齐 SysTick 的"1 拍一中断"重装值，并同步 `TICK_PERIOD_CYCLES`。
+    ///
+    /// 用途：时钟树自测（`check_h7_clock`）在改过频率后恢复时钟时调用 —— 时钟树切换本身
+    /// 不会改 SysTick 重装值，若只切时钟不重装，节拍周期会跟着错（例如 400 MHz 的
+    /// `400000-1` 在 64 MHz 下变成 6.25 ms 一拍）。`reload` 是一拍的周期数 - 1。
+    ///
+    /// 只写 `RVR`/`CVR`，不动 `CSR`（保持 ENABLE/中断使能现状）。
+    pub fn retune_tick_period(reload: u32) {
+        let reload = reload & 0x00FF_FFFF;
+        // SAFETY: SysTick 是内核私有 PPB 寄存器；调用方在任务上下文/临界区外调用。
+        unsafe {
+            core::ptr::write_volatile(SYST_RVR, reload);
+            core::ptr::write_volatile(SYST_CVR, 0);
+        }
+        TICK_PERIOD_CYCLES.store(reload.saturating_add(1), Ordering::Release);
+    }
+
     /// K10 tickless：恢复常规的"1 拍一中断"节拍（`RVR = period - 1`，计数器清零重启）。
     pub fn tick_rearm() {
         let period = TICK_PERIOD_CYCLES.load(Ordering::Acquire);

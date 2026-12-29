@@ -154,7 +154,10 @@ pub fn boot() -> ! {
 /// - 有 Board 的构建：`board::CLOCK`（**唯一时钟事实源**，`boards/<board>/config.rs` 声明）；
 /// - 无 Board 的构建（selftest / realtime / negative / demo）：平台 `DEFAULT_CLOCK`
 ///   （取值与改造前的平台常量一致）。
-fn boot_clock() -> crate::platform::config::ClockSpec {
+///
+/// `pub(crate)`：自测（`selftest::check_h7_clock`）要按**同一个声明**校验实测时钟树，
+/// 否则板级声明与平台默认值不同时会误判（且恢复也可能落到另一档频率上）。
+pub(crate) fn boot_clock() -> crate::platform::config::ClockSpec {
     // RT-02.7 排查期开关：`h743-clk64` 强制 H743 构建用平台默认的 64 MHz（HSE→PLL1）时钟。
     // 用途：板上 `boards/XHH743/config.rs` 的 `CLOCK` 被改成 400 MHz 做提频试验时，
     // 仍要能跑"64 MHz 结构优化基线"的测量与回归 —— 不改用户改过的板级文件，只在构建层覆盖。
