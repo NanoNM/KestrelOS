@@ -157,7 +157,7 @@ if [[ "$DO_CHECK" -eq 1 ]]; then
         fi
     done
     # M2-05：platform 层不得依赖 HAL/Board（HAL 适配器可以依赖 platform，反之不行）。
-    if grep -rnE "hal::|embedded_hal|crate::board|board::" src/platform/ | grep -v '://!'; then
+    if grep -rnE "hal::|embedded_hal|crate::board|board::" src/platform/ | grep -vE '://!|:///'; then
         echo "!! platform 中出现 HAL/Board 依赖" >&2
         exit 1
     fi
