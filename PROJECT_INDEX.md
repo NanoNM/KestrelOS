@@ -2,7 +2,7 @@
 
 > **用途**：开发者与 AI Agent 的统一导航入口。先读本文件，再按任务读取权威文档和源码。
 > **项目分支**：`refactor/skyward-minimal-os`（SKYWARD Mini 拆分工作分支）
-> **本次索引基准 HEAD**：`93dcc8736afde9eb46648adbfda894c68a45cff3`（2026-12-29，含 ICM426xx 驱动目录）
+> **SKYWARD Mini 基线**：`main` @ `53ee762fe5a421983674477c3ad0dee19f9f9e38`；当前拆分进度见 `refactor/skyward-minimal-os`。
 > **维护原则**：本文件只负责导航与边界提示；当前状态看 `STATUS.md`，设计约束看架构文档，验证结论看证据日志。
 
 ## 1. 首先阅读什么
