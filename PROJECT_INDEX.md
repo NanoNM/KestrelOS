@@ -23,7 +23,7 @@
 | 新平台/新板移植 | `docs/porting-guide.md`、`docs/architecture/platform-design.md`、`docs/architecture/board-design.md` |
 | 驱动开发 | `docs/architecture/driver-design.md`、`docs/architecture/m3-4-driver-design.md` |
 | 存储子系统 | `docs/architecture/storage-design.md`、`docs/architecture/vfs-usage.md` |
-| 历史上下文 | `AI_CONTEXT.md)、`KestrelOS_handover.md`（仅作历史参考，必须与当前源码和 STATUS 核对） |
+| 历史上下文 | `AI_CONTEXT.md`、`KestrelOS_handover.md`（仅作历史参考，必须与当前源码和 STATUS 核对） |
 
 ## 2. 项目结构地图
 
