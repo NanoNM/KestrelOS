@@ -279,6 +279,9 @@ impl SyncOps for MockOs {
     }
 
     fn mutex_unlock(&self, mutex: kestrel_osal::MutexHandle) -> Result<(), OsalError> {
+        if self.in_isr.load(Ordering::Relaxed) {
+            return Err(OsalError::WrongContext);
+        }
         if !self.caps.contains(Capabilities::MUTEX) {
             return Err(OsalError::NotSupported);
         }
@@ -685,7 +688,9 @@ impl MemoryOps for MockOs {
         let base = mock_heap_base();
         // SAFETY: offset + size 已做上界检查，base 指向 256 字节的静态缓冲。
         let ptr = unsafe { base.add(offset) };
-        Ok(MemBlock::from_raw_parts(ptr, size, align))
+        // SAFETY: ptr 指向静态测试堆中经过边界检查的唯一分配区间；
+        // 测试适配器将该区间的独占所有权交给 MemBlock。
+        Ok(unsafe { MemBlock::from_raw_parts(ptr, size, align) })
     }
 
     fn free(&self, _block: MemBlock) {
@@ -1020,4 +1025,12 @@ fn delay_from_isr_is_wrong_context() {
     assert!(os.task_self().is_none());
     os.in_isr.store(false, Ordering::Relaxed);
     assert!(os.task_self().is_some());
+
+    // Mutex 解锁属于任务所有权操作，不允许从 ISR 执行。
+    let mutex = os.mutex_create().expect("mutex");
+    os.mutex_lock(mutex, Timeout::NO_WAIT).expect("lock");
+    os.in_isr.store(true, Ordering::Relaxed);
+    assert_eq!(os.mutex_unlock(mutex), Err(OsalError::WrongContext));
+    os.in_isr.store(false, Ordering::Relaxed);
+    os.mutex_unlock(mutex).expect("task context unlock");
 }
