@@ -189,11 +189,13 @@ pub enum Timeout { NoWait, Finite(Duration), Forever }
 ```
 
 - `Finite(Duration::ZERO)` **等价于** `NoWait`；适配器必须先 `normalized()`。
-- 超时是**上限**：允许事件先到而提前返回，不允许超过上限继续等。
-- 换算成节拍时**向上取整，至少 1 拍**（`Timeout::to_ticks(hz)`）：
-  向下取整会让"最多等 1 ms"在 100 Hz 节拍下变成 0 拍，也就是"根本不等"——
-  那就不再是"最多等这么久"，而是语义被悄悄改成了不等待。
-- `ticks_per_second == 0`（节拍未配置）时返回 `u32::MAX`：宁可等久，也不假装能等。
+- `Finite` 表示一次操作的等待预算，不是严格的墙钟返回上限；事件先到时允许提前成功。
+- Tick 换算**向上取整，正时长至少 1 拍**（`Timeout::to_ticks(hz)`），因此 Tick 驱动的阻塞区间
+  可能比预算多不到一个 Tick，另外还可能叠加调度延迟；高分辨率适配器可以提供更紧的边界。
+- 适配器必须以单调时钟建立一次绝对截止时间；被唤醒后若条件仍不满足，只能按剩余预算继续等待，
+  **不得每次重试都重新等待完整的 Finite 时长**。
+- `ticks_per_second == 0` 对有限正时长返回 `InvalidParameter`，不得伪装成超长等待；
+  `NoWait` 与 `Forever` 不依赖 Tick 频率。
 
 ### 4.3 优先级：`Priority`
 
@@ -349,7 +351,7 @@ pub struct ObjectHandle { index: u32, generation: u32 }   // 不透明
 | --- | --- | --- |
 | `now()` | `kernel::hires::micros()`（可用时）+ 不可用时 `ticks()/tick_hz()` 扩展 | 必须输出**单调 `u64` 微秒** |
 | `resolution()` | hires 可用 → 1 µs；否则 `1000/tick_hz()` ms | 名义分辨率，不是精度保证 |
-| `delay(d)` | `tasks::delay_ms` / `sched::delay(ticks)` | 取整走 `Timeout::to_ticks` 的向上取整 |
+| `delay(d)` | `tasks::delay_ms` / `sched::delay(ticks)` | 取整走 `Timeout::to_ticks`；有限正时长要求 Tick 频率非零 |
 | `delay_until(t)` | `tasks::delay_until(deadline_ticks)` | 绝对截止，无累积漂移 |
 
 必须吸收的退化形态：
@@ -422,8 +424,8 @@ pub struct ObjectHandle { index: u32, generation: u32 }   // 不透明
 | `event_*` | `kernel::event::Event::{new, set, set_from_isr, clear, get, wait, try_wait, get_and_clear}` | `EVENT` |
 
 - 内核互斥锁**不可递归**（嵌套由 `RecursiveMutex` 单独提供）；OSAL 不暴露递归锁，
-  Middleware 不得嵌套加锁。内核 `Mutex::lock_timeout` 支持超时；`lock()`（无限）对应
-  `Timeout::Forever`。
+  Middleware 不得嵌套加锁。互斥锁的 lock/unlock 都只允许任务上下文，ISR 不得解锁。
+  内核 `Mutex::lock_timeout` 支持超时；`lock()`（无限）对应 `Timeout::Forever`.
 - 内核 `Semaphore::give` 在 ISR 可用；OSAL 契约同样允许。
 - 内核 `Event::wait(mask, wait_all, clear_on_exit, timeout)` 与 OSAL
   `event_wait(bits, mode, clear_on_exit, timeout)` 一一对应（`WaitMode::All` ⇔ `wait_all=true`）。
