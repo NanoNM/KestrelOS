@@ -1,0 +1,96 @@
+﻿# middleware/OSAL (阶段 O1) 验证记录
+# 生成时间: 2027-01-02 00:18:19 +08:00
+# 分支: refactor/skyward-minimal-os   HEAD: 35227e5
+# 工作树: 未提交（middleware/ 未跟踪；PROJECT_INDEX.md / STATUS.md 修改）
+# 工具链: cargo 1.99.1 (5f94df478 2026-08-27) / rustc 1.99.1 (58cf8f9c3 2026-10-13)
+# 命令执行目录: 仓库根目录（Windows；输出经 cmd 重定向落盘，stderr 与 stdout 合并）
+# 覆盖范围: 契约 crate 宿主机测试 + 两个固件目标交叉编译 + 根 crate 编译回归。
+# 不含任何 OS 实现（阶段 O2 未开始），因此不构成 QEMU PASS / HW PASS 证据。
+
+== 1. OSAL 宿主机单元+集成测试 ==
+$ cargo test --manifest-path middleware/OSAL/Cargo.toml --target x86_64-pc-windows-gnu
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests src\lib.rs (middleware\OSAL\target\x86_64-pc-windows-gnu\debug\deps\kestrel_osal-d7d4d49f85fd790d.exe)
+
+running 20 tests
+test capabilities::tests::all_flags_are_distinct_bits ... ok
+test capabilities::tests::missing_reports_required_gap ... ok
+test capabilities::tests::flag_operations ... ok
+test error::tests::retryable_classification ... ok
+test conformance::tests::empty_report_is_ok ... ok
+test timeout::tests::tick_conversion_rounds_up ... ok
+test types::tests::handle_table_allocates_and_invalidates ... ok
+test types::tests::instant_is_monotonic_and_saturating ... ok
+test types::tests::invalid_handle_is_recognised ... ok
+test timeout::tests::duration_accessor ... ok
+test error::tests::display_and_as_str_agree ... ok
+test timeout::tests::zero_duration_is_no_wait ... ok
+test types::tests::handle_table_rejects_out_of_range_handles ... ok
+test conformance::tests::report_counts_and_truncates ... ok
+test priority::tests::ordering_follows_numeric_value ... ok
+test types::tests::typed_handle_round_trips ... ok
+test timeout::tests::tick_conversion_saturates ... ok
+test types::tests::handle_table_reports_exhaustion ... ok
+test types::tests::task_state_names_are_stable ... ok
+test capabilities::tests::mandatory_set_matches_documented_members ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\contract.rs (middleware\OSAL\target\x86_64-pc-windows-gnu\debug\deps\contract-d5cd2de602b25cdf.exe)
+
+running 9 tests
+test delay_from_isr_is_wrong_context ... ok
+test audit_catches_capability_lie ... ok
+test minimal_adapter_passes_conformance_audit ... ok
+test timeout_semantics_are_uniform ... ok
+test invalid_handles_are_rejected_everywhere ... ok
+test full_adapter_passes_conformance_audit ... ok
+test optional_traits_are_object_safe ... ok
+test generic_osal_usage_walks_the_happy_path ... ok
+test undeclared_capabilities_report_not_supported ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests kestrel_osal
+
+running 2 tests
+test src\conformance.rs - conformance (line 23) ... ignored
+test src\critical.rs - critical (line 13) ... ignored
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 0.56s; merged doctests compilation took 0.45s
+exit_code=0
+
+== 2. OSAL 契约 crate 交叉编译 (thumbv7em-none-eabihf) ==
+$ cargo build --manifest-path middleware/OSAL/Cargo.toml --target thumbv7em-none-eabihf
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+exit_code=0
+
+== 3. OSAL 契约 crate 交叉编译 (riscv32imac-unknown-none-elf) ==
+$ cargo build --manifest-path middleware/OSAL/Cargo.toml --target riscv32imac-unknown-none-elf
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s
+exit_code=0
+
+== 4. 根 crate cargo check（默认 feature / 默认目标 thumbv7em） ==
+$ cargo check
+(省略前 270 行；全文为既有 unused 类警告)
+   |         ^^^^^^^^^^ help: convert the identifier to snake case: `third_party`
+   |
+   = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: `KestrelOS` (lib) generated 28 warnings (run `cargo fix --lib -p KestrelOS` to apply 1 suggestion)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 0.14s
+exit_code=0
+
+== 5. 根 crate cargo check（RISC-V + hal，与 ./run.sh --check 驱动独立性检查同参数） ==
+$ cargo check --target riscv32imac-unknown-none-elf --no-default-features --features arch-riscv32,platform-qemu-virt-riscv32,hal
+(省略前 262 行；全文为既有 unused 类警告)
+   |         ^^^^^^^^^^ help: convert the identifier to snake case: `third_party`
+   |
+   = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: `KestrelOS` (lib) generated 27 warnings (run `cargo fix --lib -p KestrelOS` to apply 1 suggestion)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 0.11s
+exit_code=0
+

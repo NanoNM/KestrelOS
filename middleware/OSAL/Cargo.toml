@@ -1,0 +1,22 @@
+# OSAL（Operating System Abstraction Layer）契约 crate。
+#
+# 设计约束（见 `design.md` §2）：
+#
+# - 零依赖：本 crate 不依赖任何 OS、Kernel、HAL 或第三方库；
+# - `no_std` 且不引入动态内存：只有 `core`；
+# - 只定义接口与 OS 无关的数据类型，不包含任何 OS 具体实现。
+[package]
+name = "kestrel-osal"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Cross-OS abstraction contracts for KestrelOS middleware (no_std, dependency-free)"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "kestrel_osal"
+path = "src/lib.rs"
+
+# 刻意留空：任何依赖都会把某个 OS / 生态绑进契约层。
+[dependencies]

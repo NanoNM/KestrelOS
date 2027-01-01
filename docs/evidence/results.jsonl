@@ -207,3 +207,5 @@
 {"platform":"h743","build":"release","mode":"app","result":"ran","commit":"1349038","date":"2026-12-29","log":"docs/evidence/h743-release-app-20261229-230526.log","note":"hw.sh"}
 {"platform":"h743","build":"release","mode":"selftest","result":"FAIL","commit":"1349038","date":"2026-12-29","log":"docs/evidence/h743-release-selftest-20261229-230633.log","note":"hw.sh"}
 {"platform":"h743","build":"release","mode":"selftest","result":"FAIL","commit":"59931a5","date":"2026-12-29","log":"docs/evidence/h743-release-selftest-20261229-230856.log","note":"hw.sh"}
+{"platform":"qemu-arm","build":"debug","mode":"selftest","result":"68/68","commit":"35227e5","date":"2026-12-29","log":"-","note":"run.sh"}
+{"platform":"qemu-riscv","build":"debug","mode":"selftest","result":"36/36","commit":"35227e5","date":"2026-12-29","log":"-","note":"run.sh"}
