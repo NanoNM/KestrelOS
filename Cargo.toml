@@ -227,6 +227,7 @@ paste = "1"
 bilge = "0.5.0"
 bytemuck = { version = "1", features = ["derive"] }
 
+kestrel-osal = { path = "middleware/OSAL" }
 
 [dev-dependencies]
 embedded-hal-mock = "0.11"

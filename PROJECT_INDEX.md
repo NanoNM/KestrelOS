@@ -45,6 +45,7 @@
 | `drivers/` | 器件驱动 | 官方驱动位于 `drivers/official/` |
 | `applications/` | 应用入口、官方示例和设备句柄交接 | 受 `app` feature 控制 |
 | `src/storage/` | 块设备、介质、文件系统和 VFS | 受 `storage*` feature 控制 |
+| `middleware/` | 运行在 OS 之上的通用组件层；当前只有 `middleware/OSAL/`（跨 OS 契约 crate，独立包，不被 `src/kernel/` 依赖） | 入口 `middleware/guide.md`、`middleware/OSAL/design.md` |
 | `src/selftest.rs`、`src/selftest/` | 自测入口与分组测试 | 测试实现不等同于实机证据 |
 | `src/realtime.rs` | 实时性探针 | 真实芯片测量入口之一 |
 | `src/negative.rs` | 负向/故障测试 | 可能故意触发停机或复位 |
@@ -141,6 +142,7 @@ Board ───── Driver
 | Board | 引脚、外设实例、设备地址/连接事实、资源组合 | 通用寄存器驱动、业务任务 |
 | Driver | 器件协议、寄存器序列、校准/解析、设备状态 | 具体 MCU 寄存器、Board 引脚和任务调度 |
 | Application | 任务、设备组合、业务状态机 | 直接写芯片寄存器或绕过 Board 获取资源 |
+| Middleware（`middleware/`） | 通用系统服务（消息总线/设备管理/工作队列/参数/健康监控）及其跨 OS 契约 OSAL | 直接依赖 `src/kernel/` 内部模块、操作寄存器、把业务下沉到 Kernel |
 
 重要约束：
 
@@ -149,6 +151,7 @@ Board ───── Driver
 3. Board 描述资源事实；外设寄存器操作由 Platform/HAL 完成。
 4. Application 通过 Board 获取资源，再交给 HAL/Driver；避免自行构造硬件地址或绕过资源所有权。
 5. 具体例外、历史遗留和机械检查范围以 `module-boundaries.md` 与 `./run.sh --check` 为准，不从本表推导未声明的依赖许可。
+6. Middleware 与 OS 双向解耦：Kernel/Architecture 不依赖 `middleware/` 下任何 crate；Middleware Core 只依赖 `kestrel-osal` 契约，不直接引用 `src/kernel/`；OS 侧的 OS Adapter 负责把契约映射到内核公共接口。详见 `middleware/OSAL/design.md`。
 
 ## 4. 平台与 Cargo Feature
 
@@ -241,6 +244,12 @@ Feature 的真实定义以 `Cargo.toml` 为准；平台和 Board 必须匹配，
 - `docs/known-issues.md`：已知问题。
 - `docs/development-roadmap.md`：开发路线。
 - `CHANGELOG.md`：版本记录。
+
+### Middleware（`middleware/`）
+- `middleware/guide.md`：Middleware 研发大纲（里程碑 M1–M5）。
+- `middleware/OSAL/guide.md`：Middleware 设计指南（含 OSAL 职责边界，§4）。
+- `middleware/OSAL/design.md`：**OSAL 接口规范**（权威契约：不变量、错误/超时语义、上下文规则、能力矩阵、KestrelOS Adapter 映射规范、验收与测试计划）。
+- `middleware/OSAL/src/`：契约 crate `kestrel-osal`（`no_std`、零依赖、无动态内存）；宿主机测试 `cargo test --manifest-path middleware/OSAL/Cargo.toml --target x86_64-pc-windows-gnu`。
 
 ## 7. 验证状态的判定规则
 
