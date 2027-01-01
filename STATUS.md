@@ -2,7 +2,7 @@
 
 > **本文件是唯一的当前状态入口。** 当前分支/HEAD、完成度、构建与测试口径都在这里维护；
 > 其它文档一律引用本文件，不再各自维护"当前状态"。
-> 最近一次人工更新：2027-01-02（Middleware / OSAL 阶段 O1 设计交付，见 §11）。
+> 最近一次人工更新：2027-01-02（Middleware / OSAL：O1 契约 + P0 契约修复验证基线，见 §7 第 6 条与 §11）。
 > 上一次：2026-12-28（KestrelOS-SKYWARD 1.0.0 发布；1.0 已发布基线与证据仍以 `85eb8d8` 为准）。
 > 机器记录：`docs/evidence/results.jsonl`（历史实机运行记录，仅供参照，不代表当前 HEAD）。
 
@@ -25,9 +25,9 @@
 | 项 | 值 |
 | --- | --- |
 | 项目版本 | **`1.0.0`** —— 「KestrelOS-SKYWARD 红隼RTOS-1.0-天际」，tag `v1.0-skyward`（变更见 `CHANGELOG.md` `[1.0.0] - 2026-12-28`）；本轮 Middleware/OSAL 工作**未发布、未升版本号** |
-| 当前分支 | `refactor/skyward-minimal-os`（本地已检出，跟踪 `origin/refactor/skyward-minimal-os`；1.0 发布分支 `KestrelOS1.0-SKYWARD` 与 tag `v1.0-skyward` 为已发布基线） |
-| 被测源码（本文件更新时的 HEAD） | `35227e5`（`refactor/skyward-minimal-os`）+ **未提交工作树**：新增 `middleware/`（未跟踪）、修改 `PROJECT_INDEX.md` / `STATUS.md`；`Cargo.toml`（加入 `kestrel-osal` 依赖）与 `Cargo.lock`、`docs/evidence/results.jsonl` 另有此前既存的未提交改动。1.0 已发布基线仍为 `85eb8d8`（RT-02.4 优化代码；其后 `ec5f0e8` 起为版本号与发布文档提交，不改源码） |
-| 远端 | `https://github.com/NanoNM/KestrelOS.git`；`release/1.0-completion` 已同步到 `85eb8d8`；发布分支 `KestrelOS1.0-SKYWARD` 与 tag `v1.0-skyward` 随 1.0.0 发布推送（见 §9） |
+| 当前分支 | `fix/osal-p0-contracts`（本地已检出，跟踪 `origin/fix/osal-p0-contracts`；相对本地 `main`(`3a51e93`) **领先 8 个提交、落后 0**，未合并、无 PR。1.0 发布分支 `KestrelOS1.0-SKYWARD` 与 tag `v1.0-skyward` 为已发布基线） |
+| 被测源码（本文件更新时的 HEAD） | `30d43cf`（`fix/osal-p0-contracts`，**工作树干净**，无未提交改动）。1.0 已发布基线仍为 `85eb8d8`（RT-02.4 优化代码；其后 `ec5f0e8` 起为版本号与发布文档提交，不改源码） |
+| 远端 | `https://github.com/NanoNM/KestrelOS.git`；`release/1.0-completion` 已同步到 `85eb8d8`；发布分支 `KestrelOS1.0-SKYWARD` 与 tag `v1.0-skyward` 随 1.0.0 发布推送（见 §9）。**本分支的远端状态未经重新校验**：本轮 `git fetch` 失败（`error: cannot open '.git/FETCH_HEAD': Permission denied`），仅确认 `HEAD` 与本地跟踪引用 `origin/fix/osal-p0-contracts` 同 SHA（`30d43cf`） |
 | 工具链 | cargo/rustc `1.99.1`；目标 `thumbv7em-none-eabihf`、`riscv32imac-unknown-none-elf` |
 | 探针 | **有探针**：CMSIS-DAP_LU（`probe-rs 0.32.0`，`--chip STM32H743ZI`；2026-12-28 复核）；H743 实机可复测，F407/F405 板未接线 → 仅编译，实机 `NOT VERIFIED` |
 
@@ -44,7 +44,7 @@
 | F407 / F405 release（默认 + `m1-selftest`） | 编译 rc=0；实机 **NOT VERIFIED**（板未接线） | `85eb8d8` | — |
 | H743 W25N01GV SPI NAND（`--app`/`app-nand`） | **PASS**（ID EF AA 21、擦/写/读回 CRC 一致、ECC Clean；500 kHz 与 8 MHz 两档） | `734b404` | `docs/evidence/h743-nand-w25n01gv-rw-8mhz-20261226-192501.log` |
 | F407 release selftest（历史，工作树） | 109/109（12-27 21:45，J-Link） | 工作树（后并入 `6853ec7`） | `docs/evidence/f407-release-selftest-20261227-214510.log` |
-| **宿主机** `middleware/OSAL` 单元 + 契约测试（`cargo test --target x86_64-pc-windows-gnu`；**非 QEMU、非实机**） | **29/29**（20 单元 + 9 集成；2 项 doctest 标记 ignore） | 工作树（基于 `35227e5`，未提交） | `middleware/OSAL/evidence/o1-verification-20270102.log` |
+| **宿主机** `middleware/OSAL` 单元 + 契约测试（`cargo test --target x86_64-pc-windows-gnu`；**非 QEMU、非实机**） | **29/29**（20 单元 + 9 契约；0 failed；2 项 doctest 标记 ignore） | `30d43cf`（`fix/osal-p0-contracts`，工作树干净） | `middleware/OSAL/evidence/o1-verification-30d43cf.log` |
 
 > 上表前 9 行为 1.0.0 发布时（`85eb8d8`）有日志的最近结果；H743 为实机、QEMU 为仿真，分列不混。
 > 最后一行是 1.0 之后的 Middleware/OSAL 工作：**宿主机**编译运行，既不是 QEMU 也不是实机，
@@ -66,20 +66,27 @@
 | D00 | 默认 feature 构建（`--no-default-features` 反向：不带 feature 的裸库） | rc=0 | `docs/evidence/compile-logs/D00-default.log` |
 | R01–R07 | release 构建（RISC-V selftest / QEMU ARM selftest / F405 selftest / F407 selftest / H743 selftest / H743 storage-all / standalone app） | 全部 rc=0 | `docs/evidence/compile-logs/R0*.log`，汇总见 `SUMMARY.txt` |
 
-**1.0 之后的增量（Middleware/OSAL，工作树，基于 `35227e5`）**：
+**1.0 之后的增量（Middleware/OSAL，分支 `fix/osal-p0-contracts` @ `30d43cf`，工作树干净）**：
 
 | 组合 | 目标 | 结果 | 证据 |
 | --- | --- | --- | --- |
-| `middleware/OSAL` 契约 crate | `thumbv7em-none-eabihf` | rc=0 | `middleware/OSAL/evidence/o1-verification-20270102.log` |
+| `middleware/OSAL` 契约 crate | `thumbv7em-none-eabihf` | rc=0 | `middleware/OSAL/evidence/o1-verification-30d43cf.log` |
 | `middleware/OSAL` 契约 crate | `riscv32imac-unknown-none-elf` | rc=0 | 同上 |
-| 根 crate `cargo check`（默认 feature，含新增 `kestrel-osal` 依赖） | 默认 `thumbv7em-none-eabihf` | rc=0（28 warnings，均为既有 unused 类，警告口径见 `docs/compile-matrix.md` §3.1） | 同上 |
-| 根 crate `cargo check --features arch-riscv32,platform-qemu-virt-riscv32,hal`（与 `./run.sh --check` 驱动独立性检查同参数） | `riscv32imac-unknown-none-elf` | rc=0（27 warnings） | 同上 |
+| 根 crate `cargo check`（默认 feature，含 `kestrel-osal` 依赖） | 默认 `thumbv7em-none-eabihf` | rc=0（28 warnings，均为既有 unused 类，警告口径见 `docs/compile-matrix.md` §3.1） | 同上 |
+| 根 crate `cargo check --features arch-riscv32,platform-qemu-virt-riscv32,hal`（与 `./run.sh --check` 驱动独立性检查同参数） | `riscv32imac-unknown-none-elf` | rc=0（27 warnings） | 同上（该命令为单独执行，**不是** `run.sh` 的执行结果） |
+| 仓库纯度门禁 `./run.sh --check`（**用户在沙箱外手动执行**；agent 在本机无法启动 bash：`couldn't create signal pipe, Win32 error 5`） | — | **整体 FAIL**：阶段 1（kernel 架构解耦）**PASS**、阶段 2（HAL 分层纯度）**PASS**、阶段 3（Board/Driver 与 applications 纯度）**FAIL**；脚本在第一个失败处 `exit 1`，**之后的阶段（含跨 ISA 驱动独立性编译检查）本次未执行** | 同上（第 6 项，含原始输出） |
 
-> 未运行项如实记录：本轮 `./run.sh --check` **未执行**（本机沙箱内 git-bash 无法启动：
-> `couldn't create signal pipe, Win32 error 5`）。已用上表两条 `cargo check` 覆盖"新增契约 crate 不破坏
-> 现有多目标构建"这一目的；纯度 grep 段未跑，本轮改动不触达 `src/`、`drivers/`、`boards/`、`applications/`。
-> 另：`docs/evidence/compile-logs/` 目录在本机 ACL 下不可写（PowerShell 写入被拒），因此本轮证据日志落在
+> 门禁失败项定位（**既有问题，非本分支引入**）：唯一命中行是 `applications/examples/pwm_pa3_app.rs:56`
+> 的 `crate::platform::stm32h743::gpio::alt_config(pin)`（PA3 PWM 演示的引脚配置读回诊断），
+> 触发 `applications/` 纯度 grep `platform::stm32|read_volatile|write_volatile|Pin::new`。
+> 来源提交 `6853ec7`（M1 Flight Readiness / TIMER-PWM 收尾），`git merge-base --is-ancestor 6853ec7 main` = 0，
+> 即该行在 `main` 上同样存在；本分支相对 `main` 只改动 6 个文件（全部在 `middleware/OSAL/` 下）。
+> 本轮决定：**登记为已知问题、暂不修**（修复需改 HAL 与实机验收固件，超出 OSAL P0 范围）。
+> 因此 `./run.sh --check` **不得记为 PASS**。
+>
+> 另：`docs/evidence/compile-logs/` 目录在本机 ACL 下不可写（PowerShell 写入被拒），本轮证据日志落在
 > `middleware/OSAL/evidence/`，不并入 1.0 的 compile-logs 索引。
+> `middleware/OSAL/evidence/o1-verification-20270102.log` 是 **P0 修复之前**（`35227e5` 工作树）的旧记录，仅作历史，不代表当前 HEAD。
 
 纯度为门禁，不随 1.0 改变：`./run.sh --check` 的 purity 段覆盖 kernel/arch/platform/hal/drivers/boards/applications
 分层约束（H7 新模块另有 grep 复核，见 `docs/architecture/audit.md` §4）。
@@ -110,10 +117,11 @@
   **例外（2026-12-26 实机）**：`storage::spi_nand::W25n01gv`（W25N01GV，H743 SPI3：PC10/PC11/PB2 + CS PA15）
   复位/读 ID/开 ECC/擦块/写文件记录/读回校验在 H743 实机通过（8 MHz 与 500 kHz）。这是**单文件记录**演示，
   不是通用文件系统；`storage::nand` 的 FTL 仍写死 512 B 页 / 32 页每块，未接这颗芯片。
-- **Middleware / OSAL**（新增，`middleware/`，阶段 O1）：跨 OS 契约 crate `kestrel-osal`
+- **Middleware / OSAL**（新增，`middleware/`，阶段 O1 + P0 契约修复）：跨 OS 契约 crate `kestrel-osal`
   （零依赖、`no_std`、无动态内存；8 个能力 trait + 聚合 `Osal` + 能力声明 + 一致性审计）与权威规范
   `middleware/OSAL/design.md`。KestrelOS Adapter（O2）与 M1–M5 中间件模块**未开始**，
-  **无任何 QEMU/实机证据**；`src/kernel/` 未引用该 crate（Kernel 不依赖 OSAL）。详见 §11。
+  **无任何 QEMU/实机证据**；`src/kernel/` 未引用该 crate（Kernel 不依赖 OSAL）。
+  仓库纯度门禁整体 FAIL 是 `main` 上既有的 `applications` 违规所致（§7 第 6 条）。详见 §11。
 
 ## 6. 已取消 / 历史降级项
 
@@ -128,7 +136,8 @@
 2. H7 400 MHz VOS0 未实现（RT-02.7）：板级 `boards/XHH743/config.rs` 的 `CLOCK=400MHz` 会回退 64 MHz；64 MHz 测量/回归统一加 `h743-clk64` feature（不改用户板级文件）。
 3. RT-02.4 已知余项：任务销毁 `exit_current` 关中断约 62 µs（`release_mutexes_owned_by` + `reclaim::sweep` 全表扫描）；`hi_prio` 50 µs 与任务书原始 20 µs 目标有差距；D-Cache 默认不开（需逐驱动核对 DMA 一致性）。
 4. F4 外设方向 DMA 数据面历史未通过（`Timeout`/`Err(Bus)`），见 `docs/known-issues.md`；H7 外设状态以 `docs/architecture/flight-readiness-m1-completion.md` 与 `docs/evidence/` 为准，引脚 AF 表未离线逐行核对原始 PDF。
-5. Middleware/OSAL（O1 交付，**工作树未提交**）：① 只有契约，**没有** KestrelOS Adapter（O2）→ 无任何 QEMU/实机证据，1.0 的构建/自测矩阵不受影响但也**不覆盖**它；② RISC-V 端口未注册上下文判别钩子，`kernel::port::in_isr()` 恒返回 `false`，因此 OSAL 的 `ISR_CONTEXT_DETECT` 能力在该平台不可用、ISR 中误调阻塞 API 不会被识别为 `WrongContext`（待登记 `docs/known-issues.md`，见 `middleware/OSAL/design.md` §7.2）；③ OSAL 的"定长槽 + 变长载荷"IPC 语义与内核编译期定长的 `Queue<CAP, WORDS>` 之间存在缺口，O2 必须先定方案（`design.md` §10 Q1）。
+5. Middleware/OSAL（O1 交付，分支 `fix/osal-p0-contracts` @ `30d43cf`，未合并）：① 只有契约，**没有** KestrelOS Adapter（O2）→ 无任何 QEMU/实机证据，1.0 的构建/自测矩阵不受影响但也**不覆盖**它；② RISC-V 端口未注册上下文判别钩子，`kernel::port::in_isr()` 恒返回 `false`，因此 OSAL 的 `ISR_CONTEXT_DETECT` 能力在该平台不可用、ISR 中误调阻塞 API 不会被识别为 `WrongContext`（待登记 `docs/known-issues.md`，见 `middleware/OSAL/design.md` §7.2）；③ OSAL 的"定长槽 + 变长载荷"IPC 语义与内核编译期定长的 `Queue<CAP, WORDS>` 之间存在缺口，O2 必须先定方案（`design.md` §10 Q1）。
+6. **`./run.sh --check` 当前为 FAIL（既有门禁失败，`main` 上同样存在，本轮不修）**：`applications/examples/pwm_pa3_app.rs:56` 直接调用 `crate::platform::stm32h743::gpio::alt_config(pin)`，命中 `applications/` 纯度规则（application 不得触碰 platform 寄存器适配器）。来源提交 `6853ec7`（M1）；kernel / HAL / Board-Driver 三段纯度检查均 PASS，脚本在 applications 段 `exit 1`，**后续阶段（跨 ISA 驱动独立性编译）目前无法通过该脚本到达**（本分支已用同参数 `cargo check` 单独验证 rc=0）。修复方向（已评审、未实施）：在 `src/hal/stm32h743/gpio.rs` 提供同名读回入口转调 platform，应用改调 HAL；或删除该诊断行。涉及 HAL 与 PWM 实机验收固件，需单独授权与复测。
 
 ## 8. 下一步（按任务书）
 
@@ -141,6 +150,10 @@ Middleware 线（与上面并行，互不影响 1.0 基线）：
 同时把 `./run.sh --check` 扩展一条"'`src/kernel/`/`src/arch/` 不得引用 `kestrel_osal`/`crate::osal`"；
 ⑥ O2 的验收：Adapter 纯逻辑宿主机测试 + `selftest` 里常驻 `conformance::audit(&adapter).is_ok()`（绑定 QEMU ARM / RISC-V / F407 / H743）；
 ⑦ O3 之后按 `middleware/OSAL/guide.md` §7 的阶段表推进 M1 Message Bus → M2 Device Manager → M3 Work Queue → M4 Parameter → M5 Time & Health（里程碑目标与验收项见 `middleware/guide.md` §3）。
+⑧ OSAL 评审后遗留的 P1 项（O2 之前收口）：能力依赖规则（`IPC_CLOSE`/`IPC_FROM_ISR`/`MUTEX_PRIORITY_INHERITANCE`/`DIAG_INTERNAL_TASKS`）、
+`queue_delete` 的 `IPC_DELETE` 能力标志、零长度消息规则、判错优先级（`NotSupported`→`WrongContext`→`InvalidParameter`→`InvalidHandle`）、
+一致性审计覆盖范围与"缓冲区未被修改"检查、`design.md` §4.3 的优先级方向表述（Zephyr 为反向）、上下文矩阵单一权威、文档职责统一。
+⑨ 既有门禁失败（`applications/examples/pwm_pa3_app.rs:56`，来源 `6853ec7`）：需要单独授权后修（HAL 读回入口或删诊断行），修后须重跑 `bash ./run.sh --check` 并复测 PWM 实机固件。
 
 ## 9. 远端状态
 
@@ -168,16 +181,16 @@ Middleware 线（与上面并行，互不影响 1.0 基线）：
 | `docs/architecture/rt-02-profile.md` | RT-02 第一阶段分段剖析报告 |
 | `middleware/OSAL/design.md` | **OSAL 接口规范**（权威契约：不变量、语义、上下文规则、能力矩阵、KestrelOS Adapter 映射规范、验收与测试计划） |
 | `middleware/guide.md`、`middleware/OSAL/guide.md` | Middleware 研发大纲（M1–M5）与设计指南（含 OSAL 职责边界） |
-| `middleware/OSAL/evidence/` | Middleware/OSAL 的验证日志（O1：`o1-verification-20270102.log`） |
+| `middleware/OSAL/evidence/` | Middleware/OSAL 的验证日志（当前：`o1-verification-30d43cf.log`；`o1-verification-20270102.log` 为 P0 前旧记录） |
 
 ## 11. Middleware（OSAL）进度
 
-> 与 1.0 的 P0–P6 并列的新工作线，分支 `refactor/skyward-minimal-os`，**尚未提交、未发布**
-> （工作树基于 `35227e5`）。1.0 已发布基线（`85eb8d8`）与其证据不受影响。
+> 与 1.0 的 P0–P6 并列的新工作线，分支 `fix/osal-p0-contracts`（HEAD `30d43cf`，工作树干净，
+> 相对 `main` 领先 8 个提交），**已提交、未合并、未发布**。1.0 已发布基线（`85eb8d8`）与其证据不受影响。
 
 | 阶段 | 内容 | 状态 | 交付物 |
 | --- | --- | --- | --- |
-| O1 | OSAL Core（跨 OS 契约） | **完成（工作树未提交）**：IMPLEMENTED + COMPILE PASS（契约 crate 两个固件目标、根 crate 两个组合）+ 宿主机 29 项测试通过；QEMU/实机 `NOT VERIFIED` | `middleware/OSAL/src/`、`tests/contract.rs`、`design.md`、`evidence/o1-verification-20270102.log` |
+| O1 | OSAL Core（跨 OS 契约） | **完成**：IMPLEMENTED + COMPILE PASS（契约 crate 两个固件目标、根 crate 两个组合）+ 宿主机 29/29 测试通过；P0 契约修复三项已并入（`MemBlock::from_raw_parts` 改 unsafe、`mutex_unlock` 禁止 ISR、超时改为等待预算语义 + `to_ticks` 返回值与亚微秒取整修正）；QEMU/实机 `NOT VERIFIED`；仓库纯度门禁整体 FAIL（既有 applications 违规，见 §7 第 6 条） | `middleware/OSAL/src/`、`tests/contract.rs`、`design.md`、`evidence/o1-verification-30d43cf.log` |
 | O2 | KestrelOS Adapter（映射到内核公共接口） | **未开始**（映射规范已写：`design.md` §7） | — |
 | O3 | Middleware 基础框架（模块公共接口） | **未开始** | — |
 | M1 | Message Bus | **未开始** | `middleware/guide.md` §3 |

@@ -1,0 +1,143 @@
+# middleware/OSAL (阶段 O1 + P0 契约修复) 验证记录
+# 生成时间: 2027-01-02 01:06 +08:00
+# 分支: fix/osal-p0-contracts
+# HEAD: 30d43cf7bc3e48e2cfc3b9f572c0d97f0b4e3139（"fix(osal): preserve sub-microsecond timeout precision"）
+# 工作树: 干净（git status --porcelain 为空；下列 1-5 项即在此干净工作树、此 HEAD 下执行）
+# 相对本地 main (3a51e93): 领先 8 个提交、落后 0 个提交；未合并、未创建 PR
+# 工具链: cargo 1.99.1 (5f94df478 2026-08-27) / rustc 1.99.1 (58cf8f9c3 2026-10-13)
+# 命令执行目录: 仓库根目录（Windows）
+# 执行者: 1-5 项在沙箱内由 agent 执行；第 6 项（./run.sh --check）由用户在沙箱外手动执行
+#         （沙箱内 git-bash 无法启动：fatal error - couldn't create signal pipe, Win32 error 5）
+# 远端: git fetch 失败（error: cannot open '.git/FETCH_HEAD': Permission denied），
+#       远端状态本记录生成时未经重新校验；HEAD 与本地跟踪引用 origin/fix/osal-p0-contracts 同 SHA。
+# 覆盖范围: OSAL 契约 crate 宿主机测试 + 两个固件目标交叉编译 + 根 crate 编译回归 + 仓库纯度门禁。
+# 不含任何 OS 实现（O2 KestrelOS Adapter 未开始），因此不构成 QEMU PASS / HW PASS 证据。
+
+== 1. OSAL 宿主机单元 + 契约测试（沙箱内执行）==
+$ cargo test --manifest-path middleware/OSAL/Cargo.toml --target x86_64-pc-windows-gnu
+exit_code=0
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.22s
+     Running unittests src\lib.rs (middleware\OSAL\target\x86_64-pc-windows-gnu\debug\deps\kestrel_osal-d7d4d49f85fd790d.exe)
+
+running 20 tests
+test capabilities::tests::all_flags_are_distinct_bits ... ok
+test capabilities::tests::flag_operations ... ok
+test capabilities::tests::mandatory_set_matches_documented_members ... ok
+test priority::tests::ordering_follows_numeric_value ... ok
+test conformance::tests::empty_report_is_ok ... ok
+test conformance::tests::report_counts_and_truncates ... ok
+test types::tests::handle_table_rejects_out_of_range_handles ... ok
+test types::tests::invalid_handle_is_recognised ... ok
+test timeout::tests::duration_accessor ... ok
+test timeout::tests::tick_conversion_rounds_up ... ok
+test timeout::tests::zero_duration_is_no_wait ... ok
+test types::tests::handle_table_allocates_and_invalidates ... ok
+test error::tests::display_and_as_str_agree ... ok
+test types::tests::handle_table_reports_exhaustion ... ok
+test error::tests::retryable_classification ... ok
+test capabilities::tests::missing_reports_required_gap ... ok
+test types::tests::typed_handle_round_trips ... ok
+test timeout::tests::tick_conversion_saturates ... ok
+test types::tests::instant_is_monotonic_and_saturating ... ok
+test types::tests::task_state_names_are_stable ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\contract.rs (middleware\OSAL\target\x86_64-pc-windows-gnu\debug\deps\contract-d5cd2de602b25cdf.exe)
+
+running 9 tests
+test delay_from_isr_is_wrong_context ... ok
+test audit_catches_capability_lie ... ok
+test full_adapter_passes_conformance_audit ... ok
+test optional_traits_are_object_safe ... ok
+test invalid_handles_are_rejected_everywhere ... ok
+test minimal_adapter_passes_conformance_audit ... ok
+test generic_osal_usage_walks_the_happy_path ... ok
+test undeclared_capabilities_report_not_supported ... ok
+test timeout_semantics_are_uniform ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests kestrel_osal
+
+running 2 tests
+test src\conformance.rs - conformance (line 23) ... ignored
+test src\critical.rs - critical (line 13) ... ignored
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+合计: 单元 20 + 契约 9 = 29 passed；0 failed；doctest 0 passed / 2 ignored。
+说明: P0 修复未新增测试函数（数量与 P0 前同为 29），而是在既有测试函数内追加断言：
+  - tick_conversion_rounds_up: 新增 Finite(1 ns) @1 kHz -> 1 拍、Finite(1_000_001 ns) @1 kHz -> 2 拍；
+  - tick_conversion_saturates: hz==0 现在断言 Err(InvalidParameter)（原为 Some(u32::MAX)）；
+  - delay_from_isr_is_wrong_context: 新增 ISR 中 mutex_unlock -> WrongContext、任务上下文 unlock 成功。
+
+== 2. OSAL 契约 crate 交叉编译 (thumbv7em-none-eabihf)（沙箱内执行）==
+$ cargo build --manifest-path middleware/OSAL/Cargo.toml --target thumbv7em-none-eabihf
+exit_code=0
+
+== 3. OSAL 契约 crate 交叉编译 (riscv32imac-unknown-none-elf)（沙箱内执行）==
+$ cargo build --manifest-path middleware/OSAL/Cargo.toml --target riscv32imac-unknown-none-elf
+exit_code=0
+
+== 4. 根 crate cargo check（默认 feature / 默认目标 thumbv7em-none-eabihf）（沙箱内执行）==
+$ cargo check
+exit_code=0
+warning: `KestrelOS` (lib) generated 28 warnings (run `cargo fix --lib -p KestrelOS` to apply 1 suggestion)
+（全文为既有 unused/non_snake_case 类警告，未逐行落盘；与 1.0 基线同类）
+
+== 5. 根 crate cargo check（RISC-V + hal）（沙箱内执行）==
+$ cargo check --target riscv32imac-unknown-none-elf --no-default-features --features arch-riscv32,platform-qemu-virt-riscv32,hal
+exit_code=0
+warning: `KestrelOS` (lib) generated 27 warnings (run `cargo fix --lib -p KestrelOS` to apply 1 suggestion)
+说明: 该命令与 ./run.sh --check 的"驱动独立性：跨 ISA 编译检查"段同参数，
+      但它是单独执行的 cargo 命令，不是 run.sh 的执行结果（见第 6 项）。
+
+== 6. 仓库纯度门禁 ./run.sh --check（用户在沙箱外手动执行；agent 无法在本机运行 bash）==
+$ bash ./run.sh --check
+结果（用户贴出的原始输出，共 4 段）：
+
+  == kernel 架构解耦检查（应无输出）==
+  OK: kernel 无架构/平台依赖
+
+  == HAL 分层纯度检查（应无输出）==
+  OK: arch/kernel 不依赖 HAL；HAL 门面与 mock 无寄存器/架构依赖；platform 不依赖 HAL/Board
+
+  == Board/Driver 分层纯度检查（应无输出）==
+  applications/examples/pwm_pa3_app.rs:56:        let alt = crate::platform::stm32h743::gpio::alt_config(pin);
+  !! applications 中出现平台/寄存器/裸引脚声明
+
+判定:
+  - 阶段 1（kernel 纯度）: PASS
+  - 阶段 2（HAL 分层纯度）: PASS
+  - 阶段 3（Board/Driver 与 applications 纯度）: FAIL
+  - 因脚本在第一个失败处 exit 1，之后的阶段（含"Driver 独立性：跨 ISA 编译检查"）本次未执行。
+  - 因此 ./run.sh --check 整体结果 = FAIL，不得记为 PASS。
+
+失败项定位（agent 核实）:
+  - 触发规则: run.sh 中 applications 纯度 grep
+    `platform::stm32|read_volatile|write_volatile|Pin::new`（过滤 //! 与 /// 行）。
+  - 唯一命中行: applications/examples/pwm_pa3_app.rs:56（PA3 PWM 演示的引脚配置读回诊断）。
+  - 来源提交: 6853ec7 "feat(m1): Flight Readiness M1 内核增强 + TIMER-PWM 收尾（H743 实机验证）"；
+    `git merge-base --is-ancestor 6853ec7 main` 返回 0，即该行在 main 上同样存在。
+  - 本分支相对 main 只改动 6 个文件（全部位于 middleware/OSAL/ 下）：
+    middleware/OSAL/design.md、middleware/OSAL/src/lib.rs、middleware/OSAL/src/memory.rs、
+    middleware/OSAL/src/sync.rs、middleware/OSAL/src/timeout.rs、middleware/OSAL/tests/contract.rs。
+  - 结论: 既有的门禁失败（main 已存在），不是本分支引入的回归。本轮决定登记为已知问题、暂不修
+    （修复方向需改 HAL 与实机验收固件，超出 OSAL P0 范围）。
+
+== 本轮未验证 / 未执行 ==
+- QEMU / 实机证据: 无（O2 Adapter 未实现，本轮不涉及运行期行为）。
+- ./run.sh --check 的后续阶段（含跨 ISA 驱动独立性编译）: 本次未执行（见第 6 项）。
+- 远端状态: 未经重新校验（git fetch 因 .git/FETCH_HEAD 权限被拒而失败）。
+
+== 附: P0 修复范围（本分支相对 main，8 个提交）==
+597100a middleware/OSAL/src/memory.rs      MemBlock::from_raw_parts -> unsafe fn + Safety 契约
+4b85f44 middleware/OSAL/src/timeout.rs     等待预算语义 + nanos 级向上取整
+020f8f2 middleware/OSAL/src/sync.rs        mutex_unlock 禁止 ISR（WrongContext）
+c27884d middleware/OSAL/src/lib.rs         上下文规则总表同步
+f6d19bc middleware/OSAL/design.md          权威契约同步（§4.2 / §7.3 / §7.6）
+e8698cf middleware/OSAL/tests/contract.rs  Mock Adapter 与测试断言更新
+51ee63e middleware/OSAL/src/timeout.rs     to_ticks -> Result<Option<u32>, OsalError>
+30d43cf middleware/OSAL/design.md          亚微秒精度相关文档同步
