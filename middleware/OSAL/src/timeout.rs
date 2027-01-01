@@ -98,10 +98,10 @@ impl Timeout {
         if ticks_per_second == 0 {
             return Err(crate::OsalError::InvalidParameter);
         }
-        let micros = duration.as_micros();
+        let nanos = duration.as_nanos();
         let hz = ticks_per_second as u128;
-        // ceil(micros * hz / 1_000_000)，正时长至少等待一个 Tick。
-        let ticks = (micros * hz).div_ceil(1_000_000).max(1);
+        // ceil(nanos * hz / 1_000_000_000)，避免 as_micros 截断亚微秒余数。
+        let ticks = (nanos * hz).div_ceil(1_000_000_000).max(1);
         Ok(Some(if ticks > u32::MAX as u128 {
             u32::MAX
         } else {
@@ -151,6 +151,11 @@ mod tests {
         assert_eq!(Timeout::Finite(Duration::from_nanos(1)).to_ticks(1000), Ok(Some(1)));
         // 恰好整数时不额外加一拍。
         assert_eq!(Timeout::from_millis(2).to_ticks(1000), Ok(Some(2)));
+        // 超过 Tick 边界的亚微秒余数不能被截断掉。
+        assert_eq!(
+            Timeout::Finite(Duration::from_nanos(1_000_001)).to_ticks(1000),
+            Ok(Some(2))
+        );
     }
 
     #[test]
