@@ -425,7 +425,7 @@ pub struct ObjectHandle { index: u32, generation: u32 }   // 不透明
 
 - 内核互斥锁**不可递归**（嵌套由 `RecursiveMutex` 单独提供）；OSAL 不暴露递归锁，
   Middleware 不得嵌套加锁。互斥锁的 lock/unlock 都只允许任务上下文，ISR 不得解锁。
-  内核 `Mutex::lock_timeout` 支持超时；`lock()`（无限）对应 `Timeout::Forever`.
+  内核 `Mutex::lock_timeout` 支持超时；`lock()`（无限）对应 `Timeout::Forever`。
 - 内核 `Semaphore::give` 在 ISR 可用；OSAL 契约同样允许。
 - 内核 `Event::wait(mask, wait_all, clear_on_exit, timeout)` 与 OSAL
   `event_wait(bits, mode, clear_on_exit, timeout)` 一一对应（`WaitMode::All` ⇔ `wait_all=true`）。
