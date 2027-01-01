@@ -189,11 +189,13 @@ pub enum Timeout { NoWait, Finite(Duration), Forever }
 ```
 
 - `Finite(Duration::ZERO)` **等价于** `NoWait`；适配器必须先 `normalized()`。
-- 超时是**上限**：允许事件先到而提前返回，不允许超过上限继续等。
-- 换算成节拍时**向上取整，至少 1 拍**（`Timeout::to_ticks(hz)`）：
-  向下取整会让"最多等 1 ms"在 100 Hz 节拍下变成 0 拍，也就是"根本不等"——
-  那就不再是"最多等这么久"，而是语义被悄悄改成了不等待。
-- `ticks_per_second == 0`（节拍未配置）时返回 `u32::MAX`：宁可等久，也不假装能等。
+- `Finite` 表示一次操作的等待预算，不是严格的墙钟返回上限；事件先到时允许提前成功。
+- Tick 换算**向上取整，正时长至少 1 拍**（`Timeout::to_ticks(hz)`），因此 Tick 驱动的阻塞区间
+  可能比预算多不到一个 Tick，另外还可能叠加调度延迟；高分辨率适配器可以提供更紧的边界。
+- 适配器必须以单调时钟建立一次绝对截止时间；被唤醒后若条件仍不满足，只能按剩余预算继续等待，
+  **不得每次重试都重新等待完整的 Finite 时长**。
+- `ticks_per_second == 0` 对有限正时长返回 `InvalidParameter`，不得伪装成超长等待；
+  `NoWait` 与 `Forever` 不依赖 Tick 频率。
 
 ### 4.3 优先级：`Priority`
 
@@ -269,25 +271,36 @@ pub struct ObjectHandle { index: u32, generation: u32 }   // 不透明
 
 ### 6.1 能力矩阵
 
-| 标志 | 含义 | 必需 |
-| --- | --- | --- |
-| `TASK` | `task_create` | **必需** |
-| `TIME_MONOTONIC` | `now()` 单调 | **必需** |
-| `TIME_DELAY` | `delay`/`delay_until` | **必需** |
-| `CRITICAL` | `critical`/`in_isr` 可用 | **必需** |
-| `DIAG_LOG` | `log` 有输出通道 | **必需** |
-| `TASK_EXTERNAL_DELETE` | 删除别的任务 | 可选 |
-| `TASK_PRIORITY_SET` | 运行期改优先级 | 可选 |
-| `MUTEX` / `SEMAPHORE` / `EVENT` | 三类同步原语 | 可选 |
-| `MUTEX_PRIORITY_INHERITANCE` | 互斥锁带优先级继承（Middleware 不得依赖它保时序） | 可选 |
-| `IPC` | 队列（含阻塞收发） | 可选 |
-| `IPC_FROM_ISR` | 队列可在 ISR 非阻塞收发 | 可选 |
-| `IPC_CLOSE` | 队列支持关闭语义 | 可选 |
-| `MEMORY` | 动态分配 | 可选（**当前所有目标均不支持**） |
-| `DIAG_TASKS` | 任务枚举/单任务快照 | 可选 |
-| `DIAG_INTERNAL_TASKS` | 能解析 OS 内部任务（空闲/守护） | 可选 |
-| `ATOMIC_U64` | 目标支持真 64 位原子（**平台属性**，非实现选择） | 可选 |
-| `ISR_CONTEXT_DETECT` | `in_isr()` 判别可信 | 可选 |
+"前置能力"列由代码里的唯一来源 `Capabilities::DEPENDENCIES` 定义，声明了某能力就必须同时
+声明它的前置能力（见 §6.2 不变式 5）。
+
+| 标志 | 含义 | 必需 | 前置能力 |
+| --- | --- | --- | --- |
+| `TASK` | `task_create` | **必需** | — |
+| `TIME_MONOTONIC` | `now()` 单调 | **必需** | — |
+| `TIME_DELAY` | `delay`/`delay_until` | **必需** | — |
+| `CRITICAL` | `critical`/`in_isr` 可用 | **必需** | — |
+| `DIAG_LOG` | `log` 有输出通道 | **必需** | — |
+| `TASK_EXTERNAL_DELETE` | 删除别的任务 | 可选 | `TASK` |
+| `TASK_PRIORITY_SET` | 运行期改优先级 | 可选 | `TASK` |
+| `MUTEX` / `SEMAPHORE` / `EVENT` | 三类同步原语 | 可选 | — |
+| `MUTEX_PRIORITY_INHERITANCE` | 互斥锁带优先级继承（Middleware 不得依赖它保时序） | 可选 | `MUTEX` |
+| `IPC` | 队列（含阻塞收发） | 可选 | — |
+| `IPC_FROM_ISR` | 队列可在 ISR 非阻塞收发 | 可选 | `IPC` |
+| `IPC_CLOSE` | 队列支持关闭语义（唤醒等待者，句柄仍有效） | 可选 | `IPC` |
+| `IPC_DELETE` | 队列支持删除语义（回收对象，句柄失效） | 可选 | `IPC` |
+| `MEMORY` | 动态分配 | 可选（**当前所有目标均不支持**） | — |
+| `DIAG_TASKS` | 任务枚举/单任务快照 | 可选 | — |
+| `DIAG_INTERNAL_TASKS` | 能解析 OS 内部任务（空闲/守护）——`DIAG_TASKS` 的**加强能力** | 可选 | `DIAG_TASKS` |
+| `ATOMIC_U64` | 目标支持真 64 位原子（**平台属性**，非实现选择） | 可选 | — |
+| `ISR_CONTEXT_DETECT` | `in_isr()` 判别可信 | 可选 | — |
+
+`IPC_CLOSE` 与 `IPC_DELETE` **互不蕴含**：关闭只是让队列不再传递消息（句柄仍可查状态），
+删除是回收对象（句柄失效）。静态分配队列的 OS（KestrelOS）只能关闭、不能删除。
+
+`IPC_FROM_ISR` **不强制依赖** `ISR_CONTEXT_DETECT`：前者是"队列存在 ISR 安全的非阻塞路径"，
+后者是"能判别当前上下文"，两件事相互独立（KestrelOS RISC-V 端口没有判别钩子，但内核确有
+ISR 安全的 `try_send`）。二者只建议一致，不是硬约束。
 
 "必需"的判定依据：任一 Middleware 模块都至少需要任务、时间、延时、临界区与日志；
 缺一项，OSAL 就给不出"可预测的最小可用集合"。缺失属于适配器缺陷（审计会报失败），
@@ -298,22 +311,35 @@ pub struct ObjectHandle { index: u32, generation: u32 }   // 不透明
 1. 声明支持 ⇒ 可用（失败只能是参数/资源/超时类原因）；
 2. 未声明 ⇒ 必须 `NotSupported`（`tasks()` 例外：返回 0 条）；
 3. 声明在运行期恒定，不随上下文变化；
-4. `ATOMIC_U64` 是平台事实，必须如实上报（32 位 MCU 的 `AtomicU64` 可能不是真原子）。
+4. `ATOMIC_U64` 是平台事实，必须如实上报（32 位 MCU 的 `AtomicU64` 可能不是真原子）；
+5. **依赖闭合**：声明 `cap` 必须声明 `Capabilities::DEPENDENCIES` 中对应的前置能力
+   （`IPC_CLOSE`/`IPC_FROM_ISR`/`IPC_DELETE` → `IPC`；`MUTEX_PRIORITY_INHERITANCE` → `MUTEX`；
+   `DIAG_INTERNAL_TASKS` → `DIAG_TASKS`；`TASK_PRIORITY_SET`/`TASK_EXTERNAL_DELETE` → `TASK`）。
+   违规集合由 `Capabilities::dependency_violations()` 给出，并由 `conformance::audit` 检查。
 
 ### 6.3 机械审计：`conformance::audit`
 
-`audit(&adapter) -> Report` 做**无分配、无副作用、不消耗对象池**的探针检查：
-必需能力齐全；`in_isr()==false`（须在任务上下文调用）；时钟两次采样不倒退；
-`resolution()` 非零；`MEMORY` 双向对账（声明了就必须真能分配并归还，未声明必须
-`NotSupported`）；`IPC`/`MUTEX`/`SEMAPHORE`/`EVENT`/`TASK` 未声明时创建必须
-`NotSupported`；`TASK_EXTERNAL_DELETE` 未声明时删除必须拒绝；`DIAG_TASKS` 未声明时
-`tasks()` 必须返回 0；`capabilities()` 两次调用一致。
+`audit(&adapter) -> Report` 做**不改变对象数量、不阻塞**的探针检查：
+必需能力齐全；**能力依赖闭合**（`dependency_violations().is_empty()`）；
+`in_isr()==false`（须在任务上下文调用）；时钟两次采样不倒退；`resolution()` 非零；
+`MEMORY` 双向对账（声明了就必须真能分配并归还，未声明必须 `NotSupported`）；
+`IPC`/`MUTEX`/`SEMAPHORE`/`EVENT`/`TASK` 未声明时创建必须 `NotSupported`；
+`TASK_EXTERNAL_DELETE` 未声明时删除必须拒绝；`DIAG_TASKS` 未声明时 `tasks()` 必须返回 0；
+`capabilities()` 两次调用一致。
 
 `Report` 固定大小（无堆），最多记住 8 条失败原因 + 计数。
 
+**副作用口径**：审计不改变对象数量、不阻塞、不改任务状态；唯一的资源动作是 `MEMORY`
+对账时的一次**成对** `alloc`+`free`（净占用为零），它可能推进适配器的内存统计计数器
+（`used_bytes`/`peak_bytes`/`alloc_failures`），不要把这些计数器当作"只有业务代码会改"的量。
+
 **它不检查什么**（诚实标注）：已声明能力的**功能正确性**（阻塞/唤醒/超时/优先级继承）
 需要真实任务并发，属 O2 的集成测试与实机自测，不是一次快照审计能覆盖的。
-`tests/contract.rs` 已证明这个审计**能抓出撒谎的适配器**（负向测试 `audit_catches_capability_lie`）。
+结构性不可审计的能力：`IPC_FROM_ISR`、`MUTEX_PRIORITY_INHERITANCE`（需 ISR/并发上下文）、
+`ATOMIC_U64`、`ISR_CONTEXT_DETECT`（平台属性）——对这些能力审计只能保证"依赖闭合"，
+不能保证"行为属实"。
+`tests/contract.rs` 已证明这个审计**能抓出撒谎的适配器**（负向测试 `audit_catches_capability_lie`），
+以及**能抓出依赖不闭合的声明**（`audit_reports_capability_dependency_violations`）。
 
 ---
 
@@ -349,7 +375,7 @@ pub struct ObjectHandle { index: u32, generation: u32 }   // 不透明
 | --- | --- | --- |
 | `now()` | `kernel::hires::micros()`（可用时）+ 不可用时 `ticks()/tick_hz()` 扩展 | 必须输出**单调 `u64` 微秒** |
 | `resolution()` | hires 可用 → 1 µs；否则 `1000/tick_hz()` ms | 名义分辨率，不是精度保证 |
-| `delay(d)` | `tasks::delay_ms` / `sched::delay(ticks)` | 取整走 `Timeout::to_ticks` 的向上取整 |
+| `delay(d)` | `tasks::delay_ms` / `sched::delay(ticks)` | 取整走 `Timeout::to_ticks`；有限正时长要求 Tick 频率非零 |
 | `delay_until(t)` | `tasks::delay_until(deadline_ticks)` | 绝对截止，无累积漂移 |
 
 必须吸收的退化形态：
@@ -405,8 +431,8 @@ pub struct ObjectHandle { index: u32, generation: u32 }   // 不透明
 | `queue_send(q, msg, t)` | `Queue::send(&words, t_kernel)`；`t=NoWait` → `kernel::ipc::Timeout::Immediate`；`Finite` → `Ticks(n)`（`Timeout::to_ticks`）；`Forever` → `Forever` |
 | `queue_try_send` | `Queue::try_send`；`Full` → `WouldBlock`，`Closed` → `Closed` |
 | `queue_receive` / `try_receive` | 对应 `receive`/`try_receive`；`Empty` → `WouldBlock` |
-| `queue_close` | `Queue::close()`（`IPC_CLOSE` 声明为支持） |
-| `queue_delete` | **不支持**（内核队列是静态对象）⇒ `NotSupported` |
+| `queue_close` | `Queue::close()`（声明 `IPC_CLOSE`） |
+| `queue_delete` | **不支持**（内核队列是静态对象，只能关闭）⇒ **不声明 `IPC_DELETE`**，实现返回 `NotSupported` |
 | `queue_len` / `capacity` / `queue_stats` | `len()`/`capacity()`/`full_events()`/`sent_count()`/`received_count()`/`is_closed()` |
 | ISR 路径 | 只有 `queue_try_send` 可在 ISR 使用，且需声明 `IPC_FROM_ISR`；内核侧可用 `can_accept_fast()` 做"值得一试"的快速判据 |
 
@@ -422,8 +448,8 @@ pub struct ObjectHandle { index: u32, generation: u32 }   // 不透明
 | `event_*` | `kernel::event::Event::{new, set, set_from_isr, clear, get, wait, try_wait, get_and_clear}` | `EVENT` |
 
 - 内核互斥锁**不可递归**（嵌套由 `RecursiveMutex` 单独提供）；OSAL 不暴露递归锁，
-  Middleware 不得嵌套加锁。内核 `Mutex::lock_timeout` 支持超时；`lock()`（无限）对应
-  `Timeout::Forever`。
+  Middleware 不得嵌套加锁。互斥锁的 lock/unlock 都只允许任务上下文，ISR 不得解锁。
+  内核 `Mutex::lock_timeout` 支持超时；`lock()`（无限）对应 `Timeout::Forever`。
 - 内核 `Semaphore::give` 在 ISR 可用；OSAL 契约同样允许。
 - 内核 `Event::wait(mask, wait_all, clear_on_exit, timeout)` 与 OSAL
   `event_wait(bits, mode, clear_on_exit, timeout)` 一一对应（`WaitMode::All` ⇔ `wait_all=true`）。
@@ -461,8 +487,9 @@ timer 服务任务可见），建议 O2 声明。
 | `TASK` `TIME_MONOTONIC` `TIME_DELAY` `CRITICAL` `DIAG_LOG` | ✔ | 必需组 |
 | `TASK_EXTERNAL_DELETE` `TASK_PRIORITY_SET` | ✔ | `tasks::task_terminate` / `sched::set_priority` |
 | `MUTEX` `MUTEX_PRIORITY_INHERITANCE` `SEMAPHORE` `EVENT` | ✔ | |
-| `IPC` `IPC_CLOSE` | ✔ | `queue_delete` 不支持（见上） |
-| `IPC_FROM_ISR` | ✔（ARM）；RISC-V 视上下文判别缺口决定 | 与 `ISR_CONTEXT_DETECT` 绑定评估 |
+| `IPC` `IPC_CLOSE` | ✔ | 静态队列：只支持关闭 |
+| `IPC_DELETE` | **✘** | `queue_delete` 不支持（内核队列是编译期静态对象）⇒ 必须不声明，实现返回 `NotSupported` |
+| `IPC_FROM_ISR` | ✔（ARM）；RISC-V 视上下文判别缺口决定 | 不强制依赖 `ISR_CONTEXT_DETECT`（只是建议一致，见 §6.1） |
 | `MEMORY` | ✘ | 无堆 |
 | `DIAG_TASKS` `DIAG_INTERNAL_TASKS` | ✔ | |
 | `ISR_CONTEXT_DETECT` | ARM ✔ / RISC-V ✘ | §7.2 |

@@ -50,7 +50,8 @@
 //! | [`TaskOps::task_self`] / `task_priority` | ✓ | ✓（返回 `None`） | |
 //! | [`SyncOps::mutex_lock`] / `semaphore_take` / `event_wait` | ✓ | ✗ | 阻塞类一律禁止进 ISR |
 //! | [`SyncOps::mutex_try_lock`] / `semaphore_try_take` / `event_try_wait` | ✓ | ✗ | 无等待，但仍要求非阻塞；ISR 中请用 `set/give` 一侧 |
-//! | [`SyncOps::mutex_unlock`] / `semaphore_give` / `event_set` / `event_clear` | ✓ | ✓ | ISR → 任务的唤醒方向 |
+//! | [`SyncOps::mutex_unlock`] | ✓ | ✗ `WrongContext` | 互斥锁所有权属于任务，不允许 ISR 解锁 |
+//! | [`SyncOps::semaphore_give`] / `event_set` / `event_clear` | ✓ | ✓ | ISR → 任务的唤醒方向 |
 //! | [`IpcOps::queue_send`]/`queue_receive`（阻塞） | ✓ | ✗ | |
 //! | [`IpcOps::queue_try_send`] / `queue_try_receive` | ✓ | 仅当 [`Capabilities::IPC_FROM_ISR`] | |
 //! | [`IpcOps::queue_create`] / `delete` / `close` | ✓ | ✗ | 生命周期操作只在任务里做 |
@@ -112,7 +113,10 @@
 pub const CONTRACT_MAJOR: u16 = 1;
 
 /// 契约次版本：只做兼容性新增（新可选能力、新默认方法）时自增。
-pub const CONTRACT_MINOR: u16 = 0;
+///
+/// 1 = 新增可选能力 [`Capabilities::IPC_DELETE`] 与能力依赖闭合规则
+/// （[`Capabilities::DEPENDENCIES`] / `dependency_violations`，由 `conformance::audit` 检查）。
+pub const CONTRACT_MINOR: u16 = 1;
 
 pub mod capabilities;
 pub mod conformance;

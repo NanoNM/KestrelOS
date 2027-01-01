@@ -16,6 +16,9 @@
 //!   "覆盖策略"属于 Middleware（Message Bus 的覆盖/丢弃策略）；
 //! - **关闭语义**（可选能力 [`crate::Capabilities::IPC_CLOSE`]）：`close` 之后
 //!   全部等待者被唤醒并得到 `Closed`，后续收发也返回 `Closed`；
+//! - **删除语义**（可选能力 [`crate::Capabilities::IPC_DELETE`]）：`queue_delete` 回收
+//!   对象与资源、句柄随之失效。`IPC_CLOSE` 与 `IPC_DELETE` **互不蕴含**：静态分配队列的
+//!   OS 可以只支持关闭（KestrelOS 即如此）；
 //! - 超时返回 `Timeout` 且**消息未被写入/未取出**（调用方仍持有自己的数据）。
 //!
 //! # 上下文约束
@@ -71,8 +74,15 @@ pub trait IpcOps {
 
     /// 删除队列，释放适配器对象。
     ///
-    /// 未声明对应能力时返回 `NotSupported`（例如 KestrelOS 的队列是静态对象，
-    /// 只能关闭不能删除）。若有任务正在等待本队列，删除前必须先把它们唤醒为 `Closed`。
+    /// 由能力 [`crate::Capabilities::IPC_DELETE`] 控制：**未声明时必须返回
+    /// `NotSupported`**（例如 KestrelOS 的队列是编译期静态对象，只能关闭、不能删除）。
+    ///
+    /// 与 [`IpcOps::queue_close`] 的关系：`IPC_CLOSE` 与 `IPC_DELETE` **互不蕴含**——
+    /// - `IPC_CLOSE`：关闭队列、唤醒全部等待者，句柄仍然有效（可继续查状态）；
+    /// - `IPC_DELETE`：回收对象与资源，句柄随之失效（后续调用返回 `InvalidHandle`）。
+    ///
+    /// 若有任务正在等待本队列，删除前必须先关闭（或由实现就地唤醒）让等待者得到
+    /// `Closed`，不得让等待者悬空。
     fn queue_delete(&self, queue: QueueHandle) -> Result<(), OsalError>;
 
     /// 阻塞发送：`msg.len() <= slot_bytes` 时必须整条写入；满了最多等 `timeout`。

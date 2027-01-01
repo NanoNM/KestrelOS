@@ -41,12 +41,20 @@ pub struct MemBlock {
 unsafe impl Send for MemBlock {}
 
 impl MemBlock {
-    /// 由适配器构造（`ptr` 必须是适配器自有分配器返回的、按 `align` 对齐的
-    /// `len` 字节可用内存）。
+    /// 由适配器构造，并将分配块的独占所有权转移给返回的 `MemBlock`。
     ///
-    /// 这是适配器侧唯一的构造入口；Middleware 不应自行构造（构造出来的块交给
-    /// `free` 就是未定义行为）。
-    pub const fn from_raw_parts(ptr: *mut u8, len: usize, align: usize) -> Self {
+    /// # Safety
+    ///
+    /// 调用方必须保证：
+    /// - `ptr` 非空，且按 `align` 字节对齐；
+    /// - `align` 是非零的 2 的幂；
+    /// - `ptr` 指向至少 `len` 字节、可读写且在整个所有权期间有效的分配；
+    /// - `len` 大于 0，且该范围不跨越地址空间边界；
+    /// - 该分配来自与之后调用 `MemoryOps::free` 相同的分配器；
+    /// - 所有权已独占转移给此块，调用方不再通过其他指针或引用访问该内存。
+    ///
+    /// 违反这些条件可能导致未定义行为或错误释放。
+    pub const unsafe fn from_raw_parts(ptr: *mut u8, len: usize, align: usize) -> Self {
         Self { ptr, len, align }
     }
 
