@@ -20,8 +20,9 @@
 //!
 //! # 语义要求（跨 OS 的共同底线）
 //!
-//! - 互斥锁：**有所有权**，只有持有者能解锁；非递归（重复加锁返回 `Deadlock` 或
-//!   阻塞到超时，不得静默成功）；可选提供优先级继承
+//! - 互斥锁：**有所有权**，只有持有者能解锁；锁定与解锁都只允许任务上下文，ISR
+//!   调用必须返回 `WrongContext`；非递归（重复加锁返回 `Deadlock` 或阻塞到超时，
+//!   不得静默成功）；可选提供优先级继承
 //!   （[`crate::Capabilities::MUTEX_PRIORITY_INHERITANCE`]），Middleware **不得**
 //!   依赖继承来保证时序；
 //! - 信号量：计数 `0..=max`，`give` 到上限返回 `WouldBlock`；**任务与 ISR 都可 give**；
@@ -66,10 +67,9 @@ pub trait SyncOps {
     /// 这里单独提供是为了让调用点意图明确）。
     fn mutex_try_lock(&self, mutex: MutexHandle) -> Result<(), OsalError>;
 
-    /// 解锁。
+    /// 解锁。仅允许任务上下文调用；ISR 中调用必须返回 `WrongContext`。
     ///
-    /// **可在 ISR 中调用**（部分 OS 允许中断里释放锁）；非持有者解锁返回
-    /// `PermissionDenied`。
+    /// 非持有者解锁返回 `PermissionDenied`。
     fn mutex_unlock(&self, mutex: MutexHandle) -> Result<(), OsalError>;
 
     /// 创建计数信号量。
