@@ -3,7 +3,9 @@
 //! 语义统一（`design.md` §4.2）：
 //!
 //! - 所有阻塞类接口都用 [`Timeout`] 表达等待策略，**不用** OS 专有的 tick 数；
-//! - 超时是"上限"不是"下限"：允许提前返回（事件先到），不允许超过上限继续等；
+//! - `Finite` 是一次操作的等待预算；高分辨率等待可贴近预算，Tick 等待受节拍粒度限制；
+//! - Tick 换算向上取整时，阻塞区间可能比预算多不到一个 Tick，另有调度延迟；
+//! - 适配器必须以单调时钟截止时间管理整个操作，唤醒/重试后只等待剩余预算，不得重置完整超时；
 //! - 超时返回 [`crate::OsalError::Timeout`]，且**操作没有发生**；
 //! - `Finite(Duration::ZERO)` 等价于 [`Timeout::NoWait`]（不阻塞），适配器必须先做
 //!   归一化（[`Timeout::normalized`]）；
@@ -17,7 +19,11 @@ pub enum Timeout {
     /// 不等待：立即尝试一次，失败即返回（`WouldBlock`/`Timeout`）。
     NoWait,
 
-    /// 最多等待给定墙钟时长。
+    /// 等待预算。
+    ///
+    /// 高分辨率等待应尽量遵守该预算。Tick 驱动的适配器为避免把正时长截断成
+    /// 零等待，通常向上取整到 Tick；因此实际阻塞区间可能比预算多不到一个 Tick，
+    /// 并可能叠加调度延迟。适配器必须使用单调时钟截止时间，重试时只等待剩余预算。
     ///
     /// `Duration::ZERO` 与 [`Timeout::NoWait`] 等价（见 [`Timeout::normalized`]）。
     Finite(Duration),
@@ -75,31 +81,32 @@ impl Timeout {
         }
     }
 
-    /// 把等待上界换算成节拍数（**向上取整**，至少 1 拍；`Forever` 返回 `None`）。
+    /// 把等待预算换算成节拍数（**向上取整**，正时长至少 1 拍；`Forever` 返回 `Ok(None)`）。
     ///
-    /// 取整方向是契约的一部分：向下取整会让"等待 1 ms"在 100 Hz 节拍下变成 0 拍，
-    /// 也就是不等待——那就不再是"最多等这么久"，而是"根本不等"。
+    /// 向上取整避免把正时长错误转换成不等待；Tick 粒度带来的潜在超额等待见本模块
+    /// 顶部契约。适配器必须结合单调时钟截止时间管理重复唤醒与重试。
     ///
-    /// 结果超过 `u32::MAX` 拍时饱和到 `u32::MAX`；`ticks_per_second == 0` 视为未配置，
-    /// 同样返回 `u32::MAX`（调用方应先保证节拍已配置）。
-    pub fn to_ticks(self, ticks_per_second: u32) -> Option<u32> {
+    /// `ticks_per_second == 0` 表示节拍未配置，对有限正时长返回 `InvalidParameter`；
+    /// `NoWait` 和 `Forever` 不需要节拍频率，仍分别返回 `Ok(Some(0))` 和 `Ok(None)`。
+    /// 超过 `u32::MAX` 拍时饱和到 `u32::MAX`。
+    pub fn to_ticks(self, ticks_per_second: u32) -> Result<Option<u32>, crate::OsalError> {
         let duration = match self.normalized() {
-            Self::NoWait => return Some(0),
-            Self::Forever => return None,
+            Self::NoWait => return Ok(Some(0)),
+            Self::Forever => return Ok(None),
             Self::Finite(d) => d,
         };
         if ticks_per_second == 0 {
-            return Some(u32::MAX);
+            return Err(crate::OsalError::InvalidParameter);
         }
         let micros = duration.as_micros();
         let hz = ticks_per_second as u128;
-        // ceil(micros * hz / 1_000_000)，用 u128 防溢出。
-        let ticks = (micros * hz).div_ceil(1_000_000);
-        Some(if ticks > u32::MAX as u128 {
+        // ceil(micros * hz / 1_000_000)，正时长至少等待一个 Tick。
+        let ticks = (micros * hz).div_ceil(1_000_000).max(1);
+        Ok(Some(if ticks > u32::MAX as u128 {
             u32::MAX
         } else {
             ticks as u32
-        })
+        }))
     }
 }
 
@@ -130,32 +137,37 @@ mod tests {
 
     #[test]
     fn tick_conversion_rounds_up() {
-        assert_eq!(Timeout::NoWait.to_ticks(1000), Some(0));
-        assert_eq!(Timeout::Forever.to_ticks(1000), None);
+        assert_eq!(Timeout::NoWait.to_ticks(1000), Ok(Some(0)));
+        assert_eq!(Timeout::Forever.to_ticks(0), Ok(None));
         // 1 ms @ 1000 Hz = 1 拍。
-        assert_eq!(Timeout::from_millis(1).to_ticks(1000), Some(1));
+        assert_eq!(Timeout::from_millis(1).to_ticks(1000), Ok(Some(1)));
         // 1 ms @ 100 Hz = 0.1 拍 → 向上取整 1 拍（不能变成"不等"）。
-        assert_eq!(Timeout::from_millis(1).to_ticks(100), Some(1));
+        assert_eq!(Timeout::from_millis(1).to_ticks(100), Ok(Some(1)));
         // 15 ms @ 100 Hz = 1.5 拍 → 2 拍。
-        assert_eq!(Timeout::from_millis(15).to_ticks(100), Some(2));
+        assert_eq!(Timeout::from_millis(15).to_ticks(100), Ok(Some(2)));
         // 1 µs @ 1 kHz = 0.001 拍 → 1 拍。
-        assert_eq!(Timeout::from_micros(1).to_ticks(1000), Some(1));
+        assert_eq!(Timeout::from_micros(1).to_ticks(1000), Ok(Some(1)));
+        // 小于 1 微秒的正时长也必须至少换算为一个 Tick。
+        assert_eq!(Timeout::Finite(Duration::from_nanos(1)).to_ticks(1000), Ok(Some(1)));
         // 恰好整数时不额外加一拍。
-        assert_eq!(Timeout::from_millis(2).to_ticks(1000), Some(2));
+        assert_eq!(Timeout::from_millis(2).to_ticks(1000), Ok(Some(2)));
     }
 
     #[test]
     fn tick_conversion_saturates() {
-        assert_eq!(Timeout::from_millis(1).to_ticks(0), Some(u32::MAX));
+        assert_eq!(
+            Timeout::from_millis(1).to_ticks(0),
+            Err(crate::OsalError::InvalidParameter)
+        );
         // 5000 s @ 1000 Hz = 5_000_000 拍（远未饱和）。
         assert_eq!(
             Timeout::Finite(Duration::from_secs(5_000)).to_ticks(1000),
-            Some(5_000_000)
+            Ok(Some(5_000_000))
         );
         // 5_000_000 s @ 1000 Hz = 5e9 拍 > u32::MAX → 饱和。
         assert_eq!(
             Timeout::Finite(Duration::from_secs(5_000_000)).to_ticks(1000),
-            Some(u32::MAX)
+            Ok(Some(u32::MAX))
         );
     }
 }
