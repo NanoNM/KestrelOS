@@ -87,6 +87,7 @@ impl MockOs {
                 | Capabilities::IPC
                 | Capabilities::IPC_FROM_ISR
                 | Capabilities::IPC_CLOSE
+                | Capabilities::IPC_DELETE
                 | Capabilities::MEMORY
                 | Capabilities::DIAG_TASKS,
             false,
@@ -494,6 +495,10 @@ impl IpcOps for MockOs {
     }
 
     fn queue_delete(&self, queue: kestrel_osal::QueueHandle) -> Result<(), OsalError> {
+        // 能力检查先于句柄检查：未声明 `IPC_DELETE` 时无论句柄是什么都必须 NotSupported。
+        if !self.caps.contains(Capabilities::IPC_DELETE) {
+            return Err(OsalError::NotSupported);
+        }
         if !self.queues.is_valid(queue.raw()) {
             return Err(OsalError::InvalidHandle);
         }
@@ -1033,4 +1038,57 @@ fn delay_from_isr_is_wrong_context() {
     assert_eq!(os.mutex_unlock(mutex), Err(OsalError::WrongContext));
     os.in_isr.store(false, Ordering::Relaxed);
     os.mutex_unlock(mutex).expect("task context unlock");
+}
+
+#[test]
+fn audit_reports_capability_dependency_violations() {
+    // 声明了 IPC_CLOSE 却没有 IPC：依赖不闭合，审计必须报出（而不是只怪罪 mandatory）。
+    let os = MockOs::with_caps(Capabilities::MANDATORY | Capabilities::IPC_CLOSE, false);
+    let report = audit(&os);
+    let failures: Vec<&'static str> = report.failures().collect();
+    assert!(!report.is_ok(), "unclosed dependency must fail the audit");
+    assert!(
+        failures.iter().any(|f| f.contains("dependency")),
+        "dependency violation must be reported explicitly: {failures:?}"
+    );
+
+    // 声明了 MUTEX_PRIORITY_INHERITANCE 却没有 MUTEX：同样必须报出。
+    let os = MockOs::with_caps(Capabilities::MANDATORY | Capabilities::MUTEX_PRIORITY_INHERITANCE, false);
+    let report = audit(&os);
+    let failures: Vec<&'static str> = report.failures().collect();
+    assert!(
+        failures.iter().any(|f| f.contains("dependency")),
+        "priority-inheritance without mutex must be reported: {failures:?}"
+    );
+
+    // 补上前置能力后依赖闭合，审计恢复通过。
+    let os = MockOs::with_caps(Capabilities::MANDATORY | Capabilities::IPC | Capabilities::IPC_CLOSE, false);
+    let report = audit(&os);
+    let failures: Vec<&'static str> = report.failures().collect();
+    assert!(report.is_ok(), "closed dependency set must pass: {failures:?}");
+}
+
+#[test]
+fn ipc_delete_gates_queue_delete() {
+    // 未声明 IPC_DELETE（但声明了 IPC）：queue_delete 必须返回 NotSupported。
+    let os = MockOs::with_caps(Capabilities::MANDATORY | Capabilities::IPC, false);
+    let q = os.queue_create(4, 8).expect("queue");
+    assert_eq!(os.queue_delete(q), Err(OsalError::NotSupported));
+    // 句柄仍然有效（删除被拒不影响对象），关闭语义独立于删除语义。
+    assert_eq!(os.queue_len(q), Ok(0));
+
+    // MockOs 当前把能力检查放在句柄检查之前（这是本测试适配器的实现选择，
+    // 契约尚未确立通用的判错优先级），因此无效句柄也先得到 NotSupported。
+    assert_eq!(
+        os.queue_delete(kestrel_osal::QueueHandle::from_raw(
+            kestrel_osal::ObjectHandle::INVALID
+        )),
+        Err(OsalError::NotSupported)
+    );
+
+    // 声明 IPC_DELETE 后正常工作，且删除后句柄失效。
+    let os = MockOs::full();
+    let q = os.queue_create(4, 8).expect("queue");
+    assert_eq!(os.queue_delete(q), Ok(()));
+    assert_eq!(os.queue_len(q), Err(OsalError::InvalidHandle));
 }

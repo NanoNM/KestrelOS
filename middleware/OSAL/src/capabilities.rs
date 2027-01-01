@@ -10,7 +10,11 @@
 //!    不能返回 [`crate::OsalError::NotSupported`]）；
 //! 2. 没声明 ⇒ 对应接口**必须**返回 [`crate::OsalError::NotSupported`]；
 //! 3. [`Capabilities::MANDATORY`] 必须全部声明；缺失属于适配器缺陷，不是"移植差异"；
-//! 4. 能力声明在运行期不变（创建后恒定的常量），不随当前任务/上下文改变。
+//! 4. 能力声明在运行期不变（创建后恒定的常量），不随当前任务/上下文改变；
+//! 5. **依赖闭合**：声明某能力必须同时声明它在 [`Capabilities::DEPENDENCIES`] 里的
+//!    前置能力（例：`IPC_CLOSE` 需要 `IPC`、`MUTEX_PRIORITY_INHERITANCE` 需要 `MUTEX`）；
+//!    违规由 [`Capabilities::dependency_violations`] 报告，并由
+//!    [`crate::conformance::audit`] 逐次检查。
 
 /// 能力标志集合（bit set）。
 ///
@@ -69,7 +73,16 @@ impl Capabilities {
     pub const IPC_FROM_ISR: Self = Self(1 << 12);
 
     /// 队列支持"关闭"语义（唤醒全部等待者，后续操作返回 `Closed`）。
+    ///
+    /// 依赖 [`Capabilities::IPC`]；与 [`Capabilities::IPC_DELETE`] 互不蕴含。
     pub const IPC_CLOSE: Self = Self(1 << 13);
+
+    /// 队列支持"删除"语义（`IpcOps::queue_delete` 释放适配器对象）。
+    ///
+    /// 依赖 [`Capabilities::IPC`]；与 [`Capabilities::IPC_CLOSE`] 互不蕴含：关闭只是
+    /// 让队列不再传递消息（句柄仍有效），删除是回收对象（句柄随之失效）。
+    /// 静态分配队列的 OS（如 KestrelOS）只能关闭、不能删除 ⇒ 只声明 `IPC_CLOSE`。
+    pub const IPC_DELETE: Self = Self(1 << 19);
 
     /// 动态内存分配：`MemoryOps::alloc` / `MemoryOps::free`。
     pub const MEMORY: Self = Self(1 << 14);
@@ -79,7 +92,8 @@ impl Capabilities {
 
     /// 解析 OS 内部任务（空闲任务、系统守护任务）的名称与状态。
     ///
-    /// 只在不支持 `DIAG_TASKS` 时有意义：若 OS 暴露了内部任务，卫生监控（M5）能发现
+    /// 这是 [`Capabilities::DIAG_TASKS`] 的**加强能力**（依赖 `DIAG_TASKS`）：在已能枚举
+    /// 任务的基础上，进一步把 OS 内部任务也暴露出来，使卫生监控（M5）能发现
     /// "系统守护任务没在跑"这类故障。
     pub const DIAG_INTERNAL_TASKS: Self = Self(1 << 16);
 
@@ -104,6 +118,37 @@ impl Capabilities {
     pub const MANDATORY: Self = Self(
         Self::TASK.0 | Self::TIME_MONOTONIC.0 | Self::TIME_DELAY.0 | Self::CRITICAL.0 | Self::DIAG_LOG.0,
     );
+
+    /// 能力依赖表：`(能力, 前置能力)`——声明前者必须同时声明后者。
+    ///
+    /// 这是**唯一**的依赖来源：规范（`design.md` §6.1/§6.2）、审计
+    /// （[`crate::conformance::audit`]）与适配器都只认这张表，不再另行维护。
+    ///
+    /// 注意：`IPC_FROM_ISR` 不依赖 `ISR_CONTEXT_DETECT`——"队列有 ISR 安全的非阻塞路径"
+    /// 与"能判别当前是否在 ISR"是两件事（例：KestrelOS RISC-V 端口没有判别钩子，
+    /// 但内核确实有 ISR 安全的 `try_send`）。二者只是建议一致，不是硬依赖。
+    pub const DEPENDENCIES: &'static [(Self, Self)] = &[
+        (Self::IPC_CLOSE, Self::IPC),
+        (Self::IPC_FROM_ISR, Self::IPC),
+        (Self::IPC_DELETE, Self::IPC),
+        (Self::MUTEX_PRIORITY_INHERITANCE, Self::MUTEX),
+        (Self::DIAG_INTERNAL_TASKS, Self::DIAG_TASKS),
+        (Self::TASK_PRIORITY_SET, Self::TASK),
+        (Self::TASK_EXTERNAL_DELETE, Self::TASK),
+    ];
+
+    /// 返回"已声明但缺少前置能力"的标志集合；空集合表示依赖闭合。
+    ///
+    /// 适配器开发者可用它自检；[`crate::conformance::audit`] 也用它做机械检查。
+    pub fn dependency_violations(self) -> Self {
+        let mut violations = 0u32;
+        for &(capability, required) in Self::DEPENDENCIES {
+            if self.contains(capability) && !self.contains(required) {
+                violations |= capability.0;
+            }
+        }
+        Self(violations)
+    }
 
     /// 由原始位图构造（适配器/测试用）。
     pub const fn from_bits(bits: u32) -> Self {
@@ -205,32 +250,115 @@ mod tests {
 
     #[test]
     fn all_flags_are_distinct_bits() {
-        let flags = [
-            Capabilities::TASK,
-            Capabilities::TIME_MONOTONIC,
-            Capabilities::TIME_DELAY,
-            Capabilities::CRITICAL,
-            Capabilities::DIAG_LOG,
-            Capabilities::TASK_EXTERNAL_DELETE,
-            Capabilities::TASK_PRIORITY_SET,
-            Capabilities::MUTEX,
-            Capabilities::MUTEX_PRIORITY_INHERITANCE,
-            Capabilities::SEMAPHORE,
-            Capabilities::EVENT,
-            Capabilities::IPC,
-            Capabilities::IPC_FROM_ISR,
-            Capabilities::IPC_CLOSE,
-            Capabilities::MEMORY,
-            Capabilities::DIAG_TASKS,
-            Capabilities::DIAG_INTERNAL_TASKS,
-            Capabilities::ATOMIC_U64,
-            Capabilities::ISR_CONTEXT_DETECT,
-        ];
         let mut seen = 0u32;
-        for f in flags {
+        for &f in ALL_FLAGS {
             assert_eq!(f.bits().count_ones(), 1, "{:?}", f);
             assert_eq!(seen & f.bits(), 0, "duplicate bit for {:?}", f);
             seen |= f.bits();
         }
+        // 新增能力却忘记加进 ALL_FLAGS 时这里会红：MANDATORY 与依赖表里的标志都必须被覆盖。
+        let covered = all_known_flags();
+        assert!(covered.contains(Capabilities::MANDATORY));
+        for &(capability, required) in Capabilities::DEPENDENCIES {
+            assert!(
+                covered.contains(capability),
+                "DEPENDENCIES capability missing from ALL_FLAGS: {capability:?}"
+            );
+            assert!(
+                covered.contains(required),
+                "DEPENDENCIES prerequisite missing from ALL_FLAGS: {required:?}"
+            );
+        }
+    }
+
+    /// 依赖表必须与规范（`design.md` §6.1）完全一致。
+    #[test]
+    fn dependency_table_matches_documented_relations() {
+        let expected = [
+            (Capabilities::IPC_CLOSE, Capabilities::IPC),
+            (Capabilities::IPC_FROM_ISR, Capabilities::IPC),
+            (Capabilities::IPC_DELETE, Capabilities::IPC),
+            (Capabilities::MUTEX_PRIORITY_INHERITANCE, Capabilities::MUTEX),
+            (Capabilities::DIAG_INTERNAL_TASKS, Capabilities::DIAG_TASKS),
+            (Capabilities::TASK_PRIORITY_SET, Capabilities::TASK),
+            (Capabilities::TASK_EXTERNAL_DELETE, Capabilities::TASK),
+        ];
+        assert_eq!(Capabilities::DEPENDENCIES, &expected);
+    }
+
+    /// 每条依赖都能**独立**检出：构造只声明该能力（不带任何其它能力）的集合，
+    /// 避免依赖 `MANDATORY` 里的 `TASK` 让 `TASK_*` 两条关系假通过。
+    ///
+    /// 自依赖（`cap == required`）也会被这里的第一条断言抓住：此时前置已满足，
+    /// `violations` 为空。依赖表是否只引用已知标志由 `all_flags_are_distinct_bits`
+    /// 的覆盖核对守住（每个表内标志都必须出现在 `ALL_FLAGS` 中）。
+    #[test]
+    fn each_dependency_is_detected_independently() {
+        for &(capability, required) in Capabilities::DEPENDENCIES {
+            // 只声明这一个能力 ⇒ 它的前置能力必然缺失。
+            let only_capability = Capabilities::from_bits(capability.bits());
+            let violations = only_capability.dependency_violations();
+            assert!(
+                violations.contains(capability),
+                "missing prerequisite not reported for {capability:?} (requires {required:?})"
+            );
+            assert_eq!(violations, only_capability);
+
+            // 补上前置能力后，该条依赖不再报违规。
+            let satisfied = only_capability | required;
+            assert!(
+                !satisfied.dependency_violations().contains(capability),
+                "still reported after satisfying {required:?}"
+            );
+        }
+    }
+
+    /// 依赖闭合的集合不产生违规。
+    #[test]
+    fn dependency_closed_sets_report_no_violations() {
+        assert!(Capabilities::NONE.dependency_violations().is_empty());
+        assert!(Capabilities::MANDATORY.dependency_violations().is_empty());
+
+        // 全部已知标志一起声明必然是闭合集（否则依赖表里出现了自己未覆盖的前置能力）。
+        assert!(all_known_flags().dependency_violations().is_empty());
+
+        // 只加 IPC 而没有 IPC_CLOSE/IPC_FROM_ISR/IPC_DELETE 也仍然闭合。
+        let ipc_only = Capabilities::MANDATORY | Capabilities::IPC;
+        assert!(ipc_only.dependency_violations().is_empty());
+    }
+
+    // ---- 测试辅助 ----
+
+    /// 所有已定义的能力标志（**唯一清单**：唯一性检查、`MANDATORY` 与依赖表交叉核对都用它）。
+    const ALL_FLAGS: &[Capabilities] = &[
+        Capabilities::TASK,
+        Capabilities::TIME_MONOTONIC,
+        Capabilities::TIME_DELAY,
+        Capabilities::CRITICAL,
+        Capabilities::DIAG_LOG,
+        Capabilities::TASK_EXTERNAL_DELETE,
+        Capabilities::TASK_PRIORITY_SET,
+        Capabilities::MUTEX,
+        Capabilities::MUTEX_PRIORITY_INHERITANCE,
+        Capabilities::SEMAPHORE,
+        Capabilities::EVENT,
+        Capabilities::IPC,
+        Capabilities::IPC_FROM_ISR,
+        Capabilities::IPC_CLOSE,
+        Capabilities::IPC_DELETE,
+        Capabilities::MEMORY,
+        Capabilities::DIAG_TASKS,
+        Capabilities::DIAG_INTERNAL_TASKS,
+        Capabilities::ATOMIC_U64,
+        Capabilities::ISR_CONTEXT_DETECT,
+    ];
+
+    /// 所有已知标志的并集。
+    fn all_known_flags() -> Capabilities {
+        let mut all = Capabilities::NONE;
+        for &flag in ALL_FLAGS {
+            all = all | flag;
+        }
+        all
     }
 }

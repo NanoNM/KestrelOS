@@ -1,22 +1,33 @@
 //! OSAL 一致性审计：把"能力声明必须与行为一致"变成可机械执行的检查。
 //!
 //! 指南 §4.2 要求"可选能力必须明确声明；不支持的能力不得伪装成已支持"。声明本身
-//! 只是一句话；本模块提供 [`audit`]，用**不消耗资源、无副作用**的探针把这句声明
+//! 只是一句话；本模块提供 [`audit`]，用**不改变对象数量、不阻塞**的探针把这句声明
 //! 逐项对账。
 //!
 //! # 检查项（全部满足才算通过）
 //!
 //! 1. **[`Capabilities::MANDATORY`] 全部声明**——缺失属于适配器缺陷；
-//! 2. **上下文前提**：`in_isr()` 为 `false`（审计必须在任务上下文调用）；
-//! 3. **时钟单调**：连续两次 `now()` 不倒退；`resolution()` 非零；
-//! 4. **能力诚实性**（声明与行为一致）：
+//! 2. **能力依赖闭合**：每个已声明能力的前置能力（[`Capabilities::DEPENDENCIES`]）
+//!    也必须已声明（例：`IPC_CLOSE`/`IPC_FROM_ISR`/`IPC_DELETE` 需要 `IPC`，
+//!    `MUTEX_PRIORITY_INHERITANCE` 需要 `MUTEX`，`DIAG_INTERNAL_TASKS` 需要 `DIAG_TASKS`，
+//!    `TASK_*` 需要 `TASK`）；
+//! 3. **上下文前提**：`in_isr()` 为 `false`（审计必须在任务上下文调用）；
+//! 4. **时钟单调**：连续两次 `now()` 不倒退；`resolution()` 非零；
+//! 5. **能力诚实性**（声明与行为一致）：
 //!    - `MEMORY`：声明 ⇒ `alloc` 不得返回 `NotSupported`；未声明 ⇒ 必须返回 `NotSupported`；
 //!    - `IPC` / `MUTEX` / `SEMAPHORE` / `EVENT` / `TASK`：未声明 ⇒ 对应 `*_create` 必须返回
 //!      `NotSupported`；已声明时**不探测**（避免消耗适配器的对象池容量）；
 //!    - `TASK_EXTERNAL_DELETE`：未声明 ⇒ `task_delete` 必须拒绝（`NotSupported` 或
 //!      `InvalidHandle`——两者都说明它没有删除任何任务）；
 //!    - `DIAG_TASKS`：未声明 ⇒ `tasks()` 必须返回 0 且不写条目；
-//! 5. **声明恒定**：`capabilities()` 两次调用结果一致（不允许随上下文变化）。
+//! 6. **声明恒定**：`capabilities()` 两次调用结果一致（不允许随上下文变化）。
+//!
+//! # 审计允许的副作用
+//!
+//! "无副作用"的说法过于宽泛，本审计的准确承诺是：**不改变对象数量、不阻塞、不改任务
+//! 状态**。唯一的资源动作是 `MEMORY` 对账时的一次**成对** `alloc`+`free`（净占用为
+//! 零）；该动作可能推进适配器的内存统计计数器（`used_bytes`/`peak_bytes`/
+//! `alloc_failures`），因此不要把这些计数器当作"只有业务代码才会改动"的量。
 //!
 //! # 使用方式
 //!
@@ -31,8 +42,9 @@
 //! # 不检查什么
 //!
 //! - 不验证已声明能力的**功能正确性**（阻塞/超时/唤醒/优先级继承等需要跑真实任务，
-//!   属于适配器自己的集成测试与实机自测，不是一次快照审计能覆盖的）；
-//! - 不乱序触碰对象池（不创建/删除对象），因此可以在系统运行中反复调用；
+//!   属于适配器自己的集成测试与实机自测，不是一次快照审计能覆盖的）；结构性不可审计的
+//!   能力清单见 `design.md` §6.3；
+//! - 不创建/删除对象（因此可以在系统运行中反复调用）；
 //! - 不检查日志内容。
 
 use crate::capabilities::Capabilities;
@@ -118,6 +130,12 @@ pub fn audit<O: Osal>(osal: &O) -> Report {
     report.record(
         caps.missing(Capabilities::MANDATORY).is_empty(),
         "capabilities: mandatory set incomplete",
+    );
+
+    // 1b. 能力依赖闭合：声明某能力必须同时声明它的前置能力（见 `Capabilities::DEPENDENCIES`）。
+    report.record(
+        caps.dependency_violations().is_empty(),
+        "capabilities: dependency not satisfied (declared capability lacks its prerequisite)",
     );
 
     // 2. 上下文前提（审计本身要求任务上下文）。

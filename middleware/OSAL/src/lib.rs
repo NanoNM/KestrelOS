@@ -113,7 +113,10 @@
 pub const CONTRACT_MAJOR: u16 = 1;
 
 /// 契约次版本：只做兼容性新增（新可选能力、新默认方法）时自增。
-pub const CONTRACT_MINOR: u16 = 0;
+///
+/// 1 = 新增可选能力 [`Capabilities::IPC_DELETE`] 与能力依赖闭合规则
+/// （[`Capabilities::DEPENDENCIES`] / `dependency_violations`，由 `conformance::audit` 检查）。
+pub const CONTRACT_MINOR: u16 = 1;
 
 pub mod capabilities;
 pub mod conformance;
