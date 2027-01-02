@@ -1,0 +1,49 @@
+# KestrelOS 的 OSAL Adapter（独立 lib crate）。
+#
+# 依赖方向（单向、无环）：
+#
+#   Middleware ──▶ OSAL 契约（middleware/OSAL）
+#                     ▲
+#                     │ 实现
+#   KestrelOS Adapter ─┴──▶ KestrelOS Kernel（根 package 的 lib `kestrel`）
+#
+# 三个事实：
+#   - Kernel/OS **不依赖** OSAL，也不依赖本 crate（根 package 的 Cargo.toml 里没有本 crate
+#     也没有 kestrel-osal）；
+#   - 本 crate 同时依赖契约（kestrel-osal）与 OS（kestrel），是唯一“两边都认识”的一层；
+#   - 本 crate 是 lib（无 bin），不被根 package 的 bin 直接使用：固件要把 Adapter 链进来，
+#     需要一个独立的装配 crate 同时依赖 `kestrel` + `kestrelos-adapter`（这样仍然无环）。
+[package]
+name = "kestrelos-adapter"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "KestrelOS adapter implementing the kestrel-osal contract on top of the KestrelOS kernel"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "kestrelos_adapter"
+path = "src/lib.rs"
+
+[dependencies]
+kestrel-osal = { path = "../OSAL" }
+# 根 package（lib 名 `kestrel`）：默认 feature 关闭，平台/架构由本 crate 的 feature 转发。
+kestrel = { package = "KestrelOS", path = "../..", default-features = false }
+
+[features]
+# 默认：Cortex-M4 / QEMU mps2-an386（与根 package 默认目标一致），仅用于独立构建验证。
+default = ["arm-qemu"]
+# 下面两组的取值与根 package 的 feature 一一对应（转发到 `kestrel`）。
+arm-qemu = [
+    "kestrel/arch-armv7m",
+    "kestrel/platform-qemu-mps2-an386",
+    "kestrel/hal",
+    "kestrel/board-qemu-mock",
+]
+riscv-qemu = [
+    "kestrel/arch-riscv32",
+    "kestrel/platform-qemu-virt-riscv32",
+    "kestrel/hal",
+    "kestrel/board-qemu-mock",
+]

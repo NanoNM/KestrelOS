@@ -1,0 +1,60 @@
+# 装配 crate：把 KestrelOS（OS）与 kestrelos-adapter 一起链进固件，在 QEMU 上实跑
+# OSAL Conformance 审计。
+#
+# 依赖方向（同样是单向无环的）：
+#
+#   conformance（本 crate）──▶ kestrel（OS）＋ kestrelos-adapter ──▶ kestrel-osal
+#
+# 本 crate 只做“装配 + 测试”，不含任何 OS/OSAL 业务逻辑：
+#   - 两个 bin：`osal-conformance-arm`（Cortex-M4 / QEMU mps2-an386）、
+#     `osal-conformance-riscv`（RV32 / QEMU virt）；
+#   - 都在任务上下文里调用 `kestrelos_adapter::adapter::conformance_audit()`，
+#     再跑一组功能检查，最后用退出码告诉 QEMU 结果（0 = PASS）。
+[package]
+name = "kestrelos-adapter-conformance"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Firmware assembly crate that links the KestrelOS OSAL adapter and runs the OSAL conformance audit under QEMU"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "osal_conformance"
+path = "src/lib.rs"
+
+[[bin]]
+name = "osal-conformance-arm"
+path = "src/bin/arm.rs"
+required-features = ["arm"]
+
+[[bin]]
+name = "osal-conformance-riscv"
+path = "src/bin/riscv.rs"
+required-features = ["riscv"]
+
+[dependencies]
+kestrel = { package = "KestrelOS", path = "../../..", default-features = false }
+kestrelos-adapter = { path = "..", default-features = false }
+kestrel-osal = { path = "../../OSAL" }
+cortex-m-rt = { version = "0.7.5", default-features = false }
+
+[features]
+default = ["arm"]
+arm = [
+    "kestrel/arch-armv7m",
+    "kestrel/platform-qemu-mps2-an386",
+    "kestrel/hal",
+    "kestrel/board-qemu-mock",
+]
+riscv = [
+    "kestrel/arch-riscv32",
+    "kestrel/platform-qemu-virt-riscv32",
+    "kestrel/hal",
+    "kestrel/board-qemu-mock",
+]
+
+# 与仓库根 `[profile.dev] opt-level = 1` 对齐：默认的 opt-level 0 在 RISC-V debug
+# 构建上调用帧过大，会把内核默认 4 KiB 任务栈用满（实跑时观察到 osal_check 1023/1024）。
+[profile.dev]
+opt-level = 1

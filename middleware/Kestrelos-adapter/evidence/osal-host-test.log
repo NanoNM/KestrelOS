@@ -1,0 +1,56 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src\lib.rs (middleware\OSAL\target\x86_64-pc-windows-gnu\debug\deps\kestrel_osal-d7d4d49f85fd790d.exe)
+
+running 23 tests
+test capabilities::tests::all_flags_are_distinct_bits ... ok
+test capabilities::tests::dependency_closed_sets_report_no_violations ... ok
+test capabilities::tests::dependency_table_matches_documented_relations ... ok
+test conformance::tests::empty_report_is_ok ... ok
+test error::tests::display_and_as_str_agree ... ok
+test capabilities::tests::mandatory_set_matches_documented_members ... ok
+test capabilities::tests::missing_reports_required_gap ... ok
+test capabilities::tests::each_dependency_is_detected_independently ... ok
+test timeout::tests::zero_duration_is_no_wait ... ok
+test conformance::tests::report_counts_and_truncates ... ok
+test types::tests::handle_table_rejects_out_of_range_handles ... ok
+test error::tests::retryable_classification ... ok
+test types::tests::instant_is_monotonic_and_saturating ... ok
+test timeout::tests::duration_accessor ... ok
+test timeout::tests::tick_conversion_rounds_up ... ok
+test timeout::tests::tick_conversion_saturates ... ok
+test capabilities::tests::flag_operations ... ok
+test types::tests::handle_table_allocates_and_invalidates ... ok
+test types::tests::invalid_handle_is_recognised ... ok
+test types::tests::handle_table_reports_exhaustion ... ok
+test types::tests::task_state_names_are_stable ... ok
+test priority::tests::ordering_follows_numeric_value ... ok
+test types::tests::typed_handle_round_trips ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\contract.rs (middleware\OSAL\target\x86_64-pc-windows-gnu\debug\deps\contract-d5cd2de602b25cdf.exe)
+
+running 11 tests
+test audit_catches_capability_lie ... ok
+test generic_osal_usage_walks_the_happy_path ... ok
+test delay_from_isr_is_wrong_context ... ok
+test full_adapter_passes_conformance_audit ... ok
+test audit_reports_capability_dependency_violations ... ok
+test invalid_handles_are_rejected_everywhere ... ok
+test ipc_delete_gates_queue_delete ... ok
+test minimal_adapter_passes_conformance_audit ... ok
+test optional_traits_are_object_safe ... ok
+test undeclared_capabilities_report_not_supported ... ok
+test timeout_semantics_are_uniform ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests kestrel_osal
+
+running 2 tests
+test src\conformance.rs - conformance (line 34) ... ignored
+test src\critical.rs - critical (line 13) ... ignored
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 3.01s; merged doctests compilation took 1.77s

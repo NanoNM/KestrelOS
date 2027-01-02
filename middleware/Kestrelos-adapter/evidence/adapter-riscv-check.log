@@ -1,0 +1,268 @@
+warning: unexpected `cfg` condition value: `defmt`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\lib.rs:25:12
+   |
+25 | #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+   |            ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `defmt` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+   = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: unexpected `cfg` condition value: `defmt`
+ --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\fifo.rs:6:12
+  |
+6 | #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+  |            ^^^^^^^^^^^^^^^^^
+  |
+  = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+  = help: consider adding `defmt` as a feature in `Cargo.toml`
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `defmt`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\fifo.rs:41:12
+   |
+41 | #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+   |            ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `defmt` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `defmt`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\fifo.rs:82:7
+   |
+82 | #[cfg(feature = "defmt")]
+   |       ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `defmt` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `defmt`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\fifo.rs:99:12
+   |
+99 | #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+   |            ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `defmt` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `defmt`
+ --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\ll.rs:9:12
+  |
+9 | #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+  |            ^^^^^^^^^^^^^^^^^
+  |
+  = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+  = help: consider adding `defmt` as a feature in `Cargo.toml`
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+ --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\ready.rs:1:7
+  |
+1 | #[cfg(feature = "async")]
+  |       ^^^^^^^^^^^^^^^^^
+  |
+  = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+  = help: consider adding `r#async` as a feature in `Cargo.toml`
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+ --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\ready.rs:4:11
+  |
+4 | #[cfg(not(feature = "async"))]
+  |           ^^^^^^^^^^^^^^^^^
+  |
+  = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+  = help: consider adding `r#async` as a feature in `Cargo.toml`
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\ready.rs:17:11
+   |
+17 |     #[cfg(feature = "async")]
+   |           ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `r#async` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\ready.rs:27:15
+   |
+27 |     #[cfg(not(feature = "async"))]
+   |               ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `r#async` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\ready.rs:34:11
+   |
+34 |     #[cfg(feature = "async")]
+   |           ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `r#async` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\ready.rs:42:15
+   |
+42 |     #[cfg(not(feature = "async"))]
+   |               ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `r#async` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\ready.rs:55:11
+   |
+55 |     #[cfg(feature = "async")]
+   |           ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `r#async` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\ready.rs:75:11
+   |
+75 |     #[cfg(feature = "async")]
+   |           ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `r#async` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\ready.rs:114:15
+    |
+114 |     #[cfg(not(feature = "async"))]
+    |               ^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+    = help: consider adding `r#async` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\ready.rs:193:15
+    |
+193 |     #[cfg(not(feature = "async"))]
+    |               ^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+    = help: consider adding `r#async` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\register_bank.rs:13:11
+   |
+13 | #[cfg(not(feature = "async"))]
+   |           ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `r#async` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\register_bank.rs:16:7
+   |
+16 | #[cfg(feature = "async")]
+   |       ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `r#async` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\register_bank.rs:74:11
+   |
+74 | #[cfg(not(feature = "async"))]
+   |           ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+   = help: consider adding `r#async` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\register_bank.rs:133:7
+    |
+133 | #[cfg(feature = "async")]
+    |       ^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+    = help: consider adding `r#async` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+ --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\uninitialized.rs:3:7
+  |
+3 | #[cfg(feature = "async")]
+  |       ^^^^^^^^^^^^^^^^^
+  |
+  = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+  = help: consider adding `r#async` as a feature in `Cargo.toml`
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+ --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\uninitialized.rs:6:11
+  |
+6 | #[cfg(not(feature = "async"))]
+  |           ^^^^^^^^^^^^^^^^^
+  |
+  = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+  = help: consider adding `r#async` as a feature in `Cargo.toml`
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\uninitialized.rs:166:11
+    |
+166 |     #[cfg(feature = "async")]
+    |           ^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+    = help: consider adding `r#async` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `async`
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\uninitialized.rs:369:15
+    |
+369 |     #[cfg(not(feature = "async"))]
+    |               ^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `app`, `app-imu1`, `app-nand`, `app-pwm`, `app-pwm-adv`, `app-pwm-multi`, `app-timer-encoder`, `app-timer-ic`, `app-timer-onepulse`, `arch-armv7m`, `arch-riscv32`, `board-kestrel-f405`, `board-qemu-mock`, `board-xh-h743`, `cs-impl`, `default`, `driver-hw-selftest`, `h743-clk64`, `h743-fast-fetch`, `hal`, `iwdg-negative`, `lang-en`, `lang-zh`, `m1-fault-inject-bus`, `m1-fault-inject-hard`, `m1-fault-inject-usage`, `m1-selftest`, `m1-soak`, `neg-mpu-guard`, `neg-recursive`, `neg-stack-overflow`, `neg-unlock-not-owner`, `neg-unpriv`, `neg-usage-fault`, and `negative` and 19 more
+    = help: consider adding `r#async` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: the `#![no_std]` attribute can only be used at the crate root
+ --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\thirdParty\imu\icm426xx\lib.rs:1:1
+  |
+1 | #![no_std]
+  | ^^^^^^^^^^
+  |
+  = help: the crate root is at `C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\lib.rs`
+  = note: `#[warn(unused_attributes)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `now_cycles`
+   --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\kernel\hires.rs:326:45
+    |
+326 |     pub fn start(&self, period_cycles: u32, now_cycles: u32) {
+    |                                             ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_now_cycles`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: module `thirdParty` should have a snake case name
+  --> C:\Users\wfpri\Documents\projects\DSH-kestrelOS\src\..\drivers\mod.rs:27:9
+   |
+27 | pub mod thirdParty;
+   |         ^^^^^^^^^^ help: convert the identifier to snake case: `third_party`
+   |
+   = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: `KestrelOS` (lib) generated 27 warnings (run `cargo fix --lib -p KestrelOS` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s

@@ -1,0 +1,6 @@
+root-arm-check: exit=0
+root-arm-release-check: exit=0
+root-riscv-check: exit=0
+adapter-arm-check: exit=0
+adapter-riscv-check: exit=0
+osal-host-test: exit=0

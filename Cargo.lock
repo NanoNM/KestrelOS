@@ -17,7 +17,6 @@ dependencies = [
  "embedded-sdmmc",
  "embedded-storage",
  "heapless",
- "kestrel-osal",
  "littlefs-rust-core",
  "paste",
  "postcard",
@@ -308,10 +307,6 @@ checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
 dependencies = [
  "either",
 ]
-
-[[package]]
-name = "kestrel-osal"
-version = "0.1.0"
 
 [[package]]
 name = "littlefs-rust-core"
