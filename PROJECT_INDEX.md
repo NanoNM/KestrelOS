@@ -247,9 +247,11 @@ Feature 的真实定义以 `Cargo.toml` 为准；平台和 Board 必须匹配，
 
 ### Middleware（`middleware/`）
 - `middleware/guide.md`：Middleware 研发大纲（里程碑 M1–M5）。
+- `middleware/OSAL/README.md`：OSAL 契约速览（八个能力 trait、错误/超时/句柄语义、上下文规则、能力标志与依赖闭合、审计、构建与测试命令）。
 - `middleware/OSAL/guide.md`：Middleware 设计指南（含 OSAL 职责边界，§4）。
 - `middleware/OSAL/design.md`：**OSAL 接口规范**（权威契约：不变量、错误/超时语义、上下文规则、能力矩阵、KestrelOS Adapter 映射规范、验收与测试计划）。
 - `middleware/OSAL/src/`：契约 crate `kestrel-osal`（`no_std`、零依赖、无动态内存）；宿主机测试 `cargo test --manifest-path middleware/OSAL/Cargo.toml --target x86_64-pc-windows-gnu`。
+- `middleware/Kestrelos-adapter/README.md`：Adapter 速览（依赖方向、使用方式、OSAL→Kernel 映射、静态容量与 IPC、构建与 QEMU 实跑命令、已知边界）。
 - `middleware/Kestrelos-adapter/`：**KestrelOS Adapter**（独立 lib crate `kestrelos-adapter`：`Cargo.toml` + `src/lib.rs`，`no_std`，依赖 `kestrel-osal` + `kestrel`（根 package 的 lib）；实现全部 8 个 OSAL 子 trait；详细设计与已知边界见 `guide.md`）。构建：`cargo check --manifest-path middleware/Kestrelos-adapter/Cargo.toml`（ARM 默认 `arm-qemu`；RISC-V 加 `--target riscv32imac-unknown-none-elf --no-default-features --features riscv-qemu`）。
 - `middleware/Kestrelos-adapter/conformance/`：**装配 crate**（package `kestrelos-adapter-conformance`），把 OS + Adapter 链成 QEMU 固件并实跑 `conformance::audit` + 73 项功能检查；说明见该目录 `README.md`。
 - `middleware/Kestrelos-adapter/evidence/`：Adapter 构建矩阵（`summary.txt` + 6 份 `*.log`）与 QEMU 实跑日志（`conformance-qemu-arm.log`、`conformance-qemu-riscv.log`）。

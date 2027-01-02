@@ -207,7 +207,9 @@ Middleware 线（与上面并行，互不影响 1.0 基线）：
 | `docs/architecture/rt-02-profile.md` | RT-02 第一阶段分段剖析报告 |
 | `middleware/OSAL/design.md` | **OSAL 接口规范**（权威契约：不变量、语义、上下文规则、能力矩阵、KestrelOS Adapter 映射规范、验收与测试计划） |
 | `middleware/guide.md`、`middleware/OSAL/guide.md` | Middleware 研发大纲（M1–M5）与设计指南（含 OSAL 职责边界） |
+| `middleware/OSAL/README.md` | OSAL 契约速览（trait、语义、能力标志/依赖闭合、审计、测试命令） |
 | `middleware/OSAL/evidence/` | OSAL 契约的验证日志（`o1-verification-30d43cf.log`；`o1-verification-20270102.log` 为 P0 前旧记录） |
+| `middleware/Kestrelos-adapter/README.md` | Adapter 速览（依赖方向、用法、OSAL→Kernel 映射、静态容量/IPC、构建与 QEMU 实跑、已知边界） |
 | `middleware/Kestrelos-adapter/guide.md` | Adapter 设计文档（§7 目录/依赖方向、§11 能力声明、静态容量、已知边界） |
 | `middleware/Kestrelos-adapter/conformance/README.md` | **Conformance 测试固件说明**（测试如何完成：启动流程、审计 7 项、73 项功能检查分组、构建运行、栈/opt-level 说明） |
 | `middleware/Kestrelos-adapter/evidence/` | Adapter 构建矩阵（6 条 `exit=0`）与 QEMU Conformance 实跑日志（ARM/RISC-V 各 73/73 PASS） |
