@@ -9,6 +9,61 @@
 - 路线图与未完成项：见 [`docs/development-roadmap.md`](docs/development-roadmap.md)。
 - 缺陷与修复过程：见 [`docs/known-issues.md`](docs/known-issues.md)。
 
+## [Unreleased]
+
+> 累积未发布变更。`main` @ `807e7b7`（2027-01-02）。版本号仍为 `1.0.0`；发布时按本文件顶部规则改名、打 tag、同步 `Cargo.toml` 与 `STATUS.md` §1。
+
+### Added — KestrelOS OSAL Adapter（O2）+ Conformance 装配固件
+
+- **OSAL Adapter（`middleware/Kestrelos-adapter/`）**：新增独立 lib crate `kestrelos-adapter`（`#![no_std]`，无动态内存），
+  **依赖 `kestrel-osal`（契约）与 `kestrel`（OS lib）**，实现 OSAL 全部 8 个子 trait（`CapabilityOps`/`TaskOps`/
+  `TimeOps`/`SyncOps`/`IpcOps`/`CriticalOps`/`MemoryOps`/`DiagnosticsOps`），并提供编译期 `const` 断言证明
+  `KestrelAdapter` 是 `kestrel_osal::Osal`。模块：`adapter`（唯一实例 + 能力声明 + `CriticalOps` + `conformance_audit()`）、
+  `resources`（句柄表：槽位 + generation，静态内核对象池，临界区保护）、`task`（入口跳板 + 内核下标反查）、
+  `time`（u64 微秒扩展 + 回绕吸收 + 超时换算）、`sync`、`ipc`、`memory`、`diagnostics`。
+- **依赖方向（无循环依赖）**：根 package（`KestrelOS`，lib `kestrel`）**移除** `kestrel-osal` 依赖、未加 `osal` feature、
+  `src/lib.rs` 不挂载 Adapter ⇒ OS 不依赖 OSAL；Adapter 单向依赖 OS + OSAL；根 crate 不再反向依赖 Adapter。
+- **能力声明**：MANDATORY（TASK / TIME_MONOTONIC / TIME_DELAY / CRITICAL / DIAG_LOG）+ TASK_EXTERNAL_DELETE、
+  TASK_PRIORITY_SET、MUTEX、MUTEX_PRIORITY_INHERITANCE、SEMAPHORE、EVENT、IPC、IPC_FROM_ISR、IPC_CLOSE、
+  DIAG_TASKS、DIAG_INTERNAL_TASKS、ATOMIC_U64（按 `cfg!(target_has_atomic = "64")` 如实上报）；
+  **不声明** MEMORY（无堆）、IPC_DELETE（内核队列只能 close）、ISR_CONTEXT_DETECT（RISC-V 端口未注册上下文钩子）。
+  依赖闭合由编译期 `const` 断言 + `Capabilities::DEPENDENCIES` 机械检查。
+- **IPC 静态类型槽**：消息首字 = 有效载荷字节长度，载荷从第 2 字按小端紧排（容量 = `WORDS*4 - 4`）；
+  档位 `CAP∈{1,4,8}` × `WORDS∈{2,4,8,16}`（载荷 4/12/28/60 B），每档 1 个静态 `Queue`，共 12 个对象；
+  `slot_bytes`/`capacity` 向上取整并由 `queue_slot_bytes`/`queue_capacity` 报告；超上限 → `InvalidParameter`；
+  `queue_delete` → `NotSupported`。
+- **Conformance 装配固件（`middleware/Kestrelos-adapter/conformance/`）**：package `kestrelos-adapter-conformance`，
+  两个固件入口（`osal-conformance-arm` / `osal-conformance-riscv`）+ `build.rs`（memory.x / device.x）；
+  在任务上下文跑 `conformance::audit` 与 73 项功能检查（能力、Task、Mutex/Semaphore/Event、IPC、Time、Memory、
+  Critical、Diagnostics），用退出码报告结果（0 = PASS）。说明文档 `conformance/README.md`。
+- **证据（`middleware/Kestrelos-adapter/evidence/`，绑定 `807e7b7`）**：
+  - 构建矩阵 `summary.txt` + 6 份日志：根 crate `cargo check`（ARM debug/release、RISC-V）rc=0；
+    Adapter 独立 crate（`arm-qemu` / `riscv-qemu`）rc=0；OSAL 宿主机测试 **34/34**（23 单元 + 11 契约）；
+  - **QEMU ARM（mps2-an386）**：`audit checked=7 failed=0`、`SUMMARY passed=73 total=73`、`RESULT PASS`、退出码 0；
+  - **QEMU RISC-V（virt）**：同上 73/73 PASS、退出码 0。
+
+### Fixed — 实跑发现的问题
+
+- **`queue_close` 后的接收语义**：内核 `try_receive` 允许关闭后继续取走缓冲内残留消息，与 OSAL 契约
+  "关闭后收发都返回 `Closed`" 不一致 ⇒ Adapter 在 `queue_send`/`queue_try_send`/`queue_receive`/
+  `queue_try_receive` 入口显式判 `is_closed()` 并返回 `Closed`（`middleware/Kestrelos-adapter/src/ipc.rs`）。
+- **OSAL P0/P1 契约修复（已在 `main`，`b2fb88e` / `f5e92ba`）**：`MemBlock::from_raw_parts` 改 `unsafe fn`；
+  `mutex_unlock` 在 ISR 返回 `WrongContext`；超时改为"等待预算"语义（向上取整、亚微秒不截断、`to_ticks` 返回
+  `Result<Option<u32>, OsalError>`）；新增 `Capabilities::IPC_DELETE`、`Capabilities::DEPENDENCIES`、
+  `dependency_violations()`、审计的依赖闭合检查、`DIAG_INTERNAL_TASKS` 文档修正、`CONTRACT_MINOR` 0→1。
+
+### Known limits（如实标注，未验证项）
+
+- Adapter **仅在 QEMU ARM 与 QEMU RISC-V 实跑**；F405 / F407 / H743 **实机未跑**（`NOT VERIFIED`）。
+- `ISR_CONTEXT_DETECT` 未声明 ⇒ `CriticalOps::in_isr()` 恒 `false`（契约要求）；Adapter 内部 `WrongContext`
+  判定走内核钩子，在 RISC-V 上退化为不判定（ISR 中误调阻塞 API 不会被识别）。
+- 同步对象/队列槽位**一次性**（内核无删除接口），用尽返回 `ResourceExhausted`；`reset_stats` 只能清
+  Adapter 自己的时间倒退计数（内核计数器无清零接口）。
+- 优先级继承的时序、超时精度、tick 回绕等**未被自动化断言**覆盖（属于集成测试/实机自测范畴）。
+- 装配固件为绕开 RISC-V **debug** 构建的栈溢出，把 OSAL 子任务栈请求提到 4 KiB 档、检查任务栈 8 KiB，
+  并在该 crate 设 `[profile.dev] opt-level = 1`；这反映的事实是：Middleware 在 RISC-V debug 构建上
+  应给出足够的 `stack_bytes`（或构建时开优化）。
+
 ## [1.0.0] - 2026-12-28 · KestrelOS-SKYWARD 红隼RTOS-1.0-天际
 
 - **KestrelOS-SKYWARD 红隼RTOS-1.0-天际 正式发布（2026-12-28，tag `v1.0-skyward`，分支 `KestrelOS1.0-SKYWARD`，版本 `1.0.0`）**：首个正式发布版本。`Cargo.toml` / `Cargo.lock` 版本号 `0.1.0` → `1.0.0`（`ec5f0e8`）；`[Unreleased]` 收编为 `[1.0.0] - 2026-12-28`；`STATUS.md` §1 同步版本 / 分支 / tag 口径。发布内容 = 1.0 收尾 P0–P6 + W25N01GV 实机读写 + Flight Readiness M1 + RT-02 / RT-02.4 实时性专项。**验收快照（H743 实机 @ `85eb8d8`，64 MHz，无 Cache，非 rt-profile 构建）**：默认 selftest **94/94**、`m1-selftest` **122/122**、`m1-soak` **123/123**（`err_permille=0 lost_sync=0 non_monotonic=0`）、`rt-profile` **120/120**、QEMU ARM **68/68**、QEMU RISC-V **36/36**；SysTick ISR 最长 **44 µs**、最长关中断 **13 µs**、1 kHz Tick 抖动 **±3 µs**、Tickless 误差 **0‰**。**已知限制（不掩饰）**：H7 400 MHz VOS0 未实现（板级 `CLOCK=400MHz` 会回退 64 MHz；64 MHz 测量/回归用 `h743-clk64` feature 覆盖）；F407/F405 仅编译（实机 `NOT VERIFIED`，板未接线）；任务销毁 `exit_current` 关中断约 62 µs；D-Cache 默认不开。

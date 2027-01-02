@@ -1,5 +1,32 @@
 # KESTRELOS AI CONTEXT HANDOFF (dense, v1, 2026-12-22 20:50 +08)
 
+## 0. CURRENT STATE — 2027-01-02 update (supersedes §2/§3 below; §1 is still binding, §4–§11 are historical)
+
+- **Git**: branch `main`, HEAD = `807e7b7` ("Implement KestrelOS Adapter for OSAL: Memory, Sync, Task, and Time Operations"), worktree clean; `origin/main` == HEAD (`git rev-parse`, not re-fetched). 1.0.0 release tag `v1.0-skyward` @ `85eb8d8` unchanged (version still 1.0.0; OSAL work accumulates in CHANGELOG `[Unreleased]`).
+- **OSAL work (this session)**: contract crate `middleware/OSAL` (`kestrel-osal`) + **O2 KestrelOS Adapter** `middleware/Kestrelos-adapter/` + **Conformance assembly firmware** `middleware/Kestrelos-adapter/conformance/` + evidence `middleware/Kestrelos-adapter/evidence/`. All committed in `807e7b7`.
+- **Dependency shape (IMPORTANT, user-decided)**: OS does NOT depend on OSAL; adapter depends on BOTH OS and OSAL. Concretely:
+  - root package `KestrelOS` (lib `kestrel`): NO `kestrel-osal` dep, NO `osal` feature, `src/lib.rs` has NO adapter mount (`osal` module removed);
+  - `middleware/Kestrelos-adapter/Cargo.toml`: package `kestrelos-adapter`, lib `kestrelos_adapter`, `#![no_std]`, deps `kestrel-osal` (path `../OSAL`) and `kestrel = { package = "KestrelOS", path = "../..", default-features = false }`; features `arm-qemu` (default) / `riscv-qemu` forward to `kestrel`. No cycle because root never depends back on adapter.
+  - adapter is a lib only (no bin). Firmware that links it = `conformance/` crate (deps: kestrel + kestrelos-adapter + kestrel-osal; two bins: `osal-conformance-arm`, `osal-conformance-riscv`; `build.rs` copies `link/qemu_mps2_an386/memory.x`, writes empty `device.x`).
+- **Adapter API**: `kestrelos_adapter::adapter::{adapter() -> &'static KestrelAdapter, ADAPTER, CAPABILITIES, KestrelAdapter, conformance_audit() -> kestrel_osal::conformance::Report}`. Modules: `adapter`, `resources` (slot tables + static kernel object pools under `kestrel::kernel::port::critical`), `task` (entry trampoline via kernel `app_param` marker; kernel index reverse lookup via `Task::app_entry/app_param`), `time` (u64 µs extension absorbing u32 tick wrap; `hires::since_tick_micros` when available), `sync`, `ipc`, `memory`, `diagnostics`.
+- **Capabilities declared**: MANDATORY (TASK, TIME_MONOTONIC, TIME_DELAY, CRITICAL, DIAG_LOG) + TASK_EXTERNAL_DELETE, TASK_PRIORITY_SET, MUTEX, MUTEX_PRIORITY_INHERITANCE, SEMAPHORE, EVENT, IPC, IPC_FROM_ISR, IPC_CLOSE, DIAG_TASKS, DIAG_INTERNAL_TASKS, ATOMIC_U64 (iff `target_has_atomic = "64"`). **NOT declared**: MEMORY (no heap), IPC_DELETE (kernel queues only close), ISR_CONTEXT_DETECT (RISC-V port lacks `install_in_isr` hook ⇒ `CriticalOps::in_isr()` returns constant `false`; internal WrongContext checks use `kernel::port::in_isr()`). Capability set + dependency closure are checked by `const` assertions in `adapter.rs` against `Capabilities::DEPENDENCIES`.
+- **Static pools**: tasks 8 slots (kernel app stack pool = 7 blocks), mutex/semaphore/event 8 each, IPC queues 12 (CAP∈{1,4,8} × WORDS∈{2,4,8,16}; payload 4/12/28/60 B; first u32 word = payload length; little-endian packing; capacity/slot_bytes round up; oversized → InvalidParameter). Sync/queue slots are one-shot (kernel objects cannot be destroyed/closed-reset). Task slots are released + generation bumped on exit/delete.
+- **Fixes found by real QEMU runs**: (a) after `queue_close`, kernel `try_receive` still drains buffered messages; OSAL requires `Closed` ⇒ adapter short-circuits `is_closed()` in send/try_send/receive/try_receive (`ipc.rs`). (b) RISC-V debug builds overflowed 1 KiB stack tier and 4 KiB checker stack → conformance firmware requests 4 KiB for the OSAL child task, uses `TaskStack<2048>` for the checker, and sets `[profile.dev] opt-level = 1` (matches root). OSAL `stack_bytes` is a minimum; kernel rounds up to 256/512/1024-word tiers.
+- **Evidence (bound to `807e7b7`)**:
+  - `middleware/Kestrelos-adapter/evidence/summary.txt`: 6 build commands all exit=0 (root ARM check, root ARM release, root RISC-V, adapter ARM, adapter RISC-V, OSAL host tests).
+  - `.../osal-host-test.log`: 23 unit + 11 contract tests pass (2 doctests ignored).
+  - `.../conformance-qemu-arm.log` and `.../conformance-qemu-riscv.log`: `[osal] audit checked=7 failed=0`, `SUMMARY passed=73 total=73`, `RESULT PASS`, QEMU exit 0.
+- **NOT VERIFIED**: adapter on real F405/F407/H743 hardware; ISR-context paths (ISR_CONTEXT_DETECT undeclared); timing assertions for priority inheritance/timeout precision/tick wrap; `./run.sh --check` still FAILS on pre-existing `applications/examples/pwm_pa3_app.rs:56` purity violation (main also has it; not fixed) and does not yet grep `src/kernel`/`src/arch` for `kestrel_osal`.
+- **Commands**:
+  - `cargo check --manifest-path middleware\Kestrelos-adapter\Cargo.toml` (+ `--target riscv32imac-unknown-none-elf --no-default-features --features riscv-qemu` for RV32)
+  - `cargo build --manifest-path middleware\Kestrelos-adapter\conformance\Cargo.toml --bin osal-conformance-arm` then `qemu-system-arm -M mps2-an386 -cpu cortex-m4 -nographic -monitor none -semihosting-config enable=on,target=native -kernel middleware\Kestrelos-adapter\conformance\target\thumbv7em-none-eabihf\debug\osal-conformance-arm`
+  - `cargo build --manifest-path middleware\Kestrelos-adapter\conformance\Cargo.toml --bin osal-conformance-riscv --target riscv32imac-unknown-none-elf --no-default-features --features riscv` then `qemu-system-riscv32 -M virt -bios none -nographic -monitor none -kernel ...\osal-conformance-riscv`
+  - OSAL host tests: `cargo test --manifest-path middleware\OSAL\Cargo.toml --target x86_64-pc-windows-gnu`
+  - QEMU timings: ARM conformance run ≈1 s; RISC-V ≈1 s. Do not run `Start-Process` from pwsh when `NO_PROXY`/`no_proxy` duplicates exist (env dictionary error) — use `cmd /c "... > log 2>&1"`.
+- **Docs**: `STATUS.md` §2/§3/§11 (current), `middleware/Kestrelos-adapter/guide.md` (§7 layout, §11 capabilities/limits), `middleware/Kestrelos-adapter/conformance/README.md` (how the test firmware works), `middleware/OSAL/design.md` (contract spec).
+
+---
+
 READ THIS FIRST when resuming on a new machine. It is written for an AI agent, not humans.
 Authoritative live facts always re-check with `git log -1`, `STATUS.md`, `docs/evidence/results.jsonl`.
 Reply language: Chinese. Full detail lives in repo docs (see §8); this file is the compressed working memory.

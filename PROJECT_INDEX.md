@@ -1,8 +1,7 @@
 # KestrelOS 项目索引
 
 > **用途**：开发者与 AI Agent 的统一导航入口。先读本文件，再按任务读取权威文档和源码。
-> **项目分支**：`refactor/skyward-minimal-os`（SKYWARD Mini 拆分工作分支）
-> **SKYWARD Mini 基线**：`main` @ `53ee762fe5a421983674477c3ad0dee19f9f9e38`；当前拆分进度见 `refactor/skyward-minimal-os`。
+> **当前分支与 HEAD**：`main` @ `807e7b7`（含 OSAL 契约 + **O2 KestrelOS Adapter** + Conformance 装配固件；工作树干净）。SKYWARD Mini 拆分分支 `refactor/skyward-minimal-os` 另见其历史记录。
 > **维护原则**：本文件只负责导航与边界提示；当前状态看 `STATUS.md`，设计约束看架构文档，验证结论看证据日志。
 
 ## 1. 首先阅读什么
@@ -25,6 +24,7 @@
 | SKYWARD Mini 最小系统 | `docs/architecture/skyward-mini.md` |
 | 存储子系统 | `docs/architecture/storage-design.md`、`docs/architecture/vfs-usage.md` |
 | 历史上下文 | `AI_CONTEXT.md`、`KestrelOS_handover.md`（仅作历史参考，必须与当前源码和 STATUS 核对） |
+| Middleware / OSAL（跨 OS 契约 + KestrelOS Adapter） | `middleware/OSAL/design.md`（契约规范）、`middleware/Kestrelos-adapter/guide.md`（Adapter 设计）、`middleware/Kestrelos-adapter/conformance/README.md`（Conformance 测试固件说明） |
 
 ## 2. 项目结构地图
 
@@ -45,7 +45,7 @@
 | `drivers/` | 器件驱动 | 官方驱动位于 `drivers/official/` |
 | `applications/` | 应用入口、官方示例和设备句柄交接 | 受 `app` feature 控制 |
 | `src/storage/` | 块设备、介质、文件系统和 VFS | 受 `storage*` feature 控制 |
-| `middleware/` | 运行在 OS 之上的通用组件层；当前只有 `middleware/OSAL/`（跨 OS 契约 crate，独立包，不被 `src/kernel/` 依赖） | 入口 `middleware/guide.md`、`middleware/OSAL/design.md` |
+| `middleware/` | 运行在 OS 之上的通用组件层：`middleware/OSAL/`（跨 OS 契约 crate，独立包）、`middleware/Kestrelos-adapter/`（**KestrelOS Adapter，独立 lib crate，依赖 `kestrel-osal` + `kestrel`**，并带 `conformance/` 装配固件与 `evidence/` 证据）；根 crate 不依赖 OSAL/Adapter | 入口 `middleware/guide.md`、`middleware/OSAL/design.md`、`middleware/Kestrelos-adapter/guide.md` |
 | `src/selftest.rs`、`src/selftest/` | 自测入口与分组测试 | 测试实现不等同于实机证据 |
 | `src/realtime.rs` | 实时性探针 | 真实芯片测量入口之一 |
 | `src/negative.rs` | 负向/故障测试 | 可能故意触发停机或复位 |
@@ -250,6 +250,9 @@ Feature 的真实定义以 `Cargo.toml` 为准；平台和 Board 必须匹配，
 - `middleware/OSAL/guide.md`：Middleware 设计指南（含 OSAL 职责边界，§4）。
 - `middleware/OSAL/design.md`：**OSAL 接口规范**（权威契约：不变量、错误/超时语义、上下文规则、能力矩阵、KestrelOS Adapter 映射规范、验收与测试计划）。
 - `middleware/OSAL/src/`：契约 crate `kestrel-osal`（`no_std`、零依赖、无动态内存）；宿主机测试 `cargo test --manifest-path middleware/OSAL/Cargo.toml --target x86_64-pc-windows-gnu`。
+- `middleware/Kestrelos-adapter/`：**KestrelOS Adapter**（独立 lib crate `kestrelos-adapter`：`Cargo.toml` + `src/lib.rs`，`no_std`，依赖 `kestrel-osal` + `kestrel`（根 package 的 lib）；实现全部 8 个 OSAL 子 trait；详细设计与已知边界见 `guide.md`）。构建：`cargo check --manifest-path middleware/Kestrelos-adapter/Cargo.toml`（ARM 默认 `arm-qemu`；RISC-V 加 `--target riscv32imac-unknown-none-elf --no-default-features --features riscv-qemu`）。
+- `middleware/Kestrelos-adapter/conformance/`：**装配 crate**（package `kestrelos-adapter-conformance`），把 OS + Adapter 链成 QEMU 固件并实跑 `conformance::audit` + 73 项功能检查；说明见该目录 `README.md`。
+- `middleware/Kestrelos-adapter/evidence/`：Adapter 构建矩阵（`summary.txt` + 6 份 `*.log`）与 QEMU 实跑日志（`conformance-qemu-arm.log`、`conformance-qemu-riscv.log`）。
 
 ## 7. 验证状态的判定规则
 
